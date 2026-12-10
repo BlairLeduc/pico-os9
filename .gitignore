@@ -1,5 +1,6 @@
 # Build trees, logs, and fetched references
 build/
+build-host/
 out/
 reference/
 

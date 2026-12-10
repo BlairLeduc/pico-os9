@@ -103,6 +103,25 @@ bool os9_vm_deliver_signal(os9_vm_t *vm, uint8_t sig, uint16_t sig_vec,
 bool os9_vm_copy_from_guest(const os9_vm_t *vm, uint16_t src, void *dst, size_t len);
 bool os9_vm_copy_to_guest(os9_vm_t *vm, uint16_t dst, const void *src, size_t len);
 
+static inline bool os9_vm_read8(const os9_vm_t *vm, uint16_t addr, uint8_t *out) {
+    const uint8_t *p = vm->dat.ptr[addr >> 13];
+    if (p == NULL) {
+        return false;
+    }
+    *out = p[addr & 0x1FFFu];
+    return true;
+}
+
+static inline bool os9_vm_write8(os9_vm_t *vm, uint16_t addr, uint8_t val) {
+    unsigned slot = (unsigned)(addr >> 13);
+    uint8_t *p = vm->dat.ptr[slot];
+    if (p == NULL || vm->dat.prot[slot] != OS9_DAT_PROT_RW) {
+        return false;
+    }
+    p[addr & 0x1FFFu] = val;
+    return true;
+}
+
 /* ---- Fast DAT memory access & trap hooks used by mc6809.c / hd6309.c -- */
 
 uint8_t os9_vm_fault_read(os9_vm_t *vm, uint16_t addr);

@@ -18,6 +18,10 @@ set(PICO_OS9_CORE_SOURCES
     src/core/os9_mem.c
     src/core/os9_mod.c
     src/core/os9_kernel.c
+    src/core/fm_rbf.c
+    src/core/fm_scf.c
+    src/core/fm_pipe.c
+    src/core/os9_io.c
 )
 
 set(PICO_OS9_WARNINGS -Wall -Wextra -Werror)
@@ -44,6 +48,10 @@ if (PICO_OS9_HOST)
     set(CMAKE_C_EXTENSIONS OFF)
 
     pico_os9_core_library()
+
+    add_executable(pico-os9-host tools/host_main.c)
+    target_link_libraries(pico-os9-host PRIVATE pico_os9_core)
+    target_compile_options(pico-os9-host PRIVATE ${PICO_OS9_WARNINGS})
 
     enable_testing()
     add_subdirectory(test/host)

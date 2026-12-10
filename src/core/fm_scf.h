@@ -1,0 +1,101 @@
+/* fm_scf.h — Native ARM OS-9 Level 2 SCF (Sequential Character File Manager).
+ *
+ * Portable core (zero Pico SDK headers, zero malloc/free; AGENTS.md).
+ * Handles /term, /t1, /nil, and future /w1../w7 windows over an abstract
+ * character TX callback + RX ring buffer.
+ */
+#ifndef PICO_OS9_FM_SCF_H
+#define PICO_OS9_FM_SCF_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "config.h"
+#include "os9_defs.h"
+#include "os9_kernel.h"
+
+#define OS9_SCF_RX_SIZE 256u
+
+typedef enum {
+    OS9_SCF_STEP_DONE  = 0, /* operation completed (check out_err)           */
+    OS9_SCF_STEP_BLOCK = 1, /* need more RX input; caller should wait_io     */
+} os9_scf_step_t;
+
+typedef struct {
+    bool     active;
+    bool     is_null;          /* true for /nil (sink TX, EOF RX)            */
+    void    *tx_ctx;
+    void   (*tx_byte)(void *ctx, uint8_t ch);
+
+    uint16_t cols;             /* SS.ScSiz width (default 80 host, 53 board) */
+    uint16_t rows;             /* SS.ScSiz height (default 24 host, 32 board)*/
+
+    /* Default 32-byte PD.OPT copied to newly opened paths. */
+    uint8_t  default_opts[OS9_PD_OPT_SIZE];
+
+    /* Live RX ring buffer (fed by host stdin, keyboard, or UART). */
+    uint8_t  rx_buf[OS9_SCF_RX_SIZE];
+    uint16_t rx_head;
+    uint16_t rx_tail;
+    uint16_t rx_count;
+    bool     eof_pending;      /* out-of-band host stdin EOF                 */
+
+    /* Active signal characters (synced from last path's PD.OPT). */
+    uint8_t  int_char;         /* V.INTR (default Ctrl-C = 0x03)             */
+    uint8_t  qut_char;         /* V.QUIT (default Ctrl-E = 0x05)             */
+    uint8_t  last_proc_pid;    /* V.LPRC (signal target PID)                 */
+
+    /* SS.SSig armed notification (data ready signal). */
+    uint8_t  ssig_pid;
+    uint8_t  ssig_code;
+
+    /* Line-editing state for active ReadLn on this device. */
+    uint8_t  edit_buf[256];
+    uint16_t edit_len;
+    bool     edit_in_progress;
+    uint8_t  last_line[256];
+    uint16_t last_len;
+} os9_scf_dev_t;
+
+typedef struct {
+    os9_scf_dev_t *dev;
+    uint8_t        mode;
+    uint8_t        opts[OS9_PD_OPT_SIZE];
+    uint8_t        lines_left;
+} os9_scf_path_t;
+
+/* Initialize an SCF character device (or /nil when is_null=true). */
+void os9_scf_dev_init(os9_scf_dev_t *dev, void (*tx_byte)(void *ctx, uint8_t ch),
+                      void *tx_ctx, uint16_t cols, uint16_t rows, bool is_null);
+
+/* Push one received byte into `dev`.
+ * If the byte matches V.INTR or V.QUIT, it is NOT queued and `*out_sig` is set
+ * to OS9_S_INTRPT or OS9_S_ABORT (else 0). */
+bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig);
+
+/* Signal out-of-band EOF on `dev` (e.g. scripted host stdin closed). */
+void os9_scf_push_eof(os9_scf_dev_t *dev);
+
+/* Open/close an SCF path. */
+uint8_t os9_scf_open(os9_scf_dev_t *dev, uint8_t mode, os9_scf_path_t *out);
+void    os9_scf_close(os9_scf_path_t *p, uint8_t pid);
+
+/* Non-blocking step for I$Read / I$ReadLn directly into guest memory `[buf_addr]`.
+ * Maintains `*io_done` across calls when OS9_SCF_STEP_BLOCK is returned. */
+os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
+                                 uint16_t buf_addr, uint16_t req,
+                                 bool line_mode, uint16_t *io_done,
+                                 uint8_t *out_err);
+
+/* Write (`I$Write` when line_mode=false, `I$WritLn` when line_mode=true). */
+uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,
+                      uint16_t buf_addr, uint16_t req,
+                      bool line_mode, uint16_t *out_put);
+
+/* GetStat / SetStat on an SCF path. */
+uint8_t os9_scf_getstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code);
+uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
+                       os9_kernel_t *k);
+
+#endif /* PICO_OS9_FM_SCF_H */

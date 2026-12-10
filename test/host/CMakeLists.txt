@@ -47,6 +47,10 @@ set(PICO_OS9_HOST_TESTS
     test_os9_mem
     test_os9_mod
     test_os9_kernel
+    test_fm_rbf
+    test_fm_scf
+    test_fm_pipe
+    test_nitros9_shell
 )
 
 foreach(t ${PICO_OS9_HOST_TESTS})
@@ -55,7 +59,8 @@ foreach(t ${PICO_OS9_HOST_TESTS})
     target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(${t} PRIVATE ${PICO_OS9_WARNINGS})
     target_compile_definitions(${t} PRIVATE
-        PICO_OS9_TEST_BIN_DIR="${PICO_OS9_TEST_BIN_DIR}")
+        PICO_OS9_TEST_BIN_DIR="${PICO_OS9_TEST_BIN_DIR}"
+        PICO_OS9_ROMS_DIR="${CMAKE_SOURCE_DIR}/roms")
     if (LWASM)
         add_dependencies(${t} pico_os9_test_asm)
     endif()

@@ -844,15 +844,19 @@ static uint8_t resolve_exec_module(os9_kernel_t *k, os9_proc_t *p,
     uint8_t  name_len  = 0;
     uint16_t next_addr = name_addr;
 
-    /* 1. Try Module Directory if not a path starting with '/'. */
+    /* 1. Try Module Directory if not a path starting with '/' or containing '/'. */
     uint8_t err = parse_module_name_arg(&p->vm, name_addr,
                                         name_buf, &name_len, &next_addr);
     if (err == OS9_E_OK) {
-        int idx = os9_mod_find(&k->moddir, name_buf, name_len, type_lang);
-        if (idx != OS9_MOD_INVALID) {
-            *out_idx       = idx;
-            *out_next_addr = next_addr;
-            return OS9_E_OK;
+        uint8_t trail = 0;
+        bool is_pathlist = (os9_vm_read8(&p->vm, next_addr, &trail) && trail == '/');
+        if (!is_pathlist) {
+            int idx = os9_mod_find(&k->moddir, name_buf, name_len, type_lang);
+            if (idx != OS9_MOD_INVALID) {
+                *out_idx       = idx;
+                *out_next_addr = next_addr;
+                return OS9_E_OK;
+            }
         }
     }
 
@@ -1925,6 +1929,14 @@ bool os9_kernel_step(os9_kernel_t *k, uint32_t slice_cycles) {
     p->age             = 0u;
     k->last_sched_slot = best_slot;
     k->current_slot    = best_slot;
+
+    if (p->state == OS9_PROC_READY) {
+        if ((p->pending_sig != 0u || (p->p_state_flags & OS9_PS_CONDEM)) &&
+            k->io.on_io_cancel != NULL) {
+            uint8_t sig = p->pending_sig ? p->pending_sig : OS9_E_PRCABT;
+            k->io.on_io_cancel(k, p, sig, k->io.ctx);
+        }
+    }
 
     if (!deliver_pending_signal(k, p)) {
         k->current_slot = -1;

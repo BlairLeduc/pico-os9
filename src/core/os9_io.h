@@ -1,0 +1,103 @@
+/* os9_io.h — Native ARM OS-9 Level 2 Unified I/O Manager (IOMan).
+ *
+ * Portable core (zero Pico SDK headers, zero malloc/free; AGENTS.md).
+ * Manages the OS-9 device namespace (/h0, /dd, /d0-/d3, /r0, /term, /pipe, /nil),
+ * system Path Descriptors, per-process CWD/CXD & local path tables, blocking I/O
+ * wakeups, F$Load/F$Fork module loading from storage, and F$PErr output.
+ */
+#ifndef PICO_OS9_IO_H
+#define PICO_OS9_IO_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "config.h"
+#include "fm_pipe.h"
+#include "fm_rbf.h"
+#include "fm_scf.h"
+#include "os9_defs.h"
+#include "os9_kernel.h"
+
+#define OS9_DEV_NAME_MAX 16u
+
+typedef struct {
+    bool    in_use;
+    uint8_t dt_type;                       /* OS9_DT_RBF / SCF / PIPE        */
+    char    name[OS9_DEV_NAME_MAX];        /* e.g. "h0", "term", "pipe"      */
+    union {
+        os9_rbf_vol_t *rbf;
+        os9_scf_dev_t *scf;
+        os9_pipeman_t *pipe;
+    } fm;
+} os9_dev_entry_t;
+
+typedef struct {
+    bool     in_use;
+    uint8_t  sys_id;                       /* 1..OS9_MAX_PATHS               */
+    uint8_t  dev_idx;                      /* index into os9_io_t.devs[]     */
+    uint8_t  dt_type;                      /* OS9_DT_RBF / SCF / PIPE        */
+    uint8_t  mode;                         /* PD.MOD                         */
+    uint16_t refcount;                     /* PD.CNT (open handles)          */
+    union {
+        os9_rbf_path_t  rbf;
+        os9_scf_path_t  scf;
+        os9_pipe_path_t pipe;
+    } u;
+} os9_path_t;
+
+typedef struct {
+    bool     active;
+    uint8_t  sys_path;                     /* 1..OS9_MAX_PATHS               */
+    bool     is_write;
+    bool     line_mode;
+    uint16_t buf_addr;
+    uint16_t req;
+    uint16_t done;
+} os9_io_wait_t;
+
+typedef struct {
+    os9_dev_entry_t devs[OS9_MAX_DEVS];
+    int             dd_dev_idx;            /* target device for /dd alias    */
+
+    os9_rbf_cache_t rbf_cache;
+    os9_pipeman_t   pipeman;
+    os9_scf_dev_t   nil_dev;
+
+    os9_path_t      paths[OS9_MAX_PATHS];
+    os9_io_wait_t   waits[OS9_MAX_PROCS];
+} os9_io_t;
+
+/* Initialize I/O manager (auto-registers /pipe and /nil). */
+void os9_io_init(os9_io_t *io);
+
+/* Attach this I/O manager to `k` via os9_kernel_set_io_hooks(). */
+void os9_io_attach_kernel(os9_io_t *io, os9_kernel_t *k);
+
+/* Device registration (returns device index >= 0, or -1 if full). */
+int  os9_io_register_rbf(os9_io_t *io, const char *name, os9_rbf_vol_t *vol,
+                         bool set_default_dd);
+int  os9_io_register_scf(os9_io_t *io, const char *name, os9_scf_dev_t *dev);
+void os9_io_set_default_dd(os9_io_t *io, int dev_idx);
+
+/* Initialize a root process (e.g. initial shell): opens `term_dev` on local
+ * paths 0, 1, 2 and sets CWD=`cwd_path`, CXD=`cxd_path`. */
+uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
+                         const char *term_dev,
+                         const char *cwd_path, const char *cxd_path);
+
+/* Load a module from storage (e.g. "/h0/cmds/shell") directly into `k->moddir`
+ * before spawning the initial root process. */
+uint8_t os9_io_load_module_file(os9_io_t *io, os9_kernel_t *k,
+                                const char *abs_path, int *out_mod_idx);
+
+/* Feed an input character (or EOF) to an SCF device, delivering Ctrl-C/E
+ * signals and waking any blocked OS9_PROC_WAIT_IO reader or SS.SSig waiter. */
+void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
+                     uint8_t ch);
+void os9_io_scf_feed_eof(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
+
+/* Check whether any process is currently blocked waiting on `dev`. */
+bool os9_io_scf_has_waiter(const os9_io_t *io, const os9_scf_dev_t *dev);
+
+#endif /* PICO_OS9_IO_H */

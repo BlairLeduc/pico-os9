@@ -282,15 +282,190 @@
 #define OS9_E_SHARE     253u    /* Non-Sharable File Busy                  */
 #define OS9_E_DEADLK    254u    /* I/O Deadlock Error                      */
 
+/* ---- Device Types (DT.*, defs/os9.d lines 888-895) -------------------- */
+
+#define OS9_DT_SCF      0u      /* Sequential Character File Manager       */
+#define OS9_DT_RBF      1u      /* Random Block File Manager               */
+#define OS9_DT_PIPE     2u      /* Pipe File Manager                       */
+#define OS9_DT_SBF      3u      /* Sequential Block File Manager           */
+#define OS9_DT_NFM      4u      /* Network File Manager                    */
+#define OS9_DT_CDFM     5u      /* CD-ROM File Manager                     */
+#define OS9_DT_RFM      6u      /* Remote File Manager                     */
+#define OS9_DT_PCF      7u      /* PC FAT File Manager                     */
+
+/* ---- GetStat / SetStat Codes (SS.*, defs/os9.d lines 344-455) --------- */
+
+#define OS9_SS_OPT      0x00u   /* Read/Write 32-byte PD.OPT options       */
+#define OS9_SS_READY    0x01u   /* Check for Device Ready                  */
+#define OS9_SS_SIZE     0x02u   /* Read/Write 32-bit File Size (X:U)       */
+#define OS9_SS_RESET    0x03u   /* Device Restore                          */
+#define OS9_SS_WTRK     0x04u   /* Device Write Track                      */
+#define OS9_SS_POS      0x05u   /* Get File Current Position (X:U)         */
+#define OS9_SS_EOF      0x06u   /* Test for End of File                    */
+#define OS9_SS_DEVNM    0x0Eu   /* Return Device Name (up to 32 B at [X])  */
+#define OS9_SS_FD       0x0Fu   /* Read/Write File Descriptor (Y B at [X]) */
+#define OS9_SS_TICKS    0x10u   /* Set Lockout honor duration              */
+#define OS9_SS_LOCK     0x11u   /* Lock/Release record                     */
+#define OS9_SS_DSTAT    0x12u   /* Display Status / RBF SS.VarSect         */
+#define OS9_SS_VARSECT  0x12u   /* Variable Sector Size (RBF GetStat)      */
+#define OS9_SS_SSIG     0x1Au   /* Send signal on data ready               */
+#define OS9_SS_RELEA    0x1Bu   /* Release device / cancel signal          */
+#define OS9_SS_ALFAS    0x1Cu   /* Alfa Display Status / RBF SS.Attr       */
+#define OS9_SS_ATTR     0x1Cu   /* Change file/dir attributes (RBF SetStt) */
+#define OS9_SS_RSBIT    0x1Eu   /* Reserve bitmap sector                   */
+#define OS9_SS_FDINF    0x20u   /* Direct FD sector read (RBF GetStat)     */
+#define OS9_SS_CURSR    0x25u   /* Cursor info (CoCo)                      */
+#define OS9_SS_SCSIZ    0x26u   /* Screen size (X=cols, Y=rows) / SS.DSize */
+#define OS9_SS_DSIZE    0x26u   /* Disk size in sectors (RBF GetStat)      */
+#define OS9_SS_KYSNS    0x27u   /* Keyboard sense                          */
+#define OS9_SS_COMST    0x28u   /* Serial baud/parity                      */
+#define OS9_SS_OPEN     0x29u   /* Internal driver open                    */
+#define OS9_SS_CLOSE    0x2Au   /* Internal driver close                   */
+#define OS9_SS_FSIG     0x2Cu   /* Send signal on file write               */
+#define OS9_SS_RENAME   0x2Du   /* Rename within open parent dir           */
+#define OS9_SS_READDIR  0x2Eu   /* Portable next directory entry           */
+#define OS9_SS_FILL     0xA0u   /* Pre-load SCF input buffer               */
+
+/* ---- Path Descriptor Option Sizes & Offsets (defs/scf.d, defs/rbf.d) -- */
+
+#define OS9_PD_OPT_SIZE   32u   /* Bytes copied by IOMan SS.Opt GetStat    */
+#define OS9_SCF_OPTCNT    26u   /* Bytes copied by SCF SS.Opt SetStat      */
+
+/* SCF PD.OPT relative offsets (0..26, defs/scf.d lines 174-200) */
+#define OS9_SCF_DTP       0u
+#define OS9_SCF_UPC       1u
+#define OS9_SCF_BSO       2u
+#define OS9_SCF_DLO       3u
+#define OS9_SCF_EKO       4u
+#define OS9_SCF_ALF       5u
+#define OS9_SCF_NUL       6u
+#define OS9_SCF_PAU       7u
+#define OS9_SCF_PAG       8u
+#define OS9_SCF_BSP       9u
+#define OS9_SCF_DEL       10u
+#define OS9_SCF_EOR       11u
+#define OS9_SCF_EOF       12u
+#define OS9_SCF_RPR       13u
+#define OS9_SCF_DUP       14u
+#define OS9_SCF_PSC       15u
+#define OS9_SCF_INT       16u
+#define OS9_SCF_QUT       17u
+#define OS9_SCF_BSE       18u
+#define OS9_SCF_OVF       19u
+#define OS9_SCF_PAR       20u
+#define OS9_SCF_BAU       21u
+#define OS9_SCF_D2P       22u   /* 2 B BE */
+#define OS9_SCF_XON       24u
+#define OS9_SCF_XOFF      25u
+/* Note: PD.XOFF is at offset 25, OPTCNT = 26 or 27? Let's count carefully!
+ * 0:DTP 1:UPC 2:BSO 3:DLO 4:EKO 5:ALF 6:NUL 7:PAU 8:PAG 9:BSP 10:DEL 11:EOR
+ * 12:EOF 13:RPR 14:DUP 15:PSC 16:INT 17:QUT 18:BSE 19:OVF 20:PAR 21:BAU
+ * 22..23:D2P (2 B) 24:XON 25:XOFF => next byte is 26! */
+
+/* RBF PD.OPT relative offsets (0..31, defs/rbf.d lines 184-205) */
+#define OS9_RBF_DTP       0u
+#define OS9_RBF_DRV       1u
+#define OS9_RBF_STP       2u
+#define OS9_RBF_TYP       3u
+#define OS9_RBF_DNS       4u
+#define OS9_RBF_CYL       5u    /* 2 B BE */
+#define OS9_RBF_SID       7u
+#define OS9_RBF_VFY       8u
+#define OS9_RBF_SCT       9u    /* 2 B BE */
+#define OS9_RBF_T0S       11u   /* 2 B BE */
+#define OS9_RBF_ILV       13u
+#define OS9_RBF_SAS       14u
+#define OS9_RBF_TFM       15u
+#define OS9_RBF_EXTEN     16u   /* 2 B BE */
+#define OS9_RBF_STOFF     18u
+#define OS9_RBF_ATT       19u
+#define OS9_RBF_FD        20u   /* 3 B BE */
+#define OS9_RBF_DFD       23u   /* 3 B BE */
+#define OS9_RBF_DCP       26u   /* 4 B BE */
+#define OS9_RBF_DVT       30u   /* 2 B BE */
+
+/* ---- RBF On-Disk Structures (defs/rbf.d lines 256-325) ---------------- */
+
+/* LSN 0 Identification Sector (DD.*) */
+#define OS9_DD_TOT        0x00u /* 3 B BE: Total number of sectors         */
+#define OS9_DD_TKS        0x03u /* 1 B:    Track size in sectors           */
+#define OS9_DD_MAP        0x04u /* 2 B BE: Bytes in allocation bitmap      */
+#define OS9_DD_BIT        0x06u /* 2 B BE: Sectors per cluster (bit)       */
+#define OS9_DD_DIR        0x08u /* 3 B BE: Root directory FD LSN           */
+#define OS9_DD_OWN        0x0Bu /* 2 B BE: Owner ID                        */
+#define OS9_DD_ATT        0x0Du /* 1 B:    Disk attributes                 */
+#define OS9_DD_DSK        0x0Eu /* 2 B BE: Disk ID                         */
+#define OS9_DD_FMT        0x10u /* 1 B:    Disk format (sides/density)     */
+#define OS9_DD_SPT        0x11u /* 2 B BE: Sectors per track               */
+#define OS9_DD_RES        0x13u /* 2 B BE: Reserved                        */
+#define OS9_DD_SIZ        0x15u /* 21 B:   Minimum DD header size          */
+#define OS9_DD_BT         0x15u /* 3 B BE: System bootstrap LSN            */
+#define OS9_DD_BSZ        0x18u /* 2 B BE: Bootstrap size                  */
+#define OS9_DD_DAT        0x1Au /* 5 B:    Creation date (Y M D H M)       */
+#define OS9_DD_NAM        0x1Fu /* 32 B:   Volume name (high-bit term)     */
+#define OS9_DD_OPT        0x3Fu /* 32 B:   Option area                     */
+
+/* File Descriptor Sector (FD.*) */
+#define OS9_FD_ATT        0x00u /* 1 B:    Attributes                      */
+#define OS9_FD_OWN        0x01u /* 2 B BE: Owner                           */
+#define OS9_FD_DAT        0x03u /* 5 B:    Date last modified (Y M D H M)  */
+#define OS9_FD_LNK        0x08u /* 1 B:    Link count                      */
+#define OS9_FD_SIZ        0x09u /* 4 B BE: File size in bytes              */
+#define OS9_FD_CREAT      0x0Du /* 3 B:    Creation date (Y M D)           */
+#define OS9_FD_SEG        0x10u /* Start of 48 x 5-byte segment list       */
+#define OS9_FDSL_A        0u    /* 3 B BE: Segment start LSN               */
+#define OS9_FDSL_B        3u    /* 2 B BE: Segment length in sectors       */
+#define OS9_FDSL_S        5u    /* Segment entry size                      */
+#define OS9_FD_MAX_SEGS   48u   /* (256 - 16) / 5                          */
+
+/* Directory Entry (DIR.*) */
+#define OS9_DIR_NM        0u    /* 29 B:   Name (high-bit terminated)      */
+#define OS9_DIR_NM_MAX    29u
+#define OS9_DIR_FD        29u   /* 3 B BE: File descriptor LSN             */
+#define OS9_DIR_SZ        32u   /* Directory record size                   */
+
+/* Standard SCF control characters (defs/scf.d lines 124-156) */
+#define OS9_C_NULL        0x00u
+#define OS9_C_RPET        0x01u /* Ctrl-A repeat last line                 */
+#define OS9_C_INTR        0x03u /* Ctrl-C keyboard interrupt               */
+#define OS9_C_RPRT        0x04u /* Ctrl-D reprint line (or EOF in some cfg)*/
+#define OS9_C_QUIT        0x05u /* Ctrl-E keyboard abort                   */
+#define OS9_C_BELL        0x07u /* Ctrl-G bell                             */
+#define OS9_C_BSP         0x08u /* Ctrl-H backspace                        */
+#define OS9_C_LF          0x0Au /* Line feed                               */
+#define OS9_C_FORM        0x0Cu /* Form feed / clear screen                */
+#define OS9_C_CR          0x0Du /* Carriage return                         */
+#define OS9_C_XON         0x11u /* Ctrl-Q XON                              */
+#define OS9_C_XOFF        0x13u /* Ctrl-S XOFF                             */
+#define OS9_C_PAUS        0x17u /* Ctrl-W pause                            */
+#define OS9_C_DEL         0x18u /* Ctrl-X delete line                      */
+#define OS9_C_EOF         0x1Bu /* ESC (classic OS-9 default IT.EOF)       */
+#define OS9_C_SPAC        0x20u
+
 /* ---- Big-endian helpers ----------------------------------------------- */
 
 static inline uint16_t os9_be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
+static inline uint32_t os9_be24(const uint8_t *p) {
+    return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
+}
+
+static inline uint32_t os9_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
 static inline void os9_put_be16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v >> 8);
     p[1] = (uint8_t)(v & 0xFFu);
+}
+
+static inline void os9_put_be24(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 16) & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)(v & 0xFFu);
 }
 
 static inline void os9_put_be32(uint8_t *p, uint32_t v) {

@@ -4,6 +4,61 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M3: RBF, SCF, PipeMan & real NitrOS-9 3.3.0 Shell on Host
+
+2026-12-10. Host-verified milestone (`design.md` §7 M3) + RP2350B ARM
+cross-compilation verified.
+
+- **Settled `design.md` §8 #10** directly from upstream `nitros9project/nitros9`
+  (`main` branch: `defs/os9.d`, `defs/scf.d`, `defs/rbf.d`, `defs/pipe.d`,
+  `level1/modules/ioman.asm`, `rbf.asm`, `scf.asm`, `level2/modules/pipeman_named.asm`,
+  `level1/cmds/shellplus.asm`, `dir.asm`, `xmode.asm`):
+  - Exact 32-byte `SS.Opt` (`PD.OPT`) layout for SCF (`OPTCNT = 26` B,
+    `PD.DTP..PD.XOFF`), RBF (`PD.DTP..PD.DVT`, `SS.Opt` SetStat copies
+    `PD.STP..PD.SAS`), and PipeMan (`DT.Pipe = 2`).
+  - Exact `SS.DevNm`, `SS.ScSiz` (`X = cols, Y = rows`), `SS.Size`, `SS.Pos`,
+    `SS.EOF`, `SS.Ready`, `SS.FD`, `SS.FDInf`, `SS.Attr`, `SS.DSize`,
+    `SS.SSig`/`SS.Relea`, and `SS.Fill` register conventions.
+  - Verified `F$Fork` inherits `P$DIO` (CWD/CXD) + paths `0..2`, and `Shell+ v2.2a`
+    uses `SS.SSig` + `F$Sleep(0)` at the prompt and supports both `!` and `|`
+    for `/pipe`.
+- **Implemented portable M3 I/O subsystem in `src/core/`** (zero Pico SDK
+  headers, zero `malloc`/`free`, `sizeof(os9_io_t)` = **47,000 B**,
+  `sizeof(os9_path_t)` = **80 B**):
+  - `src/core/fm_rbf.{h,c}`: full OS-9 Level 2 RBF File Manager with
+    write-through 64-sector SRAM cache (`OS9_RBF_CACHE_SECTORS`), LSN 0
+    `DD.*` parsing, `os9_rbf_format()`, bitmap cluster allocation (`DD.BIT`),
+    48-segment `FD.*` contiguous growth & truncation, 32-byte `DIR.*`
+    lookup/create/makdir/delete, raw `@` device access, and full GetStat/SetStat.
+  - `src/core/fm_scf.{h,c}`: SCF File Manager (`/term`, `/nil`) with full
+    `PD.OPT` line editing (`BSP`, `DEL`, `RPR`, `DUP`, `EKO`, `ALF`, `UPC`),
+    raw vs cooked I/O, `Ctrl-C`/`Ctrl-E` signal generation (`S$Intrpt`/`S$Abort`),
+    `SS.ScSiz`, `SS.Opt`, `SS.Ready`, `SS.SSig`/`SS.Relea`, and `SS.Fill`.
+  - `src/core/fm_pipe.{h,c}`: PipeMan (`/pipe` unnamed & `/pipe/<name>` named,
+    `OS9_MAX_PIPES = 16`, `OS9_PIPE_BUF_SIZE = 1024`) with blocking read/write,
+    cross-process wakeups, EOF on writer close, and named-pipe persistence.
+  - `src/core/os9_io.{h,c}`: Unified I/O Manager (`IOMan`) hooking Tier B
+    `I$*` syscalls (`$80..$90`), `/dd` alias, per-process CWD/CXD & local path
+    tables, blocking `OS9_PROC_WAIT_IO` wakeup pumps + signal cancellation,
+    `F$Load`/`F$Fork` storage loader (using temporary `k->mem` blocks, zero
+    `malloc`), and `F$PErr` output on path 2.
+- **Host tooling & official NitrOS-9 3.3.0 disk fetcher:**
+  - `tools/fetch-os9.sh`: fetches official NitrOS-9 3.3.0 Level 2 6809 and
+    6309 `.dsk` images into `roms/` verified by SHA-1 (not committed).
+  - `tools/host_main.c` (`pico-os9-host`): interactive & scripted host CLI
+    runner mounting `.dsk`/`.vhd` images on `/h0` + `/d0`–`/d3` in `--6809`
+    or `--6309` mode.
+- **Host CTest (`-DPICO_OS9_HOST=ON`):** **13/13 passed (0 skipped, 1.15 s)**
+  including `test_fm_rbf`, `test_fm_scf`, `test_fm_pipe`, and
+  `test_nitros9_shell` booting **real unmodified NitrOS-9 3.3.0 `Shell+ v2.2a`**
+  on **both 6809 (`CPU: 6809`) and 6309 (`CPU: 6309`)** images and passing all
+  28 scripted commands (`echo`, `cputype`, `dir`, `dir -e`, `procs`, `mdir`,
+  `mfree`, `free`, `tmode`, `ident`, `makdir`, `chd`, `pwd`, `copy`, `merge`,
+  `list`, `del`, `chx`, `pxd`, and multi-sector pipelines `dir ! tee` /
+  `dir cmds ! dump`) with zero OS-9 errors and zero faults.
+- **RP2350B cross-build (`arm-none-eabi-gcc` 15.2.1):** zero warnings
+  under `-std=c11 -Wall -Wextra -Werror` (`pico-os9.uf2`, `text=61012, bss=15444`).
+
 ## M2: native ARM OS-9 kernel core (memory, modules, processes, signals)
 
 2026-12-10. Host-verified milestone (`design.md` §7 M2) + RP2350B ARM

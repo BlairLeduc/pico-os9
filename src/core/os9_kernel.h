@@ -101,6 +101,9 @@ typedef struct {
     /* Close all open paths on F$Exit. */
     void (*on_exit_io)(struct os9_kernel_s *k, os9_proc_t *p, void *ctx);
 
+    /* Abort any in-flight blocking I/O when `p` is woken by a signal/kill. */
+    void (*on_io_cancel)(struct os9_kernel_s *k, os9_proc_t *p, uint8_t sig, void *ctx);
+
     /* Output F$PErr text (e.g. "Error #221\r") to stderr / log. */
     void (*on_perr)(struct os9_kernel_s *k, os9_proc_t *p,
                     const char *msg, size_t len, void *ctx);

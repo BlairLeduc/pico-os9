@@ -1,0 +1,358 @@
+/* host_main.c — Host interactive & scripted CLI runner for pico-os9 (M3).
+ *
+ * Mounts OS-9 RBF disk images (.dsk / .vhd) on /h0 (default /dd) and optional
+ * /d0../d3, connects host stdin/stdout to /term, loads /h0/cmds/shell (or a
+ * custom module), and runs the native ARM/host OS-9 Level 2 kernel.
+ *
+ * Usage:
+ *   pico-os9-host [--6809|--6309] [--ro] [--h0 <img.dsk>] [--d0 <img.dsk> ...]
+ *                 [--shell <path>] [--ram-blocks N] [--script <file>]
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "os9_io.h"
+#include "os9_kernel.h"
+
+typedef struct {
+    FILE    *fp;
+    uint32_t total_sectors;
+    bool     read_only;
+} host_img_t;
+
+static bool img_read_sector(void *ctx, uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    host_img_t *img = (host_img_t *)ctx;
+    if (img->fp == NULL || lsn >= img->total_sectors) {
+        return false;
+    }
+    if (fseek(img->fp, (long)((uint64_t)lsn * OS9_SECTOR_SIZE), SEEK_SET) != 0) {
+        return false;
+    }
+    return fread(buf, 1, OS9_SECTOR_SIZE, img->fp) == OS9_SECTOR_SIZE;
+}
+
+static bool img_write_sector(void *ctx, uint32_t lsn, const uint8_t buf[OS9_SECTOR_SIZE]) {
+    host_img_t *img = (host_img_t *)ctx;
+    if (img->fp == NULL || img->read_only || lsn >= img->total_sectors) {
+        return false;
+    }
+    if (fseek(img->fp, (long)((uint64_t)lsn * OS9_SECTOR_SIZE), SEEK_SET) != 0) {
+        return false;
+    }
+    return fwrite(buf, 1, OS9_SECTOR_SIZE, img->fp) == OS9_SECTOR_SIZE;
+}
+
+static void img_flush(void *ctx) {
+    host_img_t *img = (host_img_t *)ctx;
+    if (img->fp != NULL) {
+        fflush(img->fp);
+    }
+}
+
+static bool open_disk_image(const char *path, bool read_only, host_img_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->read_only = read_only;
+    out->fp = fopen(path, read_only ? "rb" : "r+b");
+    if (out->fp == NULL && !read_only) {
+        out->fp        = fopen(path, "rb");
+        out->read_only = true;
+    }
+    if (out->fp == NULL) {
+        return false;
+    }
+    if (fseek(out->fp, 0, SEEK_END) != 0) {
+        fclose(out->fp);
+        out->fp = NULL;
+        return false;
+    }
+    long sz = ftell(out->fp);
+    if (sz < (long)(4u * OS9_SECTOR_SIZE)) {
+        fclose(out->fp);
+        out->fp = NULL;
+        return false;
+    }
+    out->total_sectors = (uint32_t)(sz / (long)OS9_SECTOR_SIZE);
+    return true;
+}
+
+static void host_tx_byte(void *ctx, uint8_t ch) {
+    (void)ctx;
+    if (ch == 0u) {
+        return; /* Ignore NUL padding emitted by Shell+ / VTIO */
+    }
+    (void)putchar((int)ch);
+    if (ch == '\n' || ch == '\r') {
+        fflush(stdout);
+    }
+}
+
+static struct termios g_orig_tios;
+static bool           g_raw_tty = false;
+
+static void restore_tty(void) {
+    if (g_raw_tty) {
+        tcsetattr(STDIN_FILENO, TCSANOW, &g_orig_tios);
+        g_raw_tty = false;
+    }
+}
+
+static void enable_raw_tty(void) {
+    if (!isatty(STDIN_FILENO)) {
+        return;
+    }
+    if (tcgetattr(STDIN_FILENO, &g_orig_tios) != 0) {
+        return;
+    }
+    struct termios raw = g_orig_tios;
+    raw.c_lflag &= (tcflag_t)~(ICANON | ECHO | ISIG);
+    raw.c_iflag &= (tcflag_t)~(ICRNL | IXON);
+    raw.c_cc[VMIN]  = 0;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) {
+        g_raw_tty = true;
+        atexit(restore_tty);
+    }
+}
+
+static void init_wall_time(os9_kernel_t *k) {
+    time_t     now = time(NULL);
+    struct tm *tm  = localtime(&now);
+    if (tm != NULL) {
+        os9_time_t t;
+        memset(&t, 0, sizeof(t));
+        t.year  = (uint8_t)(tm->tm_year & 0xFF);
+        t.month = (uint8_t)(tm->tm_mon + 1);
+        t.day   = (uint8_t)tm->tm_mday;
+        t.hour  = (uint8_t)tm->tm_hour;
+        t.min   = (uint8_t)tm->tm_min;
+        t.sec   = (uint8_t)tm->tm_sec;
+        os9_kernel_set_time(k, &t);
+    }
+}
+
+static void usage(const char *prog) {
+    fprintf(stderr,
+            "Usage: %s --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--6809|--6309]\n"
+            "          [--ro] [--shell </h0/cmds/shell>] [--ram-blocks N]\n",
+            prog);
+}
+
+int main(int argc, char **argv) {
+    const char *h0_path    = NULL;
+    const char *d_paths[4] = { NULL, NULL, NULL, NULL };
+    const char *shell_path = "/h0/cmds/shell";
+    bool        read_only  = false;
+    uint16_t    ram_blocks = 256u; /* 2 MB default on host (up to 1024 = 8 MB) */
+    os9_vm_cpu_mode_t cpu_mode = OS9_VM_CPU_6309_NAT;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--6809") == 0) {
+            cpu_mode = OS9_VM_CPU_6809;
+        } else if (strcmp(argv[i], "--6309") == 0) {
+            cpu_mode = OS9_VM_CPU_6309_NAT;
+        } else if (strcmp(argv[i], "--ro") == 0) {
+            read_only = true;
+        } else if (strcmp(argv[i], "--h0") == 0 && i + 1 < argc) {
+            h0_path = argv[++i];
+        } else if (strcmp(argv[i], "--d0") == 0 && i + 1 < argc) {
+            d_paths[0] = argv[++i];
+        } else if (strcmp(argv[i], "--d1") == 0 && i + 1 < argc) {
+            d_paths[1] = argv[++i];
+        } else if (strcmp(argv[i], "--d2") == 0 && i + 1 < argc) {
+            d_paths[2] = argv[++i];
+        } else if (strcmp(argv[i], "--d3") == 0 && i + 1 < argc) {
+            d_paths[3] = argv[++i];
+        } else if (strcmp(argv[i], "--shell") == 0 && i + 1 < argc) {
+            shell_path = argv[++i];
+        } else if (strcmp(argv[i], "--ram-blocks") == 0 && i + 1 < argc) {
+            unsigned long n = strtoul(argv[++i], NULL, 10);
+            if (n < 16ul || n > OS9_MAX_BLOCKS) {
+                fprintf(stderr, "pico-os9-host: --ram-blocks must be 16..%u\n",
+                        (unsigned)OS9_MAX_BLOCKS);
+                return 2;
+            }
+            ram_blocks = (uint16_t)n;
+        } else {
+            usage(argv[0]);
+            return 2;
+        }
+    }
+
+    if (h0_path == NULL) {
+        usage(argv[0]);
+        return 2;
+    }
+
+    uint8_t *ram = calloc((size_t)ram_blocks, OS9_BLOCK_SIZE);
+    os9_kernel_t *k  = calloc(1, sizeof(*k));
+    os9_io_t     *io = calloc(1, sizeof(*io));
+    if (ram == NULL || k == NULL || io == NULL) {
+        fprintf(stderr, "pico-os9-host: out of host memory\n");
+        return 1;
+    }
+
+    os9_kernel_init(k, ram, ram_blocks, cpu_mode);
+    /* Reserve top block as NotRAM (like CoCo 3 $FF I/O block) so NitrOS-9 3.3.0
+     * mfree terminates the final free run cleanly. */
+    os9_mem_mark_not_ram(&k->mem, (uint16_t)(ram_blocks - 1u));
+    init_wall_time(k);
+    os9_io_init(io);
+    os9_io_attach_kernel(io, k);
+
+    os9_scf_dev_t term_dev;
+    os9_scf_dev_init(&term_dev, host_tx_byte, NULL, 80u, 24u, false);
+    os9_io_register_scf(io, "term", &term_dev);
+
+    host_img_t    imgs[5];
+    os9_rbf_vol_t vols[5];
+    memset(imgs, 0, sizeof(imgs));
+    memset(vols, 0, sizeof(vols));
+
+    if (!open_disk_image(h0_path, read_only, &imgs[0])) {
+        fprintf(stderr, "pico-os9-host: failed to open %s: %s\n",
+                h0_path, strerror(errno));
+        return 1;
+    }
+    os9_block_dev_t bdev0 = {
+        .ctx           = &imgs[0],
+        .total_sectors = imgs[0].total_sectors,
+        .read_only     = imgs[0].read_only,
+        .read_sector   = img_read_sector,
+        .write_sector  = img_write_sector,
+        .flush         = img_flush,
+    };
+    uint8_t err = os9_rbf_mount(&vols[0], &io->rbf_cache, 0u, 0u, &bdev0);
+    if (err != OS9_E_OK) {
+        fprintf(stderr, "pico-os9-host: failed to mount /h0 (%s): OS-9 error #%u\n",
+                h0_path, (unsigned)err);
+        return 1;
+    }
+    os9_io_register_rbf(io, "h0", &vols[0], true);
+
+    static const char *const d_names[4] = { "d0", "d1", "d2", "d3" };
+    for (int i = 0; i < 4; i++) {
+        if (d_paths[i] == NULL) {
+            continue;
+        }
+        if (!open_disk_image(d_paths[i], read_only, &imgs[i + 1])) {
+            fprintf(stderr, "pico-os9-host: failed to open %s: %s\n",
+                    d_paths[i], strerror(errno));
+            return 1;
+        }
+        os9_block_dev_t bd = {
+            .ctx           = &imgs[i + 1],
+            .total_sectors = imgs[i + 1].total_sectors,
+            .read_only     = imgs[i + 1].read_only,
+            .read_sector   = img_read_sector,
+            .write_sector  = img_write_sector,
+            .flush         = img_flush,
+        };
+        (void)os9_rbf_mount(&vols[i + 1], &io->rbf_cache,
+                            (uint8_t)(i + 1), (uint8_t)i, &bd);
+        os9_io_register_rbf(io, d_names[i], &vols[i + 1], false);
+    }
+
+    int shell_mod = OS9_MOD_INVALID;
+    err = os9_io_load_module_file(io, k, shell_path, &shell_mod);
+    if (err != OS9_E_OK) {
+        fprintf(stderr, "pico-os9-host: failed to load %s: OS-9 error #%u\n",
+                shell_path, (unsigned)err);
+        return 1;
+    }
+
+    const os9_mod_entry_t *me = &k->moddir.entries[shell_mod];
+    char mod_name[OS9_MOD_NAME_MAX + 1u];
+    memcpy(mod_name, me->name, me->name_len);
+    mod_name[me->name_len] = '\0';
+
+    const char *init_param = "\r";
+    uint8_t pid = os9_kernel_spawn(k, mod_name, 0u, 0u,
+                                   init_param, 1u, &err);
+    if (pid == 0u) {
+        fprintf(stderr, "pico-os9-host: failed to spawn %s: OS-9 error #%u\n",
+                mod_name, (unsigned)err);
+        return 1;
+    }
+
+    /* Set up paths 0..2 on /term, CWD=/h0, CXD=/h0/cmds (fallback to /h0). */
+    err = os9_io_init_proc(io, k, pid, "/term", "/h0", "/h0/cmds");
+    if (err != OS9_E_OK) {
+        err = os9_io_init_proc(io, k, pid, "/term", "/h0", "/h0");
+    }
+    if (err != OS9_E_OK) {
+        fprintf(stderr, "pico-os9-host: os9_io_init_proc failed: error #%u\n",
+                (unsigned)err);
+        return 1;
+    }
+
+    enable_raw_tty();
+
+    bool     stdin_eof   = false;
+    uint32_t step_count  = 0u;
+
+    while (os9_kernel_active_procs(k) > 0u) {
+        /* Poll stdin without blocking when processes are runnable, or wait
+         * briefly when all processes are blocked on I/O or sleeping. */
+        bool ran = os9_kernel_step(k, 4096u);
+        if (ran) {
+            step_count++;
+            if ((step_count & 15u) == 0u) {
+                os9_kernel_tick(k);
+            }
+        }
+
+        if (!stdin_eof) {
+            struct pollfd pfd;
+            pfd.fd      = STDIN_FILENO;
+            pfd.events  = POLLIN;
+            pfd.revents = 0;
+            int timeout_ms = ran ? 0 : 16;
+            int pr = poll(&pfd, 1, timeout_ms);
+            if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+                uint8_t buf[64];
+                ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+                if (n > 0) {
+                    for (ssize_t j = 0; j < n; j++) {
+                        uint8_t ch = buf[j];
+                        if (ch == '\n') {
+                            ch = '\r';
+                        }
+                        os9_io_scf_feed(io, k, &term_dev, ch);
+                    }
+                } else if (n == 0) {
+                    stdin_eof = true;
+                    os9_io_scf_feed_eof(io, k, &term_dev);
+                }
+            } else if (!ran) {
+                os9_kernel_tick(k);
+            }
+        } else if (!ran) {
+            os9_kernel_tick(k);
+        }
+        fflush(stdout);
+    }
+
+    restore_tty();
+    for (int i = 0; i < 5; i++) {
+        os9_rbf_unmount(&vols[i]);
+        if (imgs[i].fp != NULL) {
+            fclose(imgs[i].fp);
+        }
+    }
+    int rc = (int)k->last_root_exit_status;
+    free(io);
+    free(k);
+    free(ram);
+    return rc;
+}
