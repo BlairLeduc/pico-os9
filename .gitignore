@@ -1,0 +1,15 @@
+# Build trees, logs, and fetched references
+build/
+out/
+reference/
+
+# Official NitrOS-9 disk images fetched by SHA-1 (never committed)
+roms/*
+!roms/README.md
+
+# Local disk images and media
+media/*
+!media/README.md
+
+.DS_Store
+__pycache__/

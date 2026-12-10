@@ -1,0 +1,76 @@
+# Milestone log
+
+What each milestone verified, on which board, on what date, and what was
+not checked, newest first. `design.md` §7 holds the order of work; this
+file keeps the record (`EL §14.3`).
+
+## M1: per-process 6809/6309 VM & `SWI2` trap seam
+
+2026-12-10. Host-verified milestone (`design.md` §7 M1) + RP2350B ARM
+cross-compilation verified.
+
+- **Settled `design.md` §8 #4** from upstream `nitros9` sources
+  (`level2/modules/kernel/ccbfnproc.asm`, `level1/modules/kernel/fsend.asm`,
+  `ficpt.asm`, `fsswi.asm`): exact `E=1` signal frame size/layout (12 B
+  on 6809/6309-emu, 14 B with `W` on 6309-native), `S$Wake` semantics,
+  and termination of any unintercepted signal `>= 2`.
+- **Adapted `pico-coco3` MC6809E/HD6309E core** into
+  `src/core/mc6809.{h,c}`, `src/core/hd6309.c`, and `src/core/os9_vm.{h,c}`:
+  - Flat 8×8 KB DAT pointer lookup (`dat.ptr[addr >> 13]`) with R/O code
+    slot write protection and unmapped read/write fault trapping.
+  - Direct `SWI2` (`$10 $3F <func>`) ARM syscall seam without touching
+    guest `S` (plus optional `F$SSWI A=2` guest override).
+  - Per-process `SWI`/`SWI3` user vectors (`F$SSWI`) with real `E=1`
+    stacking + `RTI`, HD6309 `DIV0`/`ILL` and MC6809 `HCF` trapping, and
+    `os9_vm_deliver_signal()` injecting genuine 12 B / 14 B `E=1` frames.
+- **Host CTest (`-DPICO_OS9_HOST=ON`):** 6/6 passed (`0.01 s`) with
+  `lwasm`-assembled 6809 and 6309 test binaries (`test_vm_6809`,
+  `test_vm_6309`, `test_vm_trap` across `6809`, `6309-emu`, `6309-nat`).
+- **RP2350B cross-build (`arm-none-eabi-gcc` 15.2.1):** zero warnings
+  under `-std=c11 -Wall -Wextra -Werror`; hot interpreter functions and
+  cycle tables placed in `.time_critical.os9_*` / `.data.os9_*` SRAM
+  sections (`PICO_OS9_RAM_TIER=2`, `PICO_OS9_IDX_OUTLINE=ON`).
+
+## M0: project scaffold, host build & PicoCalc hardware bring-up
+
+2026-12-10. Verified on Pimoroni Pico Plus 2 W (RP2350B rev 2, flash ID
+`7458DC82A89AAC12`, `pimoroni_pico_plus2_rp2350` target, 150 MHz, 1100 mV
+explicit core rail) in a ClockworkPi PicoCalc carrier board with DS3231
+RTC on `i2c0` (GP4/GP5).
+
+- **Host build & CTest (`-DPICO_OS9_HOST=ON`):** compiled `src/core/`
+  cleanly under AppleClang `-std=c11 -Wall -Wextra -Werror`; 3/3 tests
+  passed (`test_skeleton`, `test_calendar`, `test_console_fb`).
+- **RP2350B UF2 builds (Pico SDK 2.3.1, `arm-none-eabi-gcc` 15.2.1):**
+  default Plus 2 (`text=61004, bss=15444`), Plus 2 W (`text=61020`),
+  Debug UART1 (`text=60356`), and UART-off release (`text=58760`) all
+  built cleanly with zero warnings.
+- **Plus 2 QSPI PSRAM (8 MB, QMI CS1 / GP47):** `PASS`, 8,388,608 B,
+  `bad=0`, 48.8 ms (`timing=0x60242202`, full XIP cache clean+invalidate).
+- **Carrier SPI PSRAM (`APS6404L`, `CS=GP20, SCK=GP21, MOSI=GP2, MISO=GP3`):**
+  settled `design.md` §8 #1. Chip ID `0D 5D 53 12 58 C9 D6 A7` (8 MB,
+  density bits `010b`). Standard Mode 0 (`25 MHz`, `0x03`): `PASS`,
+  `bad=0`, **1,922 KB/s write / 1,824 KB/s read**. High-speed fudge mode
+  (`75 MHz`, `0x0B`): `PASS`, `bad=0`, **4,243 KB/s write / 3,481 KB/s read**.
+- **Peripherals verified on board:** ST7365P 320×320 RGB565 LCD (`spi1`
+  75 MHz DMA, crisp banner), STM32 southbridge (`i2c1` 10 kHz, 0 errors,
+  battery 88% charging, keyboard echo verified), SDHC card + FatFs
+  (`spi0` 25 MHz, 49 root entries), DS3231 RTC (`2026-12-10 21:13:59 UTC`),
+  USB-C CH340C UART0 log (`/dev/cu.usbserial-110`), die temp ~22 °C,
+  10 s heartbeat (`sb_err=0, kbd_ovf=0, log_drop=0, stack=[764/2048, 868/4096]`).
+- **Not checked in M0:** modifier-chord decoding (`Ctrl+L` clear — southbridge
+  reports `Ctrl` as a separate modifier event; deferred to M4 keyboard decoder).
+
+## Pre-M0: design draft
+
+2026-12-10.
+
+- Carried over `docs/hardware-notes.md` and `docs/emulator-lessons.md`
+  from `BlairLeduc/pico-coco3`.
+- Authored `docs/design.md` and `AGENTS.md` establishing the hybrid ARM
+  OS-9 Level 2 kernel + per-process 6809/6309 VM architecture, three-tier
+  memory hierarchy (SRAM, Plus 2 8 MB QSPI PSRAM, PicoCalc carrier 8 MB
+  SPI PSRAM `/r0`), dual SD storage (RBF `.dsk`/`.vhd` images + native
+  FAT32 `/sd`), PicoCalc native + CoCo 3 `WindInt`/`GrfDrv` video modes,
+  GPIO allocation, and milestones M0–M9.
+- Pending owner review before starting M0.

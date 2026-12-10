@@ -1,0 +1,27 @@
+/* rtc.h — DS3231 RTC on i2c0 (GP4/GP5, addr 0x68) and FatFs get_fattime().
+ *
+ * Enabled whenever PICO_OS9_DS3231=1 (default; disabled when UART1 debug log
+ * claims GP4/GP5). Owned by Core 1.
+ */
+#ifndef PICO_OS9_RTC_H
+#define PICO_OS9_RTC_H
+
+#include <stdint.h>
+
+typedef enum { RTC_NONE = 0, RTC_DS3231 = 1 } rtc_source_t;
+
+typedef struct {
+    volatile uint32_t     secs;     /* seconds since 2000-01-01 00:00:00 UTC */
+    volatile rtc_source_t source;
+    volatile uint32_t     reads;
+    volatile uint32_t     errors;
+} host_clock_t;
+
+extern host_clock_t g_clock;
+
+#define RTC_FAT_UNSET ((uint32_t)(2026u - 1980u) << 25 | 1u << 21 | 1u << 16)
+
+rtc_source_t rtc_init(void);
+void         rtc_poll(void);
+
+#endif /* PICO_OS9_RTC_H */

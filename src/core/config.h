@@ -1,0 +1,45 @@
+/* config.h — every fixed capacity and compile-time geometry for pico-os9.
+ *
+ * src/core/ never includes a Pico SDK header and never calls malloc/free
+ * (AGENTS.md, EL §2.1). Every static table size lives here.
+ */
+#ifndef PICO_OS9_CONFIG_H
+#define PICO_OS9_CONFIG_H
+
+/* ---- OS-9 Level 2 kernel capacities (design.md §3.3, §4) -------------- */
+
+#define OS9_BLOCK_SIZE        8192u   /* 8 KB Level 2 physical RAM block      */
+#define OS9_DAT_SLOTS         8u      /* 8 x 8 KB = 64 KB logical space       */
+#define OS9_MAX_BLOCKS        1024u   /* 8 MB QSPI PSRAM = 1024 x 8 KB blocks */
+#define OS9_SECTOR_SIZE       256u    /* OS-9 RBF logical sector size         */
+
+#define OS9_MAX_PROCS         64u     /* concurrent OS-9 processes            */
+#define OS9_MAX_PATHS         128u    /* system-wide open path descriptors    */
+#define OS9_PROC_PATHS        16u     /* per-process open path table (NumPaths) */
+#define OS9_MAX_MODS          256u    /* Module Directory entries             */
+#define OS9_MAX_DEVS          32u     /* Device Table entries                 */
+#define OS9_MAX_PIPES         16u     /* active PipeMan pipes                 */
+#define OS9_PIPE_BUF_SIZE     1024u   /* bytes per pipe ring buffer           */
+#define OS9_RBF_CACHE_SECTORS 64u     /* 16 KB SRAM sector cache              */
+#define OS9_TPS               60u     /* OS-9 ticks per second (F$TPS)        */
+
+/* ---- Carrier board SPI PSRAM RAM disk (/r0, design.md §5.3) ----------- */
+
+#define OS9_CARRIER_PSRAM_BYTES   (8u * 1024u * 1024u)
+#define OS9_CARRIER_PSRAM_SECTORS (OS9_CARRIER_PSRAM_BYTES / OS9_SECTOR_SIZE)
+
+/* ---- Display & windowing (design.md §6.1) ----------------------------- */
+
+#define OS9_PANEL_W           320u
+#define OS9_PANEL_H           320u
+#define OS9_MAX_WINDOWS       8u      /* /term (0) + /w1../w7 (1..7)          */
+#define OS9_TEXT_MAX_COLS     80u
+#define OS9_TEXT_MAX_ROWS     32u
+
+/* ---- Inter-core rings (power of two; design.md §3.3, §3.4) ------------ */
+
+#define OS9_KEY_RING          64u     /* southbridge key events (FIFO is 31)  */
+#define OS9_LOG_RING          2048u   /* Core 0 -> Core 1 UART log ring       */
+#define OS9_LOG_LINE          160u    /* max formatted log line length        */
+
+#endif /* PICO_OS9_CONFIG_H */

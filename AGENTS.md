@@ -1,0 +1,90 @@
+# AGENTS.md
+
+This file provides guidance for agents working in this repository.
+
+## What this repository is
+
+**pico-os9** is a native **NitrOS-9 Level 2–compatible operating system**
+for the **ClockworkPi PicoCalc** (Pimoroni Pico Plus 2 / Plus 2 W,
+RP2350B), written in C against the Raspberry Pi Pico SDK. The OS-9
+kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
+`PipeMan`), window/graphics engine and PicoCalc peripheral drivers run
+**natively in ARM**, while each user process executes unmodified
+**MC6809 or HD6309 NitrOS-9 Level 2 binaries** inside a lightweight
+per-process VM whose `SWI2` system calls trap directly into ARM.
+
+**Status: M0–M1 complete, ready for M2 (2026-12-10)** (`docs/design.md` §7,
+`docs/milestones.md`). Host CTest (6/6) and PicoCalc M0 hardware bring-up verified.
+
+## The documents
+
+| File | Authority on |
+|---|---|
+| `docs/design.md` | **pico-os9** architecture: ARM kernel, per-process 6809/6309 VM, OS-9 Level 2 ABI, storage (`/h0`, `/d0`–`/d3`, `/r0`, `/sd`), video/windowing, pin map, memory budget, milestones (§7), and unverified facts (§8) |
+| `docs/hardware-notes.md` | the **host**: PicoCalc wiring, protocols, timing, measured costs, quirks (cited as `HW §N`) |
+| `docs/emulator-lessons.md` | lessons carried over from the `pico-atom` / `pico-coco` / `pico-coco3` family (cited as `EL §N`) |
+| `docs/milestones.md` | dated verification record of completed milestones (newest first) |
+
+**Cross-references are load-bearing.** `design.md` writes `HW §N` for
+`hardware-notes.md`, `EL §N` for `emulator-lessons.md`, `CoCo3 §N` for
+`pico-coco3`, `CoCo §N` for `pico-coco`, and plain `§N` for itself.
+Keep section numbers accurate when editing; add new sections at the end
+rather than renumbering. `hardware-notes.md` and `emulator-lessons.md`
+are portable and travel across projects.
+
+## Architecture rules
+
+Carried over from `pico-coco` and `pico-coco3`:
+
+- **`src/core/` never includes a Pico SDK header and never calls
+  `malloc`/`free`.** Every fixed capacity lives in `src/core/config.h`.
+  `src/port/` is the only place SDK headers belong.
+- **One source tree, two targets:** the RP2350B PicoCalc UF2 and a
+  host test/CLI build (`-DPICO_OS9_HOST=ON`) compiled under
+  `-std=c11 -Wall -Wextra -Werror` with CTest.
+- **No third-party ROMs or NitrOS-9 disk images are committed.** Host
+  integration tests fetch official NitrOS-9 3.3.0 Level 2 disks into
+  `roms/` by SHA-1 (`tools/fetch-os9.sh`) and exit `77` (skip) if absent;
+  a skip is not a pass.
+- **Tests use no framework:** `test_util.h` with `CHECK` and
+  `TEST_DONE`, one binary per area, exit `77` for skip. Assert behavior
+  by executing real 6809/6309 modules (`lwasm` + official NitrOS-9
+  binaries).
+- **The VM is pure OS-9 Level 2 ABI (`SWI2` trap):** do not add CoCo 3
+  GIME/PIA hardware emulation inside `pico-os9`. Software requiring
+  direct CoCo 3 hardware access belongs on `pico-coco3`.
+
+## Hardware invariants
+
+From `docs/hardware-notes.md` §10 and `docs/design.md` §3:
+
+- `spi_set_format()` and the `D/CX` write go **before** CS low (40 ns
+  CS-high rule).
+- Never touch the LCD from an interrupt handler, and never mask
+  interrupts around a blit. Audio has a ~3.5 ms refill deadline.
+- **Core 1 never calls `sleep_us`/`sleep_ms`** (their alarm IRQ fires
+  on Core 0). Use `busy_wait_us_32` (`HW §9.7`).
+- **Core 0 never calls `printf` once the kernel runs.** Log into the
+  inter-core ring drained by Core 1.
+- No internal flash writes during normal operation: settings live in
+  `/os9/os9.ini` on the SD card, written via `.new` + rename.
+- `main()` sets the core voltage rail explicitly because it survives a
+  reset (`HW §3`).
+- **Both PSRAMs are verified before they are trusted:** Plus 2 QSPI
+  PSRAM (8 MB, QMI CS1 / GP47) with clean+invalidate round trip
+  (`HW §2.4`), and PicoCalc carrier SPI PSRAM (8 MB, `APS6404L` on
+  `CS=GP20, SCK=GP21, MOSI=GP2, MISO=GP3`).
+- Keep a Mac's display awake (`caffeinate -d`) while using the Debug
+  Probe (`HW §2.7`).
+
+## Unverified facts & measurement discipline
+
+- `docs/design.md` §8 tracks every OS-9 ABI and hardware claim written
+  from memory. **Never hard-code a low or medium row as a `#define`
+  before settling it** from `nitros9project/nitros9` source, an
+  executed NitrOS-9 binary, or a real PicoCalc measurement. Record how
+  and when it was settled in §8.
+- Every performance figure in `design.md` is an estimate until measured
+  on hardware; keep the estimate beside the measurement.
+- "Built" and "done" are different words: a milestone with a device
+  step is complete only after checking on the PicoCalc.

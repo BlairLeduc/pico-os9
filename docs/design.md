@@ -1,0 +1,753 @@
+# pico-os9: design
+
+A native **NitrOS-9 Level 2–compatible operating system** for the
+**ClockworkPi PicoCalc** (with a Pimoroni Pico Plus 2 or Pico Plus 2 W),
+written in C against the Raspberry Pi Pico SDK. The OS-9 kernel,
+scheduler, memory manager, file managers, window/graphics engine and
+device drivers run **natively in ARM** on the RP2350B, while each user
+process executes unmodified **MC6809 or HD6309 NitrOS-9 Level 2
+binaries** inside a lightweight per-process virtual machine whose
+`SWI2` system calls trap directly into the ARM kernel.
+
+**Status: M1 complete (ready for M2)**, 2026-12-10. Core scoping
+decisions (§1, §5) are approved; M0 passed PicoCalc hardware bring-up
+and M1 passed host 6809/6309 VM & trap verification (`docs/milestones.md`).
+Guest ABI facts taken from memory rather than verified directly against
+NitrOS-9 sources or executed binaries are tracked in §8 and must be
+settled before becoming constants.
+
+Companion documents in this directory:
+
+- `hardware-notes.md`: the authority on the PicoCalc. Cited as **HW §N**.
+  Copied from `pico-coco3` on 2026-12-10.
+- `emulator-lessons.md`: what `pico-atom`, `pico-jupiter-ace`,
+  `pico-oric` and `pico-coco` taught about writing C firmware for the
+  PicoCalc. Cited as **EL §N**. Copied from `pico-coco3` on 2026-12-10.
+- `milestones.md`: dated verification record of each completed milestone
+  (EL §14.3).
+
+Sibling projects are cited as **CoCo3** (`BlairLeduc/pico-coco3`),
+**CoCo** (`BlairLeduc/pico-coco`), and **Starter**
+(`BlairLeduc/picocalc-text-starter`). Upstream NitrOS-9 sources at
+`nitros9project/nitros9` are cited as **NitrOS-9** (`defs/os9.d`, etc.).
+
+---
+
+## 1. Vision and architecture summary
+
+`pico-coco3` already boots NitrOS-9 3.3.0 Level 2 by emulating a full
+Tandy Color Computer 3 (MC6809E/HD6309, GIME, PIAs, WD1793). That gives
+exact CoCo 3 hardware compatibility, but binds NitrOS-9 to CoCo 3
+constraints: a 1.79 MHz CPU ceiling, GIME video modes scaled to the
+panel, matrix-emulated keyboard input, and emulated floppy controllers.
+
+`pico-os9` takes the complementary approach — a **paravirtualized /
+hybrid-kernel OS-9** built specifically for the PicoCalc:
+
+1. **ARM-native kernel and I/O subsystem.** The kernel, memory manager,
+   module directory, preemptive process scheduler, RBF/SCF/PipeMan/PCF
+   file managers, window/graphics renderer, and PicoCalc peripheral
+   drivers are native ARM C. Every `SWI2` system call, filesystem read,
+   and graphics primitive runs at full RP2350B speed (150–300 MHz).
+2. **Per-process 6809/6309 VM.** Each OS-9 process owns a lightweight
+   MC6809 / HD6309 CPU context (reusing CoCo3's XRoar-verified
+   `mc6809.c` / `hd6309.c` core) and an 8-slot × 8 KB logical address
+   map (64 KB). Executing `SWI2` traps directly into ARM without
+   emulating GIME MMU registers, hardware IRQs, or CoCo I/O chips.
+3. **Pure OS-9 Level 2 ABI.** The target is the vast library of well-behaved
+   NitrOS-9 Level 2 6809 and 6309 userland software (`shell`, file and
+   system utilities, `BASIC09`/`RunB`, Microware C, `RMA`/`RLink`,
+   editors, `WindInt`/`GrfDrv` graphics and windowing apps). Programs
+   that bypass OS-9 to bang CoCo 3 hardware registers directly are out
+   of scope (they belong on `pico-coco3`).
+4. **First-class PicoCalc hardware.**
+   - **8 MB Pimoroni Pico Plus 2 QSPI PSRAM** → OS-9 Level 2 physical
+     RAM (1,024 × 8 KB blocks for processes, shared reentrant modules,
+     and window framebuffers).
+   - **8 MB PicoCalc carrier board SPI PSRAM (`APS6404L`)** → dedicated
+     high-speed OS-9 RBF RAM disk (`/r0`, 32,768 × 256-byte sectors).
+   - **SD card** → both standard OS-9 RBF disk images (`.dsk`/`.vhd` in
+     `/os9/`, mounted as `/h0`, `/d0`–`/d3`) and a native FAT32 file
+     manager (`DT.PCF`) mounted at `/sd` for effortless host file
+     exchange.
+   - **320×320 RGB565 IPS panel** → CoCo 3 `WindInt`/`GrfDrv` screen
+     types plus native PicoCalc text (40×32, 53×32, 64×32, 80×32) and
+     full-panel 320×320 graphics (16-color, 256-color, RGB565).
+   - **Native I²C keyboard, stereo PWM audio, USB-C UART0 (`/t1`), and
+     optional DS3231 RTC (`i2c0`).**
+
+```
++-----------------------------------------------------------------------+
+|  User Processes (unmodified NitrOS-9 Level 2 6809 & 6309 binaries)    |
+|  [shell (PID 2)]  [basic09 (PID 3)]  [dir (PID 4)]  [more (PID 5)]    |
+|   6809/6309 VM     6809/6309 VM       6809/6309 VM   6809/6309 VM     |
+|   8x8KB DAT map    8x8KB DAT map      8x8KB DAT map  8x8KB DAT map    |
++---------|----------------|------------------|--------------|----------+
+          +----------------+------ SWI2 ------+--------------+
+                                    |
++-----------------------------------v-----------------------------------+
+|  src/core/ — Portable ARM OS-9 Kernel (zero Pico SDK headers)         |
+|  +---------------+ +--------------+ +--------------+ +--------------+ |
+|  | Process &     | | 8 KB Block   | | Module Dir   | | Signals,     | |
+|  | Scheduler     | | Allocator    | | & CRC-24     | | VIRQ, Clock  | |
+|  +---------------+ +--------------+ +--------------+ +--------------+ |
+|  +---------------+ +--------------+ +--------------+ +--------------+ |
+|  | RBF (DT.RBF)  | | PCF (DT.PCF) | | SCF (DT.SCF) | | PipeMan      | |
+|  | .dsk/.vhd,/r0 | | FAT32 (/sd)  | | WindInt/Grf  | | (/pipe)      | |
+|  +---------------+ +--------------+ +--------------+ +--------------+ |
++-----------------------------------|-----------------------------------+
+                                    | HAL (block, fat, display, kbd,
+                                    |      uart, audio, rtc, time)
++-----------------------------------v-----------------------------------+
+|  src/port/ — RP2350B / PicoCalc Platform Layer                        |
+|  Core 0: Kernel + VM scheduler    | Core 1: LCD DMA (spi1), I2C kbd,  |
+|  QSPI PSRAM (8 MB, 0x11000000)    |   SD/FatFs (spi0), PWM audio,     |
+|  Carrier PSRAM (8 MB, PIO SPI)    |   UART0 (/t1 & log), DS3231 RTC   |
++-----------------------------------------------------------------------+
+```
+
+---
+
+## 2. What carries over vs what is new
+
+### 2.1 Carried over from `pico-coco3`, `pico-coco`, and `picocalc-text-starter`
+
+- **MC6809E / HD6309E interpreter** (`CoCo3 src/core/mc6809.c`,
+  `hd6309.c`, `mc6809.h`): single-source dual build verified instruction
+  for instruction against XRoar. Adapted so memory access goes through a
+  flat 8-entry DAT pointer array instead of CoCo 3's GIME/bus timing
+  hooks, and `$10 $3F` (`SWI2`) invokes the ARM syscall trap directly.
+- **Portable core / port split** (`EL §2.1`): `src/core/` never includes
+  an SDK header and never calls `malloc`/`free`. Everything in
+  `src/core/` builds on macOS/Linux under `-std=c11 -Wall -Wextra -Werror`
+  and runs under CTest via `test_util.h`.
+- **PicoCalc board & peripheral drivers** (`CoCo3 src/port/`):
+  `board.c` (RP2350B clocking, voltage rail, QSPI PSRAM round-trip
+  verification), `lcd.c` (ST7365P SPI1 DMA presenter obeying the 40 ns
+  CS-high rule), `southbridge.c` / `kbd.c` (I²C1 10 kHz), `sd.c` /
+  `diskio.c` / FatFs (`spi0`), `audio.c` (chained PWM5 DMA ring),
+  `rtc.c` (DS3231 on `i2c0`), `log.c` (Core 0 → Core 1 lock-free ring).
+- **Bitmap fonts** (`Starter drivers/font-5x10.c`, `font-8x10.c`, plus a
+  crisp 4×10 font for native 80-column text and 6×10 for 53-column text).
+- **NitrOS-9 disk acquisition for tests** (`CoCo3 tools/fetch-os9.sh`):
+  fetches official NitrOS-9 3.3.0 Level 2 6809 and 6309 disks by SHA-1
+  into `roms/` (never committed) as real-world integration fixtures.
+
+### 2.2 New in `pico-os9`
+
+- **Native ARM OS-9 Level 2 Kernel** (`src/core/os9_*.c`): physical block
+  allocator, module directory, process table, preemptive scheduler,
+  signal delivery into guest stacks, syscall dispatcher, synthetic Level 2
+  kernel views (`F$GPrDsc`, `F$GModDr`, `F$GBlkMp`, `F$CpyMem`).
+- **Native ARM File Managers**:
+  - `fm_rbf.c` (`DT.RBF`): full OS-9 Random Block File Manager over
+    256-byte sectors (LSN 0 ID sector, allocation bitmap, FD sectors,
+    48-entry segment lists, 32-byte directory entries, raw `@` access).
+  - `fm_pcf.c` (`DT.PCF`): OS-9-to-FAT32 bridge mounting `/sd` with
+    synthesized OS-9 directory entries so standard OS-9 tools operate on
+    SD files seamlessly.
+  - `fm_scf.c` (`DT.SCF`): full OS-9 SCF line editing, pause, echo,
+    signal characters, and `GetStat`/`SetStat`.
+  - `fm_pipe.c` (`DT.Pipe`): named and unnamed pipes (`/pipe`).
+- **Native Window & Graphics Engine** (`src/core/win.c`, `grf.c`):
+  multiple concurrent windows (`/term`, `/w`, `/w1`–`/w7`), CoCo 3
+  `WindInt`/`GrfDrv` `$1B`/`$1F` escape sequences, 2D primitives,
+  Get/Put buffers, and PicoCalc-native 320×320 text and graphics modes.
+- **Carrier Board SPI PSRAM Driver** (`src/port/carrier_psram.c` +
+  `carrier_psram.pio`): PIO SPI driver for the ClockworkPi PicoCalc
+  mainboard's 8 MB APS6404L PSRAM on GP20/GP21/GP2/GP3, exposed as a
+  256-byte sector block device for `/r0`.
+
+---
+
+## 3. Hardware architecture, pin map, and memory budget
+
+### 3.1 Target hardware
+
+Primary target: **Pimoroni Pico Plus 2** or **Pico Plus 2 W** (RP2350B,
+dual Cortex-M33, 520 KB internal SRAM, 16 MB flash, 8 MB QSPI PSRAM on
+QMI CS1 / GP47) installed in a **ClockworkPi PicoCalc** carrier board
+(320×320 ST7365P LCD, STM32 southbridge keyboard/power, stereo PWM
+audio, SD slot, 8 MB APS6404L SPI PSRAM).
+
+Operating clock target: **150 MHz default** (with an optional 250–300 MHz
+profile once measured; `main()` always sets the core rail explicitly per
+HW §3, and QMI PSRAM timing is always verified with a full round-trip
+clean/invalidate before use per HW §2.4).
+
+### 3.2 GPIO allocation
+
+Settled with the owner on 2026-12-10 to accommodate the carrier board's
+SPI PSRAM without conflicting with the debug/serial strategy:
+
+| GP | Peripheral | Role in `pico-os9` | Notes |
+|---:|---|---|---|
+| 0, 1 | `uart0` | USB-C CH340C serial — OS-9 `/t1` (and optional boot/debug log) | Default PicoCalc USB-C port (HW §1.1) |
+| 2 | PIO SPI | Carrier PSRAM MOSI (`APS6404L` SI) | Dedicated to `/r0` RAM disk |
+| 3 | PIO SPI | Carrier PSRAM MISO (`APS6404L` SO) | Dedicated to `/r0` RAM disk |
+| 4, 5 | `i2c0` (or `uart1`) | Optional DS3231 RTC (`i2c0`) by default; compile-time `UART1` debug log (`-DPICO_OS9_DEBUG_UART1=ON`) | Never both simultaneously |
+| 6, 7 | `i2c1` | Southbridge (keyboard, battery, backlights, power), 10 kHz, addr `0x1F` | Owned by Core 1 (HW §6) |
+| 8, 9 | — | Free | — |
+| 10–15 | `spi1` + GPIO | ST7365P 320×320 LCD (SCK/TX/RX/CS/DCX/RST), 25–75 MHz DMA | Owned by Core 1 (HW §4) |
+| 16–19, 22 | `spi0` + GPIO | SD card (MISO/CS/SCK/MOSI + active-low CD pull-up) | Single-owner access (HW §7.1) |
+| 20 | PIO SPI | Carrier PSRAM CS (`APS6404L` CE#) | Dedicated to `/r0` RAM disk |
+| 21 | PIO SPI | Carrier PSRAM SCK (`APS6404L` SCLK) | Dedicated to `/r0` RAM disk |
+| 23–25, 29 | *board* | SMPS / CYW43 / LED / VSYS | Managed by board definition |
+| 26, 27 | `PWM5 A/B` | Stereo PWM audio (bell, `SS.Tone`, future `/snd`) | Chained DMA IRQ, prio `0x40` (HW §5) |
+| 28 | — | Free (ADC2) | — |
+| 47 | QMI CS1 | Pimoroni Plus 2 / Plus 2 W 8 MB QSPI PSRAM | Mapped `0x11000000` cached / `0x15000000` uncached (HW §2.4) |
+
+> **Carrier PSRAM verification note (§8):** Pin mapping (`CS=20, SCK=21,
+> MOSI=2, MISO=3`) is taken from ClockworkPi's `picocalc_helloworld`
+> `CMakeLists.txt`. Verify against the board's schematic and a real
+> round-trip test in M0 before trusting `/r0` data.
+
+### 3.3 Memory architecture (three-tier hierarchy)
+
+| Tier | Medium | Capacity | Role |
+|---|---|---:|---|
+| Tier 0 (Hot) | RP2350B internal SRAM | 520 KB | ARM kernel tables, hot CPU interpreter (`__not_in_flash_func`), RBF/FAT sector cache, LCD scanline/dirty buffers, audio DMA ring, stacks, inter-core rings |
+| Tier 1 (Main RAM) | Plus 2 QSPI PSRAM | 8 MB | OS-9 Level 2 physical 8 KB block pool (processes, shared reentrant modules, Get/Put buffers) + per-window backing framebuffers |
+| Tier 2 (RAM Disk) | Carrier SPI PSRAM | 8 MB | OS-9 RBF RAM disk `/r0` (32,768 × 256-byte sectors, block-accessed over PIO SPI; zero XIP cache contention) |
+| Tier 3 (Storage) | MicroSD card | GBs | FAT32 host filesystem (`/sd`) containing `/os9/` RBF images (`/h0`, `/d0`–`/d3`) and `/os9/os9.ini` |
+
+#### SRAM budget (520 KB internal SRAM — initial estimate)
+
+| Consumer | Estimate | Notes |
+|---|---:|---|
+| Hot CPU interpreter (`mc6809` + `hd6309`, `IDX_OUTLINE=ON`) | ~36 KB | Measured ~34 KB in CoCo3 (CoCo §7.5) |
+| Kernel tables (64 procs, 128 paths, 256 mod dir entries, 32 devices, 16 pipes) | ~64 KB | Fixed capacities in `src/core/config.h` |
+| RBF sector cache (64 × 256 B) + FatFs work buffers | ~24 KB | Reduces SD card round trips |
+| LCD presenter DMA line buffers (2 × 320 × 2 B × 16 rows) + text scratch | ~24 KB | Ping-pong DMA in SRAM (HW §4, §2.4) |
+| Audio DMA ring (power-of-two aligned) + PCM state | ~8 KB | HW §5 |
+| Inter-core queues (kbd, display, SD I/O, log ring) | ~12 KB | Lock-free SPSC rings |
+| Core 0 & Core 1 stacks + SDK/FatFs BSS | ~40 KB | Both cores have dedicated stacks |
+| **Total estimated SRAM** | **~208 KB** | **~312 KB headroom** for SRAM caching / future Wi-Fi or accelerators |
+
+#### QSPI PSRAM layout (8 MB = 1,024 × 8 KB blocks)
+
+| Region | Size | Blocks | Purpose |
+|---|---:|---:|---|
+| OS-9 Physical RAM Pool | 6 MB | 768 × 8 KB | Process data/stack blocks, loaded OS-9 modules (shared across processes), Get/Put graphic buffers |
+| Window Framebuffer Pool | 2 MB | 256 × 8 KB | Up to 8–16 simultaneous windows (a 320×320 256-color window is 100 KB; a 320×320 RGB565 window is 200 KB; text windows take ~6 KB) |
+
+Both pools can even share a single unified 1,024-block 8 KB allocator
+so graphics-heavy workloads and process-heavy workloads naturally share
+the full 8 MB without artificial wall waste! (We still enforce a soft
+reserve so windows cannot starve the kernel or shell.)
+
+### 3.4 Dual-core division of labor
+
+Following the hardware invariants in HW §9.7 and §10:
+
+- **Core 0 — OS-9 Kernel & 6809/6309 VM Scheduler:**
+  - Runs the OS-9 scheduler loop and executes guest process time slices.
+  - Handles all `SWI2` system calls in ARM C.
+  - Owns the 60 Hz OS-9 tick counter (`F$TPS = 60`, driven by a hardware
+    alarm or monotonic `time_us_64()` check between slices).
+  - Never calls `printf`, never touches `spi1` (LCD) or `i2c1`
+    (southbridge), and never masks interrupts for long spans.
+  - Submits SD card / FatFs block requests to Core 1 (or acquires a
+    well-defined I/O handoff) and reads carrier PSRAM `/r0` directly via
+    its dedicated PIO state machine (no shared bus with Core 1).
+- **Core 1 — PicoCalc Presenter & Peripheral Controller:**
+  - Owns `spi1` (LCD): tracks dirty tiles/rows of the active window and
+    streams RGB565 updates via DMA without stalling Core 0.
+  - Owns `i2c1` (southbridge): polls keyboard FIFO, decodes keys and
+    hotkey chords (`Alt+1..8`, `Alt+Tab`, backlight/status bar), tracks
+    battery state, and pushes key/signal events to Core 0.
+  - Owns `spi0` (SD card / FatFs): services Core 0's sector and FAT32
+    file requests while keeping every SD wait bounded well below the
+    southbridge's 2.5 s watchdog (HW §7.1).
+  - Owns `uart0` / debug log drain and `i2c0` (DS3231 RTC).
+  - Never calls `sleep_us`/`sleep_ms` (uses `busy_wait_us_32` per HW §9.7).
+
+---
+
+## 4. Per-process 6809/6309 VM & OS-9 Level 2 ABI
+
+### 4.1 Process address space & DAT mapping
+
+Every OS-9 process sees a standard 64 KB logical address space divided
+into **8 logical slots of 8 KB** (`$0000`, `$2000`, `$4000`, `$6000`,
+`$8000`, `$A000`, `$C000`, `$E000`), mirroring OS-9 Level 2's DAT:
+
+```c
+typedef struct {
+    uint16_t block[8];      /* physical 8 KB block ID, or OS9_DAT_FREE (0xFFFF) */
+    uint8_t *ptr[8];        /* direct pointer into PSRAM/RAM, or NULL           */
+    uint8_t  prot[8];       /* R/W vs R/O (shared reentrant code modules)       */
+} os9_dat_t;
+```
+
+- **Memory access speed:** A guest read at logical address `addr` is:
+  ```c
+  uint8_t *p = proc->dat.ptr[addr >> 13];
+  return p ? p[addr & 0x1FFF] : os9_vm_fault_read(proc, addr);
+  ```
+  No GIME register decoding, no I/O address range checks (`$FF00–$FFFF`
+  is normal unmapped/protected space unless explicitly mapped), and no
+  PIA/timer catch-up on every read/write!
+- **Level 2 slot growth convention:**
+  - **Data / stack** starts at logical `$0000` (slot 0) and grows upward
+    as `F$Mem` allocates additional 8 KB blocks (`F$FreeLB` convention).
+  - **Code modules** (`F$Fork`, `F$Chain`, `F$Link`, `F$Load`) are mapped
+    from the highest available slots downward (`$E000`, `$C000`, ... —
+    `F$FreeHB` convention) so `F$Mem` can expand process data contiguously
+    from `$0000` up to 48–56 KB without colliding with mapped code!
+  - **Shared reentrant modules:** Multiple processes linking the same
+    module (e.g. `shell`, `runb`, `grfdrv`, data modules) share the
+    **same physical 8 KB block(s)** in PSRAM, with per-process DAT link
+    counts (`P$Links`) tracked just like real OS-9 Level 2.
+
+### 4.2 MC6809 and HD6309 support
+
+We build both `mc6809_run` and `hd6309_run` from the single verified
+source (CoCo3's pattern):
+
+- **Per-process CPU mode selection:**
+  - A module whose `M$Type` language nibble is `Obj6309` (`7`) or whose
+    `M$Revs` has `ModNat` (`$20`) runs on the **HD6309** interpreter with
+    `MD.NM = 1` (native mode).
+  - A standard `Objct` (`1`) module runs on the configured system CPU
+    (default **HD6309** in native or emulation mode, or strict **MC6809**
+    when configured for strict 6809 compatibility). Note: standard
+    NitrOS-9 6309 distributions run `Objct` (`1`) commands on a 6309 in
+    native mode unless a binary specifically relies on 6809-only stack
+    frame size (`CC.E=1` stacks 12 bytes on 6809 / 6309-emu vs 14 bytes
+    with `W` on 6309-native!). Making the CPU mode (`6309-native`,
+    `6309-emu`, `6809`) configurable in `os9.ini` AND selectable per
+    module handles both 6809 and 6309 NitrOS-9 disk distributions cleanly.
+- **No cycle-rate throttle by default:** Because there is no hardware
+  video scanline or 1.79 MHz bus tied to the CPU, guest processes run at
+  full RP2350B speed (estimated ~10–25 MHz 6809 equivalent — to be
+  measured in M4/M9!). An optional per-process or global speed cap can be
+  added later if any game runs too fast.
+
+### 4.3 `SWI2` system call trap, `SWI`/`SWI3`, and signals
+
+1. **`SWI2` (`$10 $3F <func>`):**
+   - Intercepted directly inside the VM loop before pushing a 6809
+     hardware interrupt frame.
+   - Reads the 1-byte OS-9 function code at `PC`, increments `PC`, and
+     calls `os9_syscall(sys, proc, func)`.
+   - On completion, updates guest registers in `proc->cpu` and sets
+     `CC.C = 0` (success) or `CC.C = 1, B = err` (error).
+   - If the syscall blocks (`F$Wait`, `F$Sleep`, blocking `I$Read`/
+     `I$ReadLn`/`I$Write`), the kernel transitions `proc->state` to
+     `PROC_WAIT_*`, saves any partial I/O cursor in the ARM process
+     descriptor, and returns `VM_YIELD` to the scheduler so another
+     process runs immediately.
+   - **No guest kernel stack needed:** System calls execute on Core 0's
+     native ARM stack; guest `S` is completely untouched during `SWI2`.
+2. **`SWI` (`$3F`) and `SWI3` (`$11 $3F`):**
+   - Processes can install custom `SWI` / `SWI3` handlers with `F$SSWI`
+     (used heavily by `BASIC09`, debuggers, and language runtimes).
+   - When invoked, the VM pushes a real MC6809 (12-byte) or HD6309-native
+     (14-byte) `E=1` interrupt frame onto the guest `S` stack and jumps
+     to `proc->swi_vec` / `proc->swi3_vec`. `RTI` naturally restores all
+     registers and resumes.
+3. **Signals (`F$Send`, `F$Icpt`):**
+   - `S$Kill` (`0`): terminates the target process immediately (cannot be
+     intercepted).
+   - `S$Wake` (`1`): wakes a sleeping process (cannot be intercepted;
+     discarded if already awake).
+   - `S$Abort` (`2`), `S$Intrpt` (`3`), `S$Window` (`4`), and user
+     signals (`$05`–`$FF`):
+     - If the process installed a signal intercept (`F$Icpt`, `SigVec != 0`),
+       the kernel pushes an `E=1` frame onto the guest `S` stack, sets
+       `B = signal`, `U = SigDat`, `PC = SigVec`, and marks the process
+       in-signal (or queues additional signals). When the handler executes
+       `RTI`, the interrupted execution resumes transparently!
+     - If no intercept is installed (and signal is `S$Abort` or
+       `S$Intrpt`, or any unintercepted fatal signal — verify exact OS-9
+       rules in §8), the process terminates with exit status = signal.
+4. **Initial register state on `F$Fork` / `F$Chain`:**
+   - Process data memory starts at `$0000` (`U = $0000`, `DP = $00`),
+     sized to `max(M$Mem, requested_pages * 256)` rounded up to pages
+     (minimum 1 × 8 KB block in DAT, reported logical top in `Y`).
+   - Parameter string (length `param_len`, ensured to end with `$0D`) is
+     copied to the top of the data area: `X = Y - param_len`, `D = param_len`.
+   - `S = X` (stack grows down from just below the parameter string).
+   - `PC = mod_logical_addr + M$Exec`.
+   - `CC = 0` (`I` and `F` clear in user mode).
+   - Wait: verify whether `Y` is the exact requested byte top or rounded
+     to 256-byte page boundary in NitrOS-9 `ffork.asm` (§8).
+
+### 4.4 OS-9 Level 2 system call coverage
+
+All user-mode `F$` and `I$` calls defined in NitrOS-9 `defs/os9.d` are
+categorized into implementation tiers:
+
+#### Tier A — Core Process, Memory, Module & Utility Calls (M2–M3)
+
+| Code | Call | Behavior in ARM kernel |
+|---:|---|---|
+| `$00` | `F$Link` | Find module in Module Directory by name/type, map into caller DAT, increment link count |
+| `$01` | `F$Load` | Open module file (via exec dir or path), validate `$87CD` + parity + CRC-24, load all concatenated modules into PSRAM, link primary |
+| `$02` | `F$UnLink` | Decrement module link count, unmap from caller DAT, free PSRAM blocks when count hits 0 |
+| `$03` | `F$Fork` | Allocate child PID, copy inherited paths (0–2 + CWD/CXD) & params, link/load primary module, enqueue child |
+| `$04` | `F$Wait` | Block until a child exits (or return immediately if zombie child exists), return child PID & exit status |
+| `$05` | `F$Chain` | Replace current process's module, data area, and params in place (same PID & open paths) |
+| `$06` | `F$Exit` | Close all paths, unlink all modules, free data blocks, notify parent (`F$Wait`), reparent orphans to PID 1 |
+| `$07` | `F$Mem` | Query (`D=0`) or resize process data area (allocating/freeing 8 KB DAT blocks as needed) |
+| `$08` | `F$Send` | Deliver signal `B` to process `A` (wake, queue intercept, or terminate) |
+| `$09` | `F$Icpt` | Register signal intercept routine `X` and data pointer `U` |
+| `$0A` | `F$Sleep` | Suspend process for `X` ticks (0 = yield time slice, 1 = infinite until signal, >1 = `X-1` ticks; verify exact OS-9 off-by-one in §8!) |
+| `$0C` | `F$ID` | Return PID in `A` and User ID in `Y` |
+| `$0D` | `F$SPrior` | Set priority `B` of process `A` |
+| `$0E` | `F$SSWI` | Set per-process `SWI`/`SWI2`/`SWI3` vector (`A=1` SWI, `A=2` SWI2, `A=3` SWI3) |
+| `$0F` | `F$PErr` | Write formatted `ERROR #nnn` message to path 2 (stderr) |
+| `$10` | `F$PrsNam` | Parse OS-9 pathlist component (`/` separator, high-bit or control-char delimited) |
+| `$11` | `F$CmpNam` | Case-insensitive comparison of two OS-9 names (high-bit terminated) |
+| `$12`–`$14` | `F$SchBit`, `F$AllBit`, `F$DelBit` | Bitmap search/allocate/deallocate utilities (used by `format`, `dcheck`, `free`) |
+| `$15`–`$16` | `F$Time`, `F$STime` | Get/set 6-byte system date/time (`YY MM DD HH MM SS`), synced with DS3231 RTC if present |
+| `$17` | `F$CRC` | Accumulate OS-9 24-bit CRC (polynomial `$800063`) |
+| `$18` | `F$GPrDsc` | Synthesize exact 512-byte Level 2 Process Descriptor into caller buffer (supports `procs`) |
+| `$19` | `F$GBlkMp` | Synthesize System Block Map into caller buffer (supports `mfree`) |
+| `$1A` | `F$GModDr` | Synthesize Level 2 Module Directory table into caller buffer (supports `mdir`) |
+| `$1B` | `F$CpyMem` | Copy bytes from another physical/synthetic DAT block into caller buffer (supports `mdir`, `procs`, `ident`) |
+| `$1C` | `F$SUser` | Set process User ID |
+| `$1D` | `F$UnLoad` | Unlink/unload module by name and type |
+| `$1E`, `$26` | `F$Alarm`, `F$TimAlm` | Real-time clock alarms (M7) |
+| `$21`, `$22` | `F$NMLink`, `F$NMLoad` | Non-mapping link/load (returns header info without consuming caller DAT slots) |
+| `$25` | `F$TPS` | Return system ticks per second (`60`) in `D` |
+| `$27` | `F$VIRQ` | Virtual IRQ timer support for software timers (M7) |
+| `$2E` | `F$VModul` | Validate module header/CRC in memory and enter into Module Directory |
+
+#### Tier B — I/O System Calls (M3–M7)
+
+| Code | Call | Behavior in ARM kernel |
+|---:|---|---|
+| `$80`, `$81` | `I$Attach`, `I$Detach` | Device table attach/detach |
+| `$82` | `I$Dup` | Duplicate open path number (increments kernel Path Descriptor refcount) |
+| `$83` | `I$Create` | Create new file on RBF or PCF (`/sd`) |
+| `$84` | `I$Open` | Open existing file, directory, pipe, window, or device |
+| `$85` | `I$MakDir` | Create directory on RBF or PCF (`/sd`) |
+| `$86` | `I$ChgDir` | Change process current working directory (`READ.`/`WRITE.`) and/or execution directory (`EXEC.`) |
+| `$87`, `$90` | `I$Delete`, `I$DeletX` | Delete file from CWD or CXD |
+| `$88` | `I$Seek` | Set 32-bit file position (`X` high 16 bits, `U` low 16 bits) |
+| `$89`, `$8B` | `I$Read`, `I$ReadLn` | Binary read / CR-terminated line read (with SCF line editing on SCF devices) |
+| `$8A`, `$8C` | `I$Write`, `I$WritLn` | Binary write / CR-terminated line write |
+| `$8D`, `$8E` | `I$GetStt`, `I$SetStt` | Path status queries and control (`SS.Opt`, `SS.Ready`, `SS.Size`, `SS.Pos`, `SS.EOF`, `SS.DevNm`, `SS.FD`, `SS.SSig`, `SS.Relea`, `SS.Cursr`, `SS.ScSiz`, `SS.KySns`, `SS.ComSt`, `SS.Palet`, `SS.ScTyp`, `SS.FBRgs`, `SS.DfPal`, `SS.Tone`, `SS.Mouse`, `SS.MsSig`, `SS.DSize`, `SS.Lock`, etc.) |
+| `$8F` | `I$Close` | Decrement Path Descriptor refcount; flush/close device when 0 |
+| `$91` | `I$ModDsc` | Modify device descriptor parameters in memory (NitrOS-9 EOU extension) |
+
+### 4.5 Synthesizing kernel internals for `procs`, `mdir`, `mfree`
+
+Real OS-9 system utilities inspect kernel state using `F$GPrDsc`,
+`F$GModDr`, `F$GBlkMp`, and `F$CpyMem` (for example, `mdir` calls
+`F$GModDr` to fetch the 8-byte Module Directory entries, then calls
+`F$CpyMem` with each entry's `MD$MPDAT` block number and `MD$MPtr`
+offset to read the module's name and header bytes).
+
+Because our kernel stores modules cleanly inside the 8 KB PSRAM block
+pool (each module starts at a known `(block_id, offset)`), `F$GModDr`
+and `F$CpyMem` work **naturally without hacks**:
+- `F$GModDr` emits genuine 8-byte Level 2 entries (`MD$MPDAT` = virtual
+  DAT-image handle, `MD$MBSiz`, `MD$MPtr`, `MD$Link`) and a synthetic
+  DAT table slice so `mdir` reads the real module header directly out of
+  PSRAM via `F$CpyMem`.
+- `F$GPrDsc` serializes our ARM `os9_proc_t` into the exact 512-byte
+  `P$*` layout from `defs/os9.d` (`P$ID` through `P$TimBeg`).
+- `F$GBlkMp` reports the real physical 8 KB block allocation status
+  (capped/scaled cleanly if a legacy utility expects ≤256 blocks — to be
+  verified against NitrOS-9 3.3.0 `mfree` in §8).
+
+---
+
+## 5. Storage & filesystem architecture
+
+Settled with the owner on 2026-12-10: `pico-os9` provides a unified
+OS-9 device namespace combining **RBF disk images**, a **carrier-PSRAM
+RBF RAM disk**, and a **native FAT32 file manager**.
+
+### 5.1 Device namespace
+
+| OS-9 Device | File Manager | Backing Hardware / Media |
+|---|---|---|
+| `/h0` (default `/dd`) | `RBF` (`DT.RBF`) | Primary OS-9 hard-disk image (`/os9/boot.vhd` or `/os9/h0.dsk` on SD card) |
+| `/d0` – `/d3` | `RBF` (`DT.RBF`) | Mountable floppy/hard-disk images (`/os9/*.dsk`, `/os9/*.vhd` on SD card; hot-swappable) |
+| `/r0` | `RBF` (`DT.RBF`) | **8 MB PicoCalc carrier board SPI PSRAM** (`APS6404L`) — 32,768 × 256-byte sectors |
+| `/sd` | `PCF` (`DT.PCF`) | **Native SD card FAT32 root** — direct read/write access to host SD files |
+| `/term` | `SCF` (`DT.SCF`) | Primary PicoCalc console window (Window 0) |
+| `/w`, `/w1`–`/w7` | `SCF` (`DT.SCF`) | Additional PicoCalc graphics/text windows (`/w` dynamically allocates next free window) |
+| `/t1` | `SCF` (`DT.SCF`) | PicoCalc USB-C UART0 (GP0/GP1) serial port |
+| `/pipe` | `PipeMan` (`DT.Pipe`) | Unnamed (`/pipe`) and named (`/pipe/<name>`) IPC pipes |
+| `/nil` | `SCF` (`DT.SCF`) | Null sink/source device |
+
+### 5.2 RBF File Manager (`fm_rbf.c`)
+
+Implements full OS-9 Level 2 RBF semantics over 256-byte logical sectors
+(LSNs):
+- Reads LSN 0 Identification Sector (`DD.TOT`, `DD.MAP`, `DD.BIT`,
+  `DD.DIR`, `DD.ATT`, `DD.FMT`, `DD.SPT`, `DD.NAM`) dynamically per
+  mounted volume (supporting 35-track 160 KB floppies, 40/80-track
+  360–720 KB floppies, 8 MB `/r0` RAM disk, and multi-megabyte `.vhd`
+  hard-disk images up to the 24-bit LSN limit).
+- Full bitmap allocation/deallocation respecting `DD.BIT` (sectors per
+  cluster) and `SAS` (segment allocation size).
+- 48-entry File Descriptor segment lists (`FD.SEG`), 32-byte directory
+  entries (case-insensitive OS-9 name matching, high-bit terminated).
+- Raw device access via `@` suffix (`/r0@`, `/d0@`, `/h0@`) so standard
+  OS-9 `format`, `dcheck`, `free`, and `backup` work directly on both
+  `/r0` and SD-backed `.dsk`/`.vhd` images!
+- Write-through sector cache in SRAM (64 × 256 B = 16 KB) with explicit
+  flush on `I$Close` and unmount so powering off never corrupts images.
+
+### 5.3 Carrier PSRAM RAM Disk (`/r0`)
+
+- Backed by the PicoCalc mainboard's 8 MB APS6404L SPI PSRAM on
+  `CS=GP20, SCK=GP21, MOSI=GP2, MISO=GP3` using a dedicated PIO SPI
+  state machine (with DMA for 256-byte sector bursts).
+- At boot:
+  1. Verifies the APS6404L chip ID and performs a fast non-destructive
+     or boot-time round-trip integrity check.
+  2. Formats `/r0` in memory as an empty 8 MB RBF volume (`32,768`
+     sectors, cluster size 1 or 4, root directory with `CMDS/` optional)
+     in <50 ms — OR preserves contents across soft reboot if a valid RBF
+     header/checksum is already present.
+  3. Optionally pre-populates `/r0` from an `/os9/ramdisk.dsk` image or
+     `startup` script (`copy /h0/cmds/... /r0/cmds/...`), giving instant
+     zero-SD-latency command execution!
+
+### 5.4 Native FAT32 File Manager (`/sd`, `DT.PCF`)
+
+- Translates OS-9 `I$` calls directly to FatFs (`src/port/storage.c` on
+  PicoCalc; POSIX `stdio`/`dirent` on host tests!).
+- **Directory reading:** When an OS-9 program opens a `/sd/...`
+  directory (`DIR.` mode) and reads 32-byte records (the way OS-9 `dir`
+  and `shell` wildcard expansion work!), `fm_pcf.c` synthesizes valid
+  32-byte OS-9 directory entries (truncating/mapping filenames up to 29
+  chars, high-bit terminated, with synthetic 3-byte inode IDs so `SS.FD`
+  and `dir e` show real FAT file sizes, attributes, and modification
+  dates!).
+- **Binary fidelity:** Reads and writes bytes verbatim (no automatic
+  CR/LF mangling by default) so OS-9 modules, `.dsk` images, and binary
+  data copy cleanly between `/sd`, `/r0`, and `/h0`.
+
+---
+
+## 6. Video, windowing, keyboard, and audio
+
+### 6.1 Display modes on the 320×320 ST7365P panel
+
+Every window (`/term`, `/w1`–`/w7`) maintains its own virtual surface and
+text/graphics state. Core 1 renders whichever window is currently in the
+foreground onto the 320×320 RGB565 LCD.
+
+#### Standard CoCo 3 `WindInt`/`GrfDrv` screen types (backward compatible)
+
+| `STy` | Mode | Dimensions | Colors | PicoCalc 320×320 Rendering |
+|---:|---|---|---:|---|
+| 1 | Text | 40×24 | 8 fg / 8 bg | 8×10 font (320×240 centered or top-aligned + status bar) |
+| 2 | Text | 80×24 | 8 fg / 8 bg | Crisp 4×10 font (320×240, 1:1 no blur!) |
+| 5 | Graphics | 640×192 | 2 | 2:1 horizontal average (or RGB-stripe subpixel toggle, CoCo3 M5) |
+| 6 | Graphics | 320×192 | 4 | 1:1 exact pixel mapping (centered vertically) |
+| 7 | Graphics | 640×192 | 4 | 2:1 horizontal average / RGB-stripe subpixel |
+| 8 | Graphics | 320×192 | 16 | 1:1 exact pixel mapping (centered vertically) |
+
+#### PicoCalc-native extended screen types (`STy >= 16`)
+
+| `STy` | Mode | Dimensions | Colors | Font / Pixel Layout |
+|---:|---|---|---:|---|
+| 16 (`$10`) | Native Text | 40×32 | 16 fg / 16 bg | 8×10 font, full 320×320 (40×31 when 10 px status bar enabled) |
+| 17 (`$11`) | Native Text | 53×32 | 16 fg / 16 bg | 6×10 font, 318×320 — recommended default console! |
+| 18 (`$12`) | Native Text | 64×32 | 16 fg / 16 bg | 5×10 font (from Starter), full 320×320 |
+| 19 (`$13`) | Native Text | 80×32 | 16 fg / 16 bg | 4×10 font, full 320×320 |
+| 20 (`$14`) | Native Graphics | 320×320 | 16 (palette) | 4 bpp, 51,200 bytes in PSRAM |
+| 21 (`$15`) | Native Graphics | 320×320 | 256 (palette) | 8 bpp, 102,400 bytes in PSRAM |
+| 22 (`$16`) | Native Graphics | 320×320 | 65,536 (RGB565) | 16 bpp, 204,800 bytes in PSRAM |
+
+- **Palette:** 16-entry RGB565 palette per window (initialized to the
+  standard CoCo 3 RGB palette for `STy` 1–8 and a clean high-contrast
+  palette for native modes, modifiable via `$1B $31` `Palette` and
+  `SS.Palet`/`SS.DfPal`). For 256-color mode (`STy = 21`), defaults to a
+  standard 256-color RGB cube + grayscale ramp, updatable via extended
+  palette escape.
+- **Dirty tracking:** Text windows mark dirty character rows (32-bit
+  row mask); graphics windows mark dirty 16-pixel bands (20-bit band
+  mask). Core 1 snapshots and clears the dirty mask atomically, renders
+  into a 16-row SRAM RGB565 strip, and DMAs to the LCD (`HW §4`, §10).
+- **Optional 10 px PicoCalc status bar:** Toggleable via hotkey (e.g.,
+  `Alt+B`), displaying active window (`/term`, `/w1`), battery %, clock,
+  free RAM, and indicator when background windows have output.
+
+### 6.2 Native keyboard and OS-9 input mapping
+
+Core 1 polls the PicoCalc southbridge (`i2c1`, 10 kHz) and translates
+key events directly into OS-9 SCF characters, `SS.KySns` bitmask, and
+system hotkeys — with zero CoCo keyboard matrix distortion:
+
+- Standard printable ASCII, Shift, Caps Lock, Ctrl+A–Z (`$01`–`$1A`),
+  Enter (`$0D`), Backspace (`$08`), Tab (`$09`), Escape (`$1B`).
+- Arrow keys mapped to standard OS-9 Level 2 VDG/WindInt navigation
+  codes (`Left = $08`, `Right = $09`, `Up = $0C`, `Down = $0A` — verify
+  exact CoCo3 `VTIO` arrow codes and Shift+Arrow codes in §8!).
+- Signal keys driven by SCF device options (`IT.INT`, `IT.QUT`, `IT.PSC`,
+  `IT.EOF`): default `Ctrl+C` → `S$Intrpt`, `Ctrl+E` → `S$Abort`,
+  `Ctrl+W` → output pause, `Ctrl+D` → EOF.
+- **System hotkeys (intercepted by Core 1 / Window Manager):**
+  - `Alt+Tab` / `Alt+1`–`Alt+8`: switch foreground OS-9 window
+    (`/term`, `/w1`–`/w7`), sending `S$Window` if requested.
+  - `Alt+B`: toggle PicoCalc status bar.
+  - `Alt+Up` / `Alt+Down`: adjust LCD backlight brightness via southbridge.
+  - `Alt+M`: open PicoCalc system overlay menu (mount/swap `.dsk`/`.vhd`
+    on `/d0`–`/d3`, display mode, keyboard backlight, reboot/shutdown).
+  - `Alt+Arrows` + `Alt+Enter` (when mouse mode is active): keyboard
+    emulation of OS-9 `SS.Mouse` pointer & buttons for Multi-Vue apps!
+
+### 6.3 Audio
+
+- Chained PWM5 DMA ring on GP26/GP27 (carried over from CoCo3 `audio.c`,
+  IRQ priority `0x40`, all IRQ-path functions `__not_in_flash_func` per
+  HW §5, §10).
+- Drives:
+  - Console bell (`$07` BEL) — clean short chime.
+  - OS-9 `SS.Tone` (`$98`) SetStat — exact CoCo 3 pitch/duration/volume
+    tone generator used by `BASIC09` `RUN GFX2("BELL")` and OS-9 games.
+  - Future optional `/snd` device for native PCM/chiptune output.
+
+---
+
+## 7. Order of work (milestones)
+
+Each milestone has a concrete, testable gate. "Built" and "done" are
+different words: any milestone with a hardware step is done only after
+verification on the PicoCalc (`EL §14.3`).
+
+### M0 — Project scaffold, host build & PicoCalc hardware bring-up
+- Dual-target `CMakeLists.txt` (`-DPICO_OS9_HOST=ON` + RP2350B UF2 for
+  `pimoroni_pico_plus2_rp2350` and `pimoroni_pico_plus2_w_rp2350`),
+  `-std=c11 -Wall -Wextra -Werror`.
+- `src/core/config.h` holding every fixed capacity; `test/host/test_util.h`.
+- PicoCalc bring-up firmware (`src/port/`): boot banner on LCD + UART0,
+  QSPI PSRAM round-trip verification (`HW §2.4`), carrier SPI PSRAM
+  (`APS6404L` on GP20/21/2/3) detection + round-trip verification, SD
+  card mount test, southbridge keyboard echo test, DS3231 RTC probe.
+- **Gate:** Host CTest passes; board log confirms both 8 MB PSRAM chips
+  pass verification, LCD renders banner, keyboard echoes, SD mounts.
+
+### M1 — Per-process 6809/6309 VM & `SWI2` trap seam
+- Copy `mc6809.c`, `hd6309.c`, `mc6809.h` from `pico-coco3`; refactor
+  bus macros to index `proc->dat.ptr[addr >> 13]` with fault trapping.
+- Intercept `SWI2` (`$10 $3F <func>`) directly into an ARM syscall
+  callback without stacking a guest frame.
+- Implement `SWI`/`SWI3` user vectors (`F$SSWI`) and signal stack-frame
+  injection (`E=1`, 12-byte 6809 / 14-byte 6309-native + `RTI` return).
+- **Gate:** Host unit tests (`test_vm_6809`, `test_vm_6309`,
+  `test_vm_trap`) verify instruction execution, DAT isolation, `SWI2`
+  register handoff, `SWI`/`SWI3` + `RTI`, and signal intercept + `RTI`
+  on real `lwasm`-assembled test programs.
+
+### M2 — Native ARM OS-9 Kernel core (memory, modules, processes, signals)
+- 8 KB physical block allocator (backed by PSRAM on board, static buffer
+  on host).
+- OS-9 module validator (`$87CD`, header parity, 24-bit CRC-24) and
+  Module Directory (`F$Link`, `F$UnLink`, `F$UnLoad`, `F$VModul`,
+  `F$NMLink`, `F$NMLoad`, `F$GModDr`, `F$CpyMem`, `F$GBlkMp`).
+- Preemptive process scheduler (`F$Fork`, `F$Chain`, `F$Wait`, `F$Exit`,
+  `F$Mem`, `F$ID`, `F$SPrior`, `F$SUser`, `F$Sleep`, `F$Send`, `F$Icpt`,
+  `F$GPrDsc`, `F$TPS`, `F$Time`, `F$STime`, `F$PrsNam`, `F$CmpNam`,
+  `F$SchBit`/`AllBit`/`DelBit`, `F$PErr`, `F$CRC`).
+- **Gate:** Host tests run concurrent multi-process 6809 and 6309 test
+  modules (fork/wait, chain, `F$Mem` expansion, signals + intercept,
+  reentrant module sharing, `F$GPrDsc`/`F$GModDr` inspection).
+
+### M3 — RBF, SCF, PipeMan & real NitrOS-9 Shell on Host
+- Implement `fm_rbf.c` (full read/write/create/delete/makdir/raw `@`
+  over `.dsk`/`.vhd` images), `fm_scf.c` (line editing, options,
+  signals), and `fm_pipe.c` (`/pipe`).
+- Add `tools/fetch-os9.sh` (from CoCo3) to fetch official NitrOS-9 3.3.0
+  Level 2 6809 and 6309 disks into `roms/` by SHA-1.
+- Build a host interactive CLI runner (`pico-os9-host`) plus automated
+  scripted CTest (`test_nitros9_shell`).
+- **Gate:** Boot real NitrOS-9 3.3.0 `shell` (both 6809 and 6309
+  images!) on the host and pass scripted runs of `dir`, `list`, `copy`,
+  `merge`, `del`, `makdir`, `chd`, `chx`, `procs`, `mdir`, `mfree`,
+  `free`, `ident`, `tmode`, `echo`, and pipelines (`dir | list`).
+
+### M4 — PicoCalc interactive OS-9 Shell bring-up
+- Wire Core 0 (OS-9 kernel + VM + 60 Hz tick) and Core 1 (ST7365P LCD
+  text console + I²C keyboard + SD/FatFs block service).
+- Boot real NitrOS-9 `shell` on the PicoCalc from `/os9/boot.vhd` (or
+  `.dsk`) on the SD card, with native 53×32 (default) / 40×32 / 64×32 /
+  80×32 console modes and full keyboard input + Ctrl+C/Ctrl+E signals.
+- **Gate:** Verified interactively on the PicoCalc: boot to `OS9:`
+  prompt, run `dir`, `procs`, `mdir`, `mfree`, `list`, `copy`, pipelines.
+
+### M5 — Carrier PSRAM RAM Disk (`/r0`) & Native SD FAT32 (`/sd`)
+- Production PIO SPI + DMA driver for the 8 MB carrier board PSRAM
+  mounted as `/r0` (auto-formatted at boot, `format /r0` and `dcheck /r0`
+  verified).
+- Native `DT.PCF` file manager (`fm_pcf.c`) mounting the SD card's
+  FAT32 filesystem as `/sd` (both on host POSIX and on PicoCalc FatFs).
+- **Gate:** `copy /h0/cmds/dir /r0/dir`, `format /r0`, `dir /sd`,
+  `copy /sd/test.txt /r0/test.txt`, `list /r0/test.txt` pass on host
+  and on the PicoCalc.
+
+### M6 — Multi-Window Console, Native Graphics & CoCo 3 `WindInt`/`GrfDrv`
+- Implement `/w`, `/w1`–`/w7`, `DWSet`/`DWSelect`/`DWEnd`/`CWArea`/
+  `DefColr`/`Palette`/`Font`, CoCo 3 screen types 1–8 + PicoCalc native
+  types 16–22, 2D graphics primitives (`Line`, `Box`, `Bar`, `Circle`,
+  `Ellipse`, `Arc`, `FFill`), Get/Put buffers (`GetBlk`/`PutBlk`/
+  `GPLoad`), `Alt+1..8` / `Alt+Tab` window switcher, and toggleable
+  PicoCalc status bar.
+- **Gate:** Multiple shells running concurrently in `/term`, `/w1`,
+  `/w2`; CoCo 3 `wcreate` and `GrfDrv` drawing demos render accurately
+  on host golden PNGs and on the PicoCalc panel; native 320×320
+  256-color and RGB565 modes verified.
+
+### M7 — Audio, Serial `/t1`, RTC & Timers/Alarms
+- Wire PWM5 audio (`$07` bell + `SS.Tone`), USB-C UART0 as OS-9 `/t1`
+  (supporting `shell i=/t1&`), DS3231 RTC (`i2c0`) backing `F$Time`/
+  `F$STime` and FatFs timestamps, plus `F$Alarm`, `F$TimAlm`, `F$VIRQ`.
+- **Gate:** Verified on PicoCalc: `SS.Tone` heard on speaker, `date`
+  matches DS3231, second shell works over USB-C serial `/t1`.
+
+### M8 — Real-World NitrOS-9 Software Suite & PicoCalc Utilities
+- Test and harden compatibility with flagship NitrOS-9 software:
+  **BASIC09 / RunB** (including `GFX2` graphics), **Microware C / RMA /
+  RLink**, **VED / UMacs / Edit**, **Shell+**, and **Multi-Vue**
+  (adding keyboard-driven `SS.Mouse` / `SS.MsSig` pointer support).
+- Add small PicoCalc-aware OS-9 utilities (or built-in modules):
+  `mount` (attach/swap `.dsk`/`.vhd` on `/d0`–`/d3`), `pcalc` (display
+  mode, backlight, battery, status bar), and the `Alt+M` quick overlay.
+- **Gate:** BASIC09 program runs and draws graphics, C or `rma`
+  assembles and runs a binary natively on the PicoCalc, `mount` swaps a
+  disk image cleanly.
+
+### M9 — Measurement, Optimization & Soak
+- Benchmark guest VM throughput (effective MHz) on SRAM vs QSPI PSRAM,
+  Core 1 LCD contention cost, carrier PSRAM `/r0` read/write MB/s, and
+  boot time; record all measured figures in this document beside
+  estimates.
+- Add `/os9/os9.ini` boot configuration (boot disk, `/d0`–`/d3` images,
+  default CPU mode, default console `STy`, RAM disk auto-format/preload,
+  status bar, clock speed).
+- Multi-hour soak test running concurrent processes, window updates,
+  pipes, and `/r0` + SD I/O.
+
+---
+
+## 8. Unverified facts to settle from primary sources
+
+Do not hard-code any **low** or **medium** row as a constant until it is
+settled against upstream NitrOS-9 source (`nitros9project/nitros9`), a
+real NitrOS-9 3.3.0 binary executed on the host harness, or hardware
+measurement on the PicoCalc.
+
+| # | Area | Claim to verify | Confidence | How to settle |
+|---:|---|---|---|---|
+| 1 | Carrier PSRAM | PicoCalc mainboard APS6404L pins are `CS=GP20, SCK=GP21, MOSI=GP2, MISO=GP3` and max reliable PIO SPI clock | **Settled (2026-12-10)** | Verified on real PicoCalc (M0): Read ID `0D 5D 53 12 58 C9 D6 A7` (8 MB, density `010b`); 25 MHz std (`0x03`) PASS `bad=0` (1,922 W / 1,824 R KB/s); 75 MHz fudge (`0x0B`) PASS `bad=0` (4,243 W / 3,481 R KB/s) |
+| 2 | `F$Fork` / `F$Chain` | Exact initial `Y` (page-rounded vs byte-exact), `X`, `D`, `S`, `DP`, `CC` and trailing `$0D` guarantee | Medium | Read `nitros9` `level2/modules/kernel/ffork.asm` + `fchain.asm` |
+| 3 | `F$Sleep` | Exact tick semantics (`X=0` yield, `X=1` infinite, `X>1` sleeps `X-1` ticks? And remaining ticks returned in `X` on signal wakeup?) | Medium | Read `nitros9` `level2/modules/kernel/fsleep.asm` |
+| 4 | Signals & `F$Icpt` | Exact `E=1` stack frame layout on 6809 vs 6309-native (`W` pushed? `B` in frame vs register?), behavior of unintercepted signals `> S$Intrpt`, and signal re-entrancy | **Settled (2026-12-10)** | Verified from `nitros9` `level2/modules/kernel/ccbfnproc.asm` + `level1/modules/kernel/fsend.asm` + `ficpt.asm`: `S$Kill` (`0`) sets `Condem` + `P$Signal=E$PrcAbt`; `S$Wake` (`1`) clears signal without calling intercept; any signal `>= 2` with `P$SigVec==0` exits via `F$Exit` with `B=signal`; with `P$SigVec!=0` pushes a full `E=1` frame (`R$Size`: 12 B on 6809/6309-emu, 14 B with `W` on 6309-native), clears `P$Signal`, and enters `P$SigVec` with `B=signal`, `U=P$SigDat` (`RTI` restores interrupted frame). `F$Send` returns `E$USigP` if a non-wake signal is already pending. |
+| 5 | `F$GBlkMp` & `mfree` | Whether NitrOS-9 3.3.0 `mfree` handles >256 blocks (16-bit block counts) or assumes max 256 blocks (2 MB) | Low | Read `nitros9` `level2/cmds/mfree.asm` + run real 3.3.0 `mfree` binary in M3 |
+| 6 | `F$GModDr` & `mdir` | Exact layout `mdir` expects from `F$GModDr` + `F$CpyMem` (`MD$MPDAT` as system-task pointer vs block ID) | Low | Read `nitros9` `level2/cmds/mdir.asm` + `level2/modules/kernel/fgmoddr.asm` + run real 3.3.0 `mdir` in M3 |
+| 7 | `F$GPrDsc` & `procs` | Exact fields `procs` reads from the 512-byte descriptor and how it resolves the primary module name via `F$CpyMem` | Medium | Read `nitros9` `level2/cmds/procs.asm` + run real 3.3.0 `procs` in M3 |
+| 8 | `VTIO` arrow & edit keys | Exact byte codes CoCo 3 NitrOS-9 `VTIO` emits for arrows, Shift+arrows, Clear, Break, F1, F2, and `SS.KySns` bit layout | Medium | Read `nitros9` `level2/coco3/modules/vtio.asm` |
+| 9 | `WindInt` / `GrfDrv` `$1B` codes | Exact parameter counts and byte ordering for all Level 2 `$1B` / `$1F` escape sequences and `SS.Mouse` packet layout | Medium | Read `nitros9` `level2/coco3/modules/cowin.asm` + `grfdrv.asm` + `defs/cocovtio.d` |
+| 10 | `SS.Opt` buffer | Exact 32-byte option section copied by `SS.Opt` for SCF (`PD.OPT` = 32 bytes from `IT.DTP`) and RBF (`PD.OPT`) | Medium | Read `nitros9` `defs/scf.d` + `defs/rbf.d` + run real `tmode`/`xmode` in M3 |
+| 11 | `BASIC09` / `RunB` | Whether `BASIC09` relies on `F$SSWI` (`SWI3`), `F$Mem` shrinking, or specific `SS.Ready`/`SS.Opt` quirks | Low | Execute real `basic09`/`runb` binaries on host harness in M8 |
+| 12 | Effective VM speed | Guest MHz equivalent on RP2350B at 150 MHz and 300 MHz with process RAM in QSPI PSRAM and Core 1 presenting | Low | Measure on PicoCalc in M4 and M9 |

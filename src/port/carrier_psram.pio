@@ -1,0 +1,92 @@
+; carrier_psram.pio — PIO SPI programs for ClockworkPi PicoCalc mainboard
+; 8 MB APS6404L SPI PSRAM (CS=GP20, SCK=GP21, MOSI=GP2, MISO=GP3).
+;
+; Two programs are provided:
+;   1. carrier_psram_std   — exact SPI Mode 0 (rising-edge sample, 0 extra
+;      clocks). Used for Reset, Read ID (0x9F, <= 33 MHz), and conservative
+;      25 MHz operation.
+;   2. carrier_psram_fudge — high-speed falling-edge sample with 1-clock
+;      pipeline compensation (matching ClockworkPi / polpo/rp2040-psram)
+;      for 66–75+ MHz SCK operation.
+;
+; Framing protocol (bytes pushed to TX FIFO, MSB first):
+;   byte 0: tx_bits (1..255)
+;   byte 1: rx_bits (0..255)
+;   bytes 2..: ceil(tx_bits/8) bytes to transmit
+;
+; Side-set pins (2 consecutive GPIOs starting at pin_cs):
+;   bit 0 = CS  (GP20, active low)
+;   bit 1 = SCK (GP21, idle low)
+
+.program carrier_psram_std
+.side_set 2
+begin:
+    out x, 8            side 0b01  ; CS=1, SCK=0: x = tx_bits (>= 1)
+    out y, 8            side 0b01  ; CS=1, SCK=0: y = rx_bits (0..255)
+    jmp x--, writeloop  side 0b01  ; CS=1, SCK=0: x = tx_bits - 1
+writeloop:
+    out pins, 1         side 0b00  ; CS=0, SCK=0: drive MOSI
+    jmp x--, writeloop  side 0b10  ; CS=0, SCK=1: rising edge latches MOSI
+    jmp !y, finish      side 0b00  ; CS=0, SCK=0: falling edge -> slave drives bit 0
+    jmp y--, readloop   side 0b00  ; CS=0, SCK=0: y = rx_bits - 1 (extra setup cycle)
+readloop:
+    in pins, 1          side 0b10  ; CS=0, SCK=1: rising edge samples MISO
+    jmp y--, readloop   side 0b00  ; CS=0, SCK=0: falling edge -> slave drives next bit
+finish:
+    nop                 side 0b01  ; CS=1, SCK=0: ensure tCPH deselect (>= 18 ns)
+
+.program carrier_psram_fudge
+.side_set 2
+begin:
+    out x, 8            side 0b01  ; CS=1, SCK=0: x = tx_bits (>= 1)
+    out y, 8            side 0b01  ; CS=1, SCK=0: y = rx_bits (0..255)
+    jmp x--, writeloop  side 0b01  ; CS=1, SCK=0: x = tx_bits - 1
+writeloop:
+    out pins, 1         side 0b00  ; CS=0, SCK=0: drive MOSI
+    jmp x--, writeloop  side 0b10  ; CS=0, SCK=1: rising edge latches MOSI
+    jmp !y, finish      side 0b00  ; CS=0, SCK=0: falling edge
+    nop                 side 0b10  ; extra sync clock for high-speed round-trip
+    jmp readloop_mid    side 0b00
+readloop:
+    in pins, 1          side 0b00  ; sample MISO on falling edge
+readloop_mid:
+    jmp y--, readloop   side 0b10  ; rising edge
+finish:
+    nop                 side 0b01  ; CS=1, SCK=0: tCPH deselect
+
+% c-sdk {
+#include "hardware/gpio.h"
+
+static inline void carrier_psram_pio_init(PIO pio, uint sm, uint offset,
+                                          bool fudge, float clkdiv,
+                                          uint pin_cs, uint pin_mosi, uint pin_miso) {
+    pio_sm_config c = fudge
+        ? carrier_psram_fudge_program_get_default_config(offset)
+        : carrier_psram_std_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, pin_mosi, 1);
+    sm_config_set_in_pins(&c, pin_miso);
+    sm_config_set_sideset_pins(&c, pin_cs);
+    sm_config_set_out_shift(&c, false, true, 8);
+    sm_config_set_in_shift(&c, false, true, 8);
+    sm_config_set_clkdiv(&c, clkdiv);
+
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_cs, 2, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_mosi, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_miso, 1, false);
+
+    pio_gpio_init(pio, pin_cs);
+    pio_gpio_init(pio, pin_cs + 1u);
+    pio_gpio_init(pio, pin_mosi);
+    pio_gpio_init(pio, pin_miso);
+
+    gpio_set_drive_strength(pin_cs, GPIO_DRIVE_STRENGTH_4MA);
+    gpio_set_drive_strength(pin_cs + 1u, GPIO_DRIVE_STRENGTH_4MA);
+    gpio_set_drive_strength(pin_mosi, GPIO_DRIVE_STRENGTH_4MA);
+
+    hw_set_bits(&pio->input_sync_bypass, 1u << pin_miso);
+
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_set_enabled(pio, sm, true);
+}
+%}
