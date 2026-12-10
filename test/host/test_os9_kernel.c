@@ -1,0 +1,215 @@
+/* test_os9_kernel.c — M2 end-to-end host tests executing real lwasm-assembled
+ * 6809 and 6309 OS-9 Level 2 modules on the native ARM kernel.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "os9_kernel.h"
+#include "test_util.h"
+
+static uint8_t      s_ram[64u * OS9_BLOCK_SIZE];
+static os9_kernel_t s_kernel;
+
+static char   s_perr_buf[64];
+static size_t s_perr_len = 0;
+
+static void capture_perr(os9_kernel_t *k, os9_proc_t *p,
+                         const char *msg, size_t len, void *ctx) {
+    (void)k;
+    (void)p;
+    (void)ctx;
+    size_t n = (len < sizeof(s_perr_buf) - 1u) ? len : sizeof(s_perr_buf) - 1u;
+    memcpy(s_perr_buf, msg, n);
+    s_perr_buf[n] = '\0';
+    s_perr_len    = n;
+}
+
+static size_t load_bin(const char *name, uint8_t *buf, size_t cap) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", PICO_OS9_TEST_BIN_DIR, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return 0;
+    }
+    size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    return n;
+}
+
+static bool load_resident_module(os9_kernel_t *k, const char *filename) {
+    uint8_t buf[4096];
+    size_t len = load_bin(filename, buf, sizeof(buf));
+    if (len == 0) {
+        return false;
+    }
+    int idx = OS9_MOD_INVALID;
+    uint8_t err = os9_mod_load_buffer(&k->moddir, &k->mem, buf, len, true, &idx);
+    return err == OS9_E_OK && idx >= 0;
+}
+
+/* Drive scheduler + 60 Hz ticks until all processes terminate or timeout. */
+static bool run_until_idle(os9_kernel_t *k, unsigned max_rounds,
+                           uint8_t watch_pid, uint8_t *out_watch_status) {
+    bool watch_alive = (watch_pid != 0u);
+    for (unsigned r = 0; r < max_rounds; r++) {
+        if (watch_alive && os9_kernel_find_proc(k, watch_pid) == NULL) {
+            watch_alive = false;
+            if (out_watch_status != NULL && k->last_root_exit_pid == watch_pid) {
+                *out_watch_status = k->last_root_exit_status;
+            }
+        }
+        if (os9_kernel_active_procs(k) == 0u) {
+            return true;
+        }
+        for (unsigned s = 0; s < 8u; s++) {
+            if (!os9_kernel_step(k, 2000u)) {
+                break;
+            }
+            if (watch_alive && os9_kernel_find_proc(k, watch_pid) == NULL) {
+                watch_alive = false;
+                if (out_watch_status != NULL && k->last_root_exit_pid == watch_pid) {
+                    *out_watch_status = k->last_root_exit_status;
+                }
+            }
+        }
+        os9_kernel_tick(k);
+    }
+    return os9_kernel_active_procs(k) == 0u;
+}
+
+int main(void) {
+    os9_kernel_init(&s_kernel, s_ram, 64u, OS9_VM_CPU_6809);
+
+    os9_io_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.on_perr = capture_perr;
+    os9_kernel_set_io_hooks(&s_kernel, &hooks);
+
+    if (!load_resident_module(&s_kernel, "mod_data.os9") ||
+        !load_resident_module(&s_kernel, "mod_worker6809.os9") ||
+        !load_resident_module(&s_kernel, "mod_worker6309.os9") ||
+        !load_resident_module(&s_kernel, "mod_parent.os9")) {
+        fprintf(stderr, "skip: lwasm OS-9 test modules not built\n");
+        return TEST_SKIP_CODE;
+    }
+
+    uint16_t baseline_free = s_kernel.mem.free_blocks;
+    CHECK(baseline_free == 60u, "expected 60 free blocks after 4 resident mods, got %u",
+          baseline_free);
+
+    /* 1. F$Mem growth across 8 KB boundary, E$DelSP guard, and legal shrink. */
+    uint8_t err = 0;
+    uint8_t status = 0xFFu;
+    uint8_t pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "M", 1u, &err);
+    CHECK(pid >= 2u && err == OS9_E_OK, "spawn Worker6809(M) failed: err=%u", err);
+    CHECK(run_until_idle(&s_kernel, 200u, pid, &status), "Worker6809(M) did not finish");
+    CHECK(status == 0u,
+          "Worker6809(M) exit status=%u (expected 0)", status);
+    CHECK(s_kernel.mem.free_blocks == baseline_free,
+          "memory leak after Worker6809(M): free=%u expected=%u",
+          s_kernel.mem.free_blocks, baseline_free);
+
+    /* 2. Utility syscalls (F$TPS, F$ID, F$SUser, F$Time/STime, F$PrsNam,
+     *    F$CmpNam, F$SchBit/AllBit/DelBit, F$Link/NMLink/UnLink/UnLoad, F$PErr). */
+    s_perr_len = 0;
+    status = 0xFFu;
+    pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "U", 1u, &err);
+    CHECK(pid >= 2u && err == OS9_E_OK, "spawn Worker6809(U) failed: err=%u", err);
+    CHECK(run_until_idle(&s_kernel, 200u, pid, &status), "Worker6809(U) did not finish");
+    CHECK(status == 0u,
+          "Worker6809(U) exit status=%u (expected 0)", status);
+    CHECK(strcmp(s_perr_buf, "Error #221\r") == 0,
+          "F$PErr output mismatch: '%s'", s_perr_buf);
+    CHECK(s_kernel.time.year == 126u && s_kernel.time.month == 12u &&
+          s_kernel.time.day == 10u,
+          "F$STime did not persist date");
+    CHECK(s_kernel.mem.free_blocks == baseline_free,
+          "memory leak after Worker6809(U): free=%u expected=%u",
+          s_kernel.mem.free_blocks, baseline_free);
+
+    /* 3. Kernel inspection (F$GBlkMp, F$GModDr+F$CpyMem, F$GPrDsc+F$CpyMem)
+     *    exercising exact mfree, mdir, and procs sequences (§8 #5-#7). */
+    status = 0xFFu;
+    pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "I", 1u, &err);
+    CHECK(pid >= 2u && err == OS9_E_OK, "spawn Worker6809(I) failed: err=%u", err);
+    CHECK(run_until_idle(&s_kernel, 200u, pid, &status), "Worker6809(I) did not finish");
+    CHECK(status == 0u,
+          "Worker6809(I) exit status=%u (expected 0)", status);
+    CHECK(s_kernel.mem.free_blocks == baseline_free,
+          "memory leak after Worker6809(I): free=%u expected=%u",
+          s_kernel.mem.free_blocks, baseline_free);
+
+    /* 4. Multi-process coordinator (Parent):
+     *    - Forks 2 concurrent reentrant Worker6809('E') children
+     *    - Forks HD6309 native Worker6309('A') (even with default_cpu_mode=6809!)
+     *    - Forks 6809 sleeper with F$Icpt -> parent wakes with F$Send(42) -> RTI
+     *    - Forks 6309 native sleeper with F$Icpt -> parent wakes with F$Send(33)
+     *      -> verifies W preserved across 14-byte E=1 frame + RTI
+     *    - Forks infinite sleeper -> parent kills with S$Kill -> exits E$PrcAbt (228)
+     *    - Forks Worker6809('C') -> F$Chain to Worker6309('P') -> exits own PID
+     *    - Reaps all 7 via F$Wait + verifies E$NoChld. */
+    status = 0xFFu;
+    pid = os9_kernel_spawn(&s_kernel, "Parent", 0u, 0u, NULL, 0u, &err);
+    CHECK(pid >= 2u && err == OS9_E_OK, "spawn Parent failed: err=%u", err);
+    CHECK(run_until_idle(&s_kernel, 500u, pid, &status), "Parent did not finish");
+    CHECK(status == 0u,
+          "Parent pid=%u exit status=%u (expected 0) last_root=(pid=%u st=%u) fault=(pid=%u reason=%d pc=$%04X addr=$%04X)",
+          pid, status, s_kernel.last_root_exit_pid, s_kernel.last_root_exit_status,
+          s_kernel.last_fault_pid, (int)s_kernel.last_fault_reason,
+          s_kernel.last_fault_pc, s_kernel.last_fault_addr);
+    CHECK(s_kernel.mem.free_blocks == baseline_free,
+          "memory leak after Parent multi-proc run: free=%u expected=%u",
+          s_kernel.mem.free_blocks, baseline_free);
+
+    /* 5. Extra Tier A coverage: F$CRC, F$SSWI (SWI3+RTI), F$SPrior, F$CRCMod,
+     *    and F$VModul (dynamic module validation + registration + F$UnLoad). */
+    status = 0xFFu;
+    pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "X", 1u, &err);
+    CHECK(pid >= 2u && err == OS9_E_OK, "spawn Worker6809(X) failed: err=%u", err);
+    CHECK(run_until_idle(&s_kernel, 200u, pid, &status), "Worker6809(X) did not finish");
+    CHECK(status == 0u, "Worker6809(X) exit status=%u (expected 0)", status);
+    CHECK(s_kernel.mem.free_blocks == baseline_free,
+          "memory leak after Worker6809(X): free=%u expected=%u",
+          s_kernel.mem.free_blocks, baseline_free);
+
+    /* 6. External hardware/kernel signal (Ctrl+C -> S$Intrpt) kills unintercepted
+     *    sleeping process with exit status == OS9_S_INTRPT (3), and a second
+     *    pending signal returns E$USigP (233). */
+    pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "K", 1u, &err);
+    CHECK(pid >= 2u && err == OS9_E_OK, "spawn Worker6809(K) failed");
+    /* Let it enter infinite F$Sleep(0). */
+    for (unsigned i = 0; i < 5u; i++) {
+        os9_kernel_step(&s_kernel, 2000u);
+    }
+    os9_proc_t *sleeper = os9_kernel_find_proc(&s_kernel, pid);
+    CHECK(sleeper != NULL && sleeper->state == OS9_PROC_SLEEP && !sleeper->sleep_timed,
+          "Worker6809(K) should be in infinite sleep");
+    CHECK(os9_kernel_send_signal(&s_kernel, pid, OS9_S_INTRPT) == OS9_E_OK,
+          "kernel send S$Intrpt failed");
+    CHECK(os9_kernel_send_signal(&s_kernel, pid, OS9_S_ABORT) == OS9_E_USIGP,
+          "second pending signal must return E$USigP");
+    status = 0xFFu;
+    CHECK(run_until_idle(&s_kernel, 100u, pid, &status), "signalled sleeper did not exit");
+    CHECK(status == OS9_S_INTRPT,
+          "expected exit status %u, got %u",
+          OS9_S_INTRPT, status);
+    CHECK(s_kernel.mem.free_blocks == baseline_free,
+          "memory leak after S$Intrpt: free=%u expected=%u",
+          s_kernel.mem.free_blocks, baseline_free);
+
+    /* 7. Verify 60 Hz calendar rollover (23:59:59 + 60 ticks -> next day 00:00:00). */
+    os9_time_t t = { 126u, 12u, 31u, 23u, 59u, 59u, 0u };
+    os9_kernel_set_time(&s_kernel, &t);
+    for (unsigned i = 0; i < OS9_TPS; i++) {
+        os9_kernel_tick(&s_kernel);
+    }
+    CHECK(s_kernel.time.year == 127u && s_kernel.time.month == 1u &&
+          s_kernel.time.day == 1u && s_kernel.time.hour == 0u &&
+          s_kernel.time.min == 0u && s_kernel.time.sec == 0u,
+          "year rollover failed: %u-%u-%u %u:%u:%u",
+          s_kernel.time.year, s_kernel.time.month, s_kernel.time.day,
+          s_kernel.time.hour, s_kernel.time.min, s_kernel.time.sec);
+
+    TEST_DONE();
+}

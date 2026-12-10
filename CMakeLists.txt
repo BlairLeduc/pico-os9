@@ -15,6 +15,9 @@ set(PICO_OS9_CORE_SOURCES
     src/core/mc6809.c
     src/core/hd6309.c
     src/core/os9_vm.c
+    src/core/os9_mem.c
+    src/core/os9_mod.c
+    src/core/os9_kernel.c
 )
 
 set(PICO_OS9_WARNINGS -Wall -Wextra -Werror)

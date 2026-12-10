@@ -1,0 +1,60 @@
+/* os9_mem.h — 8 KB physical RAM block allocator (design.md §3.3, §4.1, §8 #5).
+ *
+ * Manages up to OS9_MAX_BLOCKS (1,024 = 8 MB) 8 KB blocks over a caller-owned
+ * backing buffer (QSPI PSRAM on PicoCalc; static buffer on host). Zero malloc.
+ */
+#ifndef PICO_OS9_MEM_H
+#define PICO_OS9_MEM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "config.h"
+#include "os9_defs.h"
+#include "os9_vm.h"
+
+typedef struct {
+    uint8_t *base;
+    uint16_t num_blocks;
+    uint16_t free_blocks;
+    uint8_t  flags[OS9_MAX_BLOCKS];   /* OS9_BLK_* status byte (F$GBlkMp) */
+    uint16_t refcnt[OS9_MAX_BLOCKS];  /* reference count (shared modules) */
+} os9_mem_t;
+
+/* Initialize block allocator over `base` (`num_blocks * OS9_BLOCK_SIZE` bytes).
+ * Caps `num_blocks` at OS9_MAX_BLOCKS. */
+void os9_mem_init(os9_mem_t *mem, uint8_t *base, uint16_t num_blocks);
+
+/* Mark a block permanently unusable (OS9_BLK_NOT_RAM). */
+void os9_mem_mark_not_ram(os9_mem_t *mem, uint16_t blk);
+
+/* Allocate a single 8 KB block with `flags` (e.g. OS9_BLK_RAM_IN_USE).
+ * Initial refcnt is 1. Returns block ID or OS9_DAT_FREE on exhaustion. */
+uint16_t os9_mem_alloc(os9_mem_t *mem, uint8_t flags, bool zero_fill);
+
+/* Allocate `count` contiguous 8 KB blocks. Returns first block ID or
+ * OS9_DAT_FREE if no contiguous run of length `count` exists. */
+uint16_t os9_mem_alloc_contig(os9_mem_t *mem, uint16_t count,
+                              uint8_t flags, bool zero_fill);
+
+/* Allocate `count` (possibly non-contiguous) 8 KB blocks into `out_blocks`.
+ * Atomic: if fewer than `count` blocks are free, none are allocated. */
+bool os9_mem_alloc_list(os9_mem_t *mem, uint16_t count, uint16_t *out_blocks,
+                        uint8_t flags, bool zero_fill);
+
+/* Increment / decrement refcount. Release frees the block when refcnt hits 0. */
+void os9_mem_retain(os9_mem_t *mem, uint16_t blk);
+void os9_mem_release(os9_mem_t *mem, uint16_t blk);
+
+/* Unconditionally free a single block (safe on OS9_DAT_FREE or already free). */
+void os9_mem_free(os9_mem_t *mem, uint16_t blk);
+
+/* Return pointer to block's 8 KB storage, or NULL if `blk >= num_blocks`. */
+uint8_t *os9_mem_ptr(const os9_mem_t *mem, uint16_t blk);
+
+/* Copy up to `max_len` bytes of the system block map (for F$GBlkMp).
+ * Returns total block count (`mem->num_blocks`). */
+uint16_t os9_mem_copy_blkmap(const os9_mem_t *mem, uint8_t *dst, size_t max_len);
+
+#endif /* PICO_OS9_MEM_H */

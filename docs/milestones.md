@@ -4,6 +4,49 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M2: native ARM OS-9 kernel core (memory, modules, processes, signals)
+
+2026-12-10. Host-verified milestone (`design.md` §7 M2) + RP2350B ARM
+cross-compilation verified.
+
+- **Settled `design.md` §8 #2, #3, #5, #6, #7** directly from upstream
+  `nitros9project/nitros9` (`main` branch: `defs/os9.d`, `ffork.asm`,
+  `fchain.asm`, `fsleep.asm`, `fmem.asm`, `flink.asm`, `funlink.asm`,
+  `funload.asm`, `fvmodul.asm`, `fcrc.asm`, `fprsnam.asm`, `fcmpnam.asm`,
+  `fallbit.asm`, `fgblkmp.asm`, `fgmoddr.asm`, `fgprdsc.asm`, `fcpymem.asm`,
+  `mfree.asm`, `mdir.asm`, `procs.asm`):
+  - `F$Sleep`: `X=0` sleeps indefinitely until signal, `X=1` yields time
+    slice (`X=0`), `X>1` sleeps `X-1` ticks and returns remaining ticks in
+    `X` on early signal wakeup.
+  - `F$Fork`/`F$Chain`: page-rounded `Y = P$PagCnt<<8`, `X = Y - param_len`,
+    `D = param_len`, `S = X`, `U = $0000`, `DP = $00`, `CC = $80`; verbatim
+    parameter copy (shell adds `$0D`).
+  - `F$GBlkMp`: 1,024 × 8 KB blocks (8 MB) fit natively in unmodified
+    `mfree` (1,274 B `mapbuf`, 16-bit counts) and `procs` without capping.
+  - `F$GModDr` / `F$GPrDsc` / `F$CpyMem`: `F$CpyMem` takes `D` = caller
+    pointer to an 8-word big-endian DAT image; `F$GModDr` emits a genuine
+    2 KB `D.ModDir` image with tail block lists for `mdir`, and `F$GPrDsc`
+    emits the exact 512-byte Level 2 `P$*` layout for `procs`.
+- **Implemented portable ARM kernel core** (zero Pico SDK headers, zero
+  `malloc`/`free`, total `sizeof(os9_kernel_t)` = **41,088 B** for 64
+  processes, 256 modules, 1,024 blocks):
+  - `src/core/os9_defs.h`: verified OS-9 Level 2 `F$*`, `I$*`, `E$*`,
+    `M$*`, `MD$*`, `P$*`, `S$*` constants.
+  - `src/core/os9_mem.{h,c}`: 8 KB physical block allocator with refcounts,
+    contiguous & list allocation, `NotRAM` marking, and `F$GBlkMp` export.
+  - `src/core/os9_mod.{h,c}`: exact OS-9 CRC-24 (`$800063` / `$800FE3`),
+    header parity, `F$VModul`, multi-module loading, revision rules,
+    re-entrancy enforcement, and 2 KB `F$GModDr` synthesis.
+  - `src/core/os9_kernel.{h,c}`: process table, parent/child/sibling tree,
+    priority+aging scheduler, 60 Hz clock/calendar tick, signal delivery,
+    full Tier A `SWI2` syscall dispatcher, and M3 `os9_io_hooks_t` seam.
+- **Host CTest (`-DPICO_OS9_HOST=ON`):** 9/9 passed (`test_os9_mem`,
+  `test_os9_mod`, `test_os9_kernel` + M0/M1 tests) executing real
+  `lwasm --format=os9` 6809 and 6309 OS-9 modules (`mod_data`,
+  `mod_worker6809`, `mod_worker6309`, `mod_parent`) with zero block leaks.
+- **RP2350B cross-build (`arm-none-eabi-gcc` 15.2.1):** zero warnings
+  under `-std=c11 -Wall -Wextra -Werror` (`pico-os9.uf2` built cleanly).
+
 ## M1: per-process 6809/6309 VM & `SWI2` trap seam
 
 2026-12-10. Host-verified milestone (`design.md` §7 M1) + RP2350B ARM

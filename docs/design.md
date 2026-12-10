@@ -9,9 +9,10 @@ process executes unmodified **MC6809 or HD6309 NitrOS-9 Level 2
 binaries** inside a lightweight per-process virtual machine whose
 `SWI2` system calls trap directly into the ARM kernel.
 
-**Status: M1 complete (ready for M2)**, 2026-12-10. Core scoping
-decisions (§1, §5) are approved; M0 passed PicoCalc hardware bring-up
-and M1 passed host 6809/6309 VM & trap verification (`docs/milestones.md`).
+**Status: M2 complete (ready for M3)**, 2026-12-10. Core scoping
+decisions (§1, §5) are approved; M0 passed PicoCalc hardware bring-up,
+M1 passed host 6809/6309 VM & trap verification, and M2 passed host
+native ARM OS-9 kernel core verification (`docs/milestones.md`).
 Guest ABI facts taken from memory rather than verified directly against
 NitrOS-9 sources or executed binaries are tracked in §8 and must be
 settled before becoming constants.
@@ -362,17 +363,17 @@ source (CoCo3's pattern):
      - If no intercept is installed (and signal is `S$Abort` or
        `S$Intrpt`, or any unintercepted fatal signal — verify exact OS-9
        rules in §8), the process terminates with exit status = signal.
-4. **Initial register state on `F$Fork` / `F$Chain`:**
+4. **Initial register state on `F$Fork` / `F$Chain` (§8 #2, settled):**
    - Process data memory starts at `$0000` (`U = $0000`, `DP = $00`),
-     sized to `max(M$Mem, requested_pages * 256)` rounded up to pages
-     (minimum 1 × 8 KB block in DAT, reported logical top in `Y`).
-   - Parameter string (length `param_len`, ensured to end with `$0D`) is
-     copied to the top of the data area: `X = Y - param_len`, `D = param_len`.
-   - `S = X` (stack grows down from just below the parameter string).
+     sized to `max(M$Mem, requested_pages * 256)` rounded up to a
+     256-byte page boundary (`P$PagCnt * 256`), with `Y = P$PagCnt << 8`
+     (page-rounded logical top).
+   - `R$Y` bytes of parameter data are copied verbatim from caller `U`
+     to `X = Y - param_len` (`D = param_len`; `$0D` termination is added
+     by the shell, not `F$Fork`).
+   - `S = X` (stack grows down from just below the parameter area).
    - `PC = mod_logical_addr + M$Exec`.
-   - `CC = 0` (`I` and `F` clear in user mode).
-   - Wait: verify whether `Y` is the exact requested byte top or rounded
-     to 256-byte page boundary in NitrOS-9 `ffork.asm` (§8).
+   - `CC = $80` (`Entire` bit set, `I` and `F` clear in user mode).
 
 ### 4.4 OS-9 Level 2 system call coverage
 
@@ -393,7 +394,7 @@ categorized into implementation tiers:
 | `$07` | `F$Mem` | Query (`D=0`) or resize process data area (allocating/freeing 8 KB DAT blocks as needed) |
 | `$08` | `F$Send` | Deliver signal `B` to process `A` (wake, queue intercept, or terminate) |
 | `$09` | `F$Icpt` | Register signal intercept routine `X` and data pointer `U` |
-| `$0A` | `F$Sleep` | Suspend process for `X` ticks (0 = yield time slice, 1 = infinite until signal, >1 = `X-1` ticks; verify exact OS-9 off-by-one in §8!) |
+| `$0A` | `F$Sleep` | Suspend process for `X` ticks (`0` = infinite until signal, `1` = yield time slice, `>1` = `X-1` ticks; returns remaining ticks in `X`, §8 #3) |
 | `$0C` | `F$ID` | Return PID in `A` and User ID in `Y` |
 | `$0D` | `F$SPrior` | Set priority `B` of process `A` |
 | `$0E` | `F$SSWI` | Set per-process `SWI`/`SWI2`/`SWI3` vector (`A=1` SWI, `A=2` SWI2, `A=3` SWI3) |
@@ -740,12 +741,12 @@ measurement on the PicoCalc.
 | # | Area | Claim to verify | Confidence | How to settle |
 |---:|---|---|---|---|
 | 1 | Carrier PSRAM | PicoCalc mainboard APS6404L pins are `CS=GP20, SCK=GP21, MOSI=GP2, MISO=GP3` and max reliable PIO SPI clock | **Settled (2026-12-10)** | Verified on real PicoCalc (M0): Read ID `0D 5D 53 12 58 C9 D6 A7` (8 MB, density `010b`); 25 MHz std (`0x03`) PASS `bad=0` (1,922 W / 1,824 R KB/s); 75 MHz fudge (`0x0B`) PASS `bad=0` (4,243 W / 3,481 R KB/s) |
-| 2 | `F$Fork` / `F$Chain` | Exact initial `Y` (page-rounded vs byte-exact), `X`, `D`, `S`, `DP`, `CC` and trailing `$0D` guarantee | Medium | Read `nitros9` `level2/modules/kernel/ffork.asm` + `fchain.asm` |
-| 3 | `F$Sleep` | Exact tick semantics (`X=0` yield, `X=1` infinite, `X>1` sleeps `X-1` ticks? And remaining ticks returned in `X` on signal wakeup?) | Medium | Read `nitros9` `level2/modules/kernel/fsleep.asm` |
+| 2 | `F$Fork` / `F$Chain` | Exact initial `Y` (page-rounded vs byte-exact), `X`, `D`, `S`, `DP`, `CC` and trailing `$0D` guarantee | **Settled (2026-12-10)** | Verified from `nitros9` `level1/modules/kernel/ffork.asm` + `fchain.asm` + `fmem.asm`: `F$Mem` rounds `max(M$Mem, B*256)` up to 256-byte pages (`P$PagCnt`); `Y = P$PagCnt<<8`, `X = Y - param_len`, `D = param_len`, `S = X`, `U = $0000`, `DP = $00`, `CC = $80` (`Entire`, `I=F=0`), `PC = mod_addr + M$Exec`. `F$Fork` copies `R$Y` bytes verbatim (shell appends `$0D`). Accepts `Prgrm`/`Systm` + `Objct`/`Obj6309` (`E$NEMod` otherwise). `F$Exit` clears `P$PID` of live children and frees dead children immediately. |
+| 3 | `F$Sleep` | Exact tick semantics (`X=0` yield, `X=1` infinite, `X>1` sleeps `X-1` ticks? And remaining ticks returned in `X` on signal wakeup?) | **Settled (2026-12-10)** | Verified from `nitros9` `level1/modules/kernel/fsleep.asm`: `X=0` sleeps indefinitely until signal (returns `X=0`); `X=1` yields remainder of current time slice (returns `X=0`); `X>1` sleeps `X-1` ticks and returns remaining unelapsed ticks in `X` (`0` on normal expiry, `>0` on early signal wakeup). If a signal is already pending on entry, `S$Wake` is cleared and the call yields immediately without sleeping. |
 | 4 | Signals & `F$Icpt` | Exact `E=1` stack frame layout on 6809 vs 6309-native (`W` pushed? `B` in frame vs register?), behavior of unintercepted signals `> S$Intrpt`, and signal re-entrancy | **Settled (2026-12-10)** | Verified from `nitros9` `level2/modules/kernel/ccbfnproc.asm` + `level1/modules/kernel/fsend.asm` + `ficpt.asm`: `S$Kill` (`0`) sets `Condem` + `P$Signal=E$PrcAbt`; `S$Wake` (`1`) clears signal without calling intercept; any signal `>= 2` with `P$SigVec==0` exits via `F$Exit` with `B=signal`; with `P$SigVec!=0` pushes a full `E=1` frame (`R$Size`: 12 B on 6809/6309-emu, 14 B with `W` on 6309-native), clears `P$Signal`, and enters `P$SigVec` with `B=signal`, `U=P$SigDat` (`RTI` restores interrupted frame). `F$Send` returns `E$USigP` if a non-wake signal is already pending. |
-| 5 | `F$GBlkMp` & `mfree` | Whether NitrOS-9 3.3.0 `mfree` handles >256 blocks (16-bit block counts) or assumes max 256 blocks (2 MB) | Low | Read `nitros9` `level2/cmds/mfree.asm` + run real 3.3.0 `mfree` binary in M3 |
-| 6 | `F$GModDr` & `mdir` | Exact layout `mdir` expects from `F$GModDr` + `F$CpyMem` (`MD$MPDAT` as system-task pointer vs block ID) | Low | Read `nitros9` `level2/cmds/mdir.asm` + `level2/modules/kernel/fgmoddr.asm` + run real 3.3.0 `mdir` in M3 |
-| 7 | `F$GPrDsc` & `procs` | Exact fields `procs` reads from the 512-byte descriptor and how it resolves the primary module name via `F$CpyMem` | Medium | Read `nitros9` `level2/cmds/procs.asm` + run real 3.3.0 `procs` in M3 |
+| 5 | `F$GBlkMp` & `mfree` | Whether NitrOS-9 3.3.0 `mfree` handles >256 blocks (16-bit block counts) or assumes max 256 blocks (2 MB) | **Settled (2026-12-10)** | Verified from `nitros9` `level2/modules/kernel/fgblkmp.asm` + `level2/cmds/mfree.asm` + `procs.asm`: `F$GBlkMp` returns `D=$2000` (bytes/block), `Y=block_count`, and copies `Y` status bytes (`0`=free, `RAMinUse=$01`, `ModBlock=$02`, `VidRAM=$04`, `NotRAM=$80`) to `[X]`. Both `mfree` (`mapbuf rmb 1274`) and `procs` (1,274 B at `u007A`) hold 1,024 blocks (8 MB) natively; `mfree` uses 16-bit block counts and prints 4-hex block IDs, 24-bit addresses, and up to 65,535 KB. No capping needed. |
+| 6 | `F$GModDr` & `mdir` | Exact layout `mdir` expects from `F$GModDr` + `F$CpyMem` (`MD$MPDAT` as system-task pointer vs block ID) | **Settled (2026-12-10)** | Verified from `nitros9` `level2/modules/kernel/fgmoddr.asm` + `fcpymem.asm` + `level2/cmds/mdir.asm`: `F$CpyMem` takes `D` = caller-space pointer to an 8-word big-endian DAT image (16 B), `X` = logical offset within that DAT image, `Y` = byte count, `U` = caller dest buffer. `F$GModDr` copies the 2 KB module directory block (`D.ModDir`) to `[X]`, returning `Y = X + active_entries*8` and `U = D.ModDir` base; each 8 B entry (`MD$MPDAT, MD$MBSiz, MD$MPtr, MD$Link`) points `MD$MPDAT` into the tail of that same 2 KB buffer where big-endian 16-bit physical block IDs are stored; `mdir` translates `local = X + (MD$MPDAT - U)` and passes `D = local`, `X = MD$MPtr` to `F$CpyMem`. |
+| 7 | `F$GPrDsc` & `procs` | Exact fields `procs` reads from the 512-byte descriptor and how it resolves the primary module name via `F$CpyMem` | **Settled (2026-12-10)** | Verified from `nitros9` `level2/modules/kernel/fgprdsc.asm` + `level2/cmds/procs.asm` + `defs/os9.d`: 512 B `P$*` layout (`P$ID=$00, P$PID=$01, P$SID=$02, P$CID=$03, P$SP=$04, P$Task=$06, P$PagCnt=$07, P$User=$08, P$Prior=$0A, P$Age=$0B, P$State=$0C, P$PModul=$11, P$SWI=$13, P$SWI2=$15, P$SWI3=$17, P$Signal=$19, P$SigVec=$1A, P$SigDat=$1C, P$DIO=$20, P$Path=$30, P$DATImg=$40 (8x2B BE), P$Links=$80`). `procs` scans PIDs `2..255` and passes `D = &buf[$40]` (`P$DATImg`), `X = P$PModul` to `F$CpyMem` to read the module header and name. |
 | 8 | `VTIO` arrow & edit keys | Exact byte codes CoCo 3 NitrOS-9 `VTIO` emits for arrows, Shift+arrows, Clear, Break, F1, F2, and `SS.KySns` bit layout | Medium | Read `nitros9` `level2/coco3/modules/vtio.asm` |
 | 9 | `WindInt` / `GrfDrv` `$1B` codes | Exact parameter counts and byte ordering for all Level 2 `$1B` / `$1F` escape sequences and `SS.Mouse` packet layout | Medium | Read `nitros9` `level2/coco3/modules/cowin.asm` + `grfdrv.asm` + `defs/cocovtio.d` |
 | 10 | `SS.Opt` buffer | Exact 32-byte option section copied by `SS.Opt` for SCF (`PD.OPT` = 32 bytes from `IT.DTP`) and RBF (`PD.OPT`) | Medium | Read `nitros9` `defs/scf.d` + `defs/rbf.d` + run real `tmode`/`xmode` in M3 |

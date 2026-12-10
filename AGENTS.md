@@ -13,8 +13,8 @@ kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
 **MC6809 or HD6309 NitrOS-9 Level 2 binaries** inside a lightweight
 per-process VM whose `SWI2` system calls trap directly into ARM.
 
-**Status: M0–M1 complete, ready for M2 (2026-12-10)** (`docs/design.md` §7,
-`docs/milestones.md`). Host CTest (6/6) and PicoCalc M0 hardware bring-up verified.
+**Status: M0–M2 complete, ready for M3 (2026-12-10)** (`docs/design.md` §7,
+`docs/milestones.md`). Host CTest (9/9) and PicoCalc M0 hardware bring-up verified.
 
 ## The documents
 

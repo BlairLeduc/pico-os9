@@ -1,0 +1,169 @@
+/* os9_mem.c — 8 KB physical RAM block allocator. */
+#include "os9_mem.h"
+
+#include <string.h>
+
+void os9_mem_init(os9_mem_t *mem, uint8_t *base, uint16_t num_blocks) {
+    memset(mem, 0, sizeof(*mem));
+    if (num_blocks > OS9_MAX_BLOCKS) {
+        num_blocks = OS9_MAX_BLOCKS;
+    }
+    mem->base        = base;
+    mem->num_blocks  = num_blocks;
+    mem->free_blocks = num_blocks;
+}
+
+void os9_mem_mark_not_ram(os9_mem_t *mem, uint16_t blk) {
+    if (blk >= mem->num_blocks) {
+        return;
+    }
+    if (mem->flags[blk] == OS9_BLK_FREE) {
+        mem->free_blocks--;
+    }
+    mem->flags[blk]  = OS9_BLK_NOT_RAM;
+    mem->refcnt[blk] = 0;
+}
+
+uint16_t os9_mem_alloc(os9_mem_t *mem, uint8_t flags, bool zero_fill) {
+    if (mem->free_blocks == 0 || mem->base == NULL) {
+        return OS9_DAT_FREE;
+    }
+    if (flags == OS9_BLK_FREE) {
+        flags = OS9_BLK_RAM_IN_USE;
+    }
+    for (uint16_t i = 0; i < mem->num_blocks; i++) {
+        if (mem->flags[i] == OS9_BLK_FREE) {
+            mem->flags[i]  = flags;
+            mem->refcnt[i] = 1;
+            mem->free_blocks--;
+            if (zero_fill) {
+                memset(mem->base + (size_t)i * OS9_BLOCK_SIZE, 0, OS9_BLOCK_SIZE);
+            }
+            return i;
+        }
+    }
+    return OS9_DAT_FREE;
+}
+
+uint16_t os9_mem_alloc_contig(os9_mem_t *mem, uint16_t count,
+                              uint8_t flags, bool zero_fill) {
+    if (count == 0 || count > mem->free_blocks || mem->base == NULL) {
+        return OS9_DAT_FREE;
+    }
+    if (flags == OS9_BLK_FREE) {
+        flags = OS9_BLK_RAM_IN_USE;
+    }
+    uint16_t run = 0;
+    for (uint16_t i = 0; i < mem->num_blocks; i++) {
+        if (mem->flags[i] == OS9_BLK_FREE) {
+            run++;
+            if (run == count) {
+                uint16_t first = (uint16_t)(i + 1u - count);
+                for (uint16_t j = 0; j < count; j++) {
+                    uint16_t b = (uint16_t)(first + j);
+                    mem->flags[b]  = flags;
+                    mem->refcnt[b] = 1;
+                    mem->free_blocks--;
+                }
+                if (zero_fill) {
+                    memset(mem->base + (size_t)first * OS9_BLOCK_SIZE, 0,
+                           (size_t)count * OS9_BLOCK_SIZE);
+                }
+                return first;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    return OS9_DAT_FREE;
+}
+
+bool os9_mem_alloc_list(os9_mem_t *mem, uint16_t count, uint16_t *out_blocks,
+                        uint8_t flags, bool zero_fill) {
+    if (count == 0) {
+        return true;
+    }
+    if (count > mem->free_blocks || mem->base == NULL) {
+        return false;
+    }
+    if (flags == OS9_BLK_FREE) {
+        flags = OS9_BLK_RAM_IN_USE;
+    }
+    uint16_t got = 0;
+    for (uint16_t i = 0; i < mem->num_blocks && got < count; i++) {
+        if (mem->flags[i] == OS9_BLK_FREE) {
+            out_blocks[got++] = i;
+        }
+    }
+    if (got < count) {
+        return false;
+    }
+    for (uint16_t j = 0; j < count; j++) {
+        uint16_t b = out_blocks[j];
+        mem->flags[b]  = flags;
+        mem->refcnt[b] = 1;
+        mem->free_blocks--;
+        if (zero_fill) {
+            memset(mem->base + (size_t)b * OS9_BLOCK_SIZE, 0, OS9_BLOCK_SIZE);
+        }
+    }
+    return true;
+}
+
+void os9_mem_retain(os9_mem_t *mem, uint16_t blk) {
+    if (blk >= mem->num_blocks) {
+        return;
+    }
+    if (mem->flags[blk] == OS9_BLK_FREE || (mem->flags[blk] & OS9_BLK_NOT_RAM)) {
+        return;
+    }
+    if (mem->refcnt[blk] != 0xFFFFu) {
+        mem->refcnt[blk]++;
+    }
+}
+
+void os9_mem_release(os9_mem_t *mem, uint16_t blk) {
+    if (blk >= mem->num_blocks) {
+        return;
+    }
+    if (mem->flags[blk] == OS9_BLK_FREE || (mem->flags[blk] & OS9_BLK_NOT_RAM)) {
+        return;
+    }
+    if (mem->refcnt[blk] > 1u) {
+        mem->refcnt[blk]--;
+        return;
+    }
+    mem->refcnt[blk] = 0;
+    mem->flags[blk]  = OS9_BLK_FREE;
+    mem->free_blocks++;
+}
+
+void os9_mem_free(os9_mem_t *mem, uint16_t blk) {
+    if (blk >= mem->num_blocks) {
+        return;
+    }
+    if (mem->flags[blk] == OS9_BLK_FREE || (mem->flags[blk] & OS9_BLK_NOT_RAM)) {
+        return;
+    }
+    mem->refcnt[blk] = 0;
+    mem->flags[blk]  = OS9_BLK_FREE;
+    mem->free_blocks++;
+}
+
+uint8_t *os9_mem_ptr(const os9_mem_t *mem, uint16_t blk) {
+    if (blk >= mem->num_blocks || mem->base == NULL) {
+        return NULL;
+    }
+    return mem->base + (size_t)blk * OS9_BLOCK_SIZE;
+}
+
+uint16_t os9_mem_copy_blkmap(const os9_mem_t *mem, uint8_t *dst, size_t max_len) {
+    size_t n = mem->num_blocks;
+    if (n > max_len) {
+        n = max_len;
+    }
+    if (dst != NULL && n > 0) {
+        memcpy(dst, mem->flags, n);
+    }
+    return mem->num_blocks;
+}

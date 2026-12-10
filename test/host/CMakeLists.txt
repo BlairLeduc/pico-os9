@@ -8,17 +8,27 @@ file(MAKE_DIRECTORY "${PICO_OS9_TEST_BIN_DIR}")
 
 set(PICO_OS9_ASM_TARGETS)
 if (LWASM)
-    foreach(spec "vm_6809:--6809" "vm_6309:--6309" "vm_trap:--6809")
+    foreach(spec
+        "vm_6809:--6809:raw:bin"
+        "vm_6309:--6309:raw:bin"
+        "vm_trap:--6809:raw:bin"
+        "mod_data:--6809:os9:os9"
+        "mod_worker6809:--6809:os9:os9"
+        "mod_worker6309:--6309:os9:os9"
+        "mod_parent:--6809:os9:os9"
+    )
         string(REPLACE ":" ";" parts "${spec}")
         list(GET parts 0 name)
         list(GET parts 1 cpuflag)
+        list(GET parts 2 fmt)
+        list(GET parts 3 ext)
         set(src "${CMAKE_CURRENT_SOURCE_DIR}/asm/${name}.asm")
-        set(out "${PICO_OS9_TEST_BIN_DIR}/${name}.bin")
+        set(out "${PICO_OS9_TEST_BIN_DIR}/${name}.${ext}")
         add_custom_command(
             OUTPUT "${out}"
-            COMMAND "${LWASM}" ${cpuflag} --format=raw -o "${out}" "${src}"
+            COMMAND "${LWASM}" ${cpuflag} --format=${fmt} -o "${out}" "${src}"
             DEPENDS "${src}"
-            COMMENT "lwasm: assembling ${name}.asm"
+            COMMENT "lwasm: assembling ${name}.asm (${fmt})"
             VERBATIM)
         list(APPEND PICO_OS9_ASM_TARGETS "${out}")
     endforeach()
@@ -34,6 +44,9 @@ set(PICO_OS9_HOST_TESTS
     test_vm_6809
     test_vm_6309
     test_vm_trap
+    test_os9_mem
+    test_os9_mod
+    test_os9_kernel
 )
 
 foreach(t ${PICO_OS9_HOST_TESTS})
