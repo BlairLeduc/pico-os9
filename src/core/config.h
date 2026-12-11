@@ -21,6 +21,11 @@
 #define OS9_MAX_PIPES         16u     /* active PipeMan pipes                 */
 #define OS9_PIPE_BUF_SIZE     1024u   /* bytes per pipe ring buffer           */
 #define OS9_RBF_CACHE_SECTORS 64u     /* 16 KB SRAM sector cache              */
+#define OS9_PCF_PATH_MAX      128u    /* max normalized /sd relative path     */
+#define OS9_PCF_MAX_DIRS      24u     /* interned /sd CWD/CXD directory slots */
+#define OS9_PCF_MAX_FILES     6u      /* concurrent open /sd file handles     */
+#define OS9_PCF_MAX_OPEN_DIRS 4u      /* concurrent open /sd dir cursors      */
+#define OS9_PCF_FDINF_CACHE   64u     /* recent /sd dir entries for SS.FDInf  */
 #define OS9_TPS               60u     /* OS-9 ticks per second (F$TPS)        */
 
 /* ---- Carrier board SPI PSRAM RAM disk (/r0, design.md §5.3) ----------- */

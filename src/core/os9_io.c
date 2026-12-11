@@ -332,6 +332,8 @@ static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
     if (pd->refcount == 0u) {
         if (pd->dt_type == OS9_DT_RBF) {
             (void)os9_rbf_close(&pd->u.rbf, k ? &k->time : NULL);
+        } else if (pd->dt_type == OS9_DT_PCF) {
+            (void)os9_pcf_close(&pd->u.pcf);
         }
         memset(pd, 0, sizeof(*pd));
     }
@@ -411,6 +413,14 @@ static void io_open_or_create(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
         }
         break;
 
+    case OS9_DT_PCF:
+        if (is_create) {
+            err = os9_pcf_create(dev->fm.pcf, start_lsn, rel, mode, attr, &pd->u.pcf);
+        } else {
+            err = os9_pcf_open(dev->fm.pcf, start_lsn, rel, mode, &pd->u.pcf);
+        }
+        break;
+
     default:
         err = OS9_E_BTYP;
         break;
@@ -479,16 +489,19 @@ static void io_makdir(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
     }
 
     os9_dev_entry_t *dev = &io->devs[dev_idx];
-    if (dev->dt_type != OS9_DT_RBF) {
+    if (dev->dt_type == OS9_DT_RBF) {
+        uint8_t attr = p->vm.cpu.b;
+        if (attr == 0u) {
+            attr = OS9_MODE_READ | OS9_MODE_WRITE | OS9_MODE_PREAD |
+                   OS9_MODE_PWRIT | OS9_MODE_EXEC | OS9_MODE_PEXEC;
+        }
+        err = os9_rbf_makdir(dev->fm.rbf, start_lsn, rel, attr, p->user_id, &k->time);
+    } else if (dev->dt_type == OS9_DT_PCF) {
+        err = os9_pcf_makdir(dev->fm.pcf, start_lsn, rel);
+    } else {
         os9_sys_err(p, OS9_E_BPNAM);
         return;
     }
-    uint8_t attr = p->vm.cpu.b;
-    if (attr == 0u) {
-        attr = OS9_MODE_READ | OS9_MODE_WRITE | OS9_MODE_PREAD |
-               OS9_MODE_PWRIT | OS9_MODE_EXEC | OS9_MODE_PEXEC;
-    }
-    err = os9_rbf_makdir(dev->fm.rbf, start_lsn, rel, attr, p->user_id, &k->time);
     if (err != OS9_E_OK) {
         os9_sys_err(p, err);
         return;
@@ -523,13 +536,15 @@ static void io_chgdir(os9_io_t *io, os9_proc_t *p) {
     }
 
     os9_dev_entry_t *dev = &io->devs[dev_idx];
-    if (dev->dt_type != OS9_DT_RBF) {
+    uint32_t new_dir_lsn = 0u;
+    if (dev->dt_type == OS9_DT_RBF) {
+        err = os9_rbf_chgdir(dev->fm.rbf, start_lsn, rel, &new_dir_lsn);
+    } else if (dev->dt_type == OS9_DT_PCF) {
+        err = os9_pcf_chgdir(dev->fm.pcf, start_lsn, rel, &new_dir_lsn);
+    } else {
         os9_sys_err(p, OS9_E_BPNAM);
         return;
     }
-
-    uint32_t new_dir_lsn = 0u;
-    err = os9_rbf_chgdir(dev->fm.rbf, start_lsn, rel, &new_dir_lsn);
     if (err != OS9_E_OK) {
         os9_sys_err(p, err);
         return;
@@ -567,6 +582,8 @@ static void io_delete(os9_io_t *io, os9_proc_t *p, bool is_deletx) {
     os9_dev_entry_t *dev = &io->devs[dev_idx];
     if (dev->dt_type == OS9_DT_RBF) {
         err = os9_rbf_delete(dev->fm.rbf, start_lsn, rel);
+    } else if (dev->dt_type == OS9_DT_PCF) {
+        err = os9_pcf_delete(dev->fm.pcf, start_lsn, rel);
     } else if (dev->dt_type == OS9_DT_PIPE) {
         err = os9_pipe_delete(dev->fm.pipe, rel);
     } else if (dev->dt_type == OS9_DT_SCF) {
@@ -596,6 +613,12 @@ static void io_seek(os9_io_t *io, os9_proc_t *p) {
             os9_sys_err(p, err);
             return;
         }
+    } else if (pd->dt_type == OS9_DT_PCF) {
+        uint8_t err = os9_pcf_seek(&pd->u.pcf, pos);
+        if (err != OS9_E_OK) {
+            os9_sys_err(p, err);
+            return;
+        }
     }
     /* SCF and PipeMan seek are no-ops returning OK. */
     os9_sys_ok(p);
@@ -621,7 +644,7 @@ static bool io_read_common(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
         return true;
     }
 
-    if (pd->dt_type == OS9_DT_RBF) {
+    if (pd->dt_type == OS9_DT_RBF || pd->dt_type == OS9_DT_PCF) {
         uint8_t  chunk[OS9_SECTOR_SIZE];
         uint16_t total = 0u;
         while (total < req) {
@@ -630,7 +653,9 @@ static bool io_read_common(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
                 want = (uint16_t)sizeof(chunk);
             }
             uint16_t got = 0u;
-            uint8_t  err = os9_rbf_read(&pd->u.rbf, chunk, want, line_mode, &got);
+            uint8_t  err = (pd->dt_type == OS9_DT_RBF)
+                               ? os9_rbf_read(&pd->u.rbf, chunk, want, line_mode, &got)
+                               : os9_pcf_read(&pd->u.pcf, chunk, want, line_mode, &got);
             if (err == OS9_E_EOF) {
                 if (total == 0u) {
                     os9_sys_err(p, OS9_E_EOF);
@@ -763,7 +788,7 @@ static bool io_write_common(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
         return true;
     }
 
-    if (pd->dt_type == OS9_DT_RBF) {
+    if (pd->dt_type == OS9_DT_RBF || pd->dt_type == OS9_DT_PCF) {
         uint8_t  chunk[OS9_SECTOR_SIZE];
         uint16_t total = 0u;
         while (total < req) {
@@ -784,7 +809,9 @@ static bool io_write_common(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
                 }
             }
             uint16_t put = 0u;
-            uint8_t  err = os9_rbf_write(&pd->u.rbf, chunk, want, false, &k->time, &put);
+            uint8_t  err = (pd->dt_type == OS9_DT_RBF)
+                               ? os9_rbf_write(&pd->u.rbf, chunk, want, false, &k->time, &put)
+                               : os9_pcf_write(&pd->u.pcf, chunk, want, false, &put);
             if (err != OS9_E_OK) {
                 os9_sys_err(p, err);
                 return true;
@@ -906,6 +933,9 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
     case OS9_DT_PIPE:
         err = os9_pipe_getstt(&pd->u.pipe, p, code);
         break;
+    case OS9_DT_PCF:
+        err = os9_pcf_getstt(&pd->u.pcf, p, code);
+        break;
     default:
         err = OS9_E_UNKSVC;
         break;
@@ -936,6 +966,9 @@ static void io_setstt(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
         break;
     case OS9_DT_PIPE:
         err = os9_pipe_setstt(&pd->u.pipe, p, code, k);
+        break;
+    case OS9_DT_PCF:
+        err = os9_pcf_setstt(&pd->u.pcf, p, code);
         break;
     default:
         err = OS9_E_UNKSVC;
@@ -1026,11 +1059,11 @@ static bool hook_on_io_call(os9_kernel_t *k, os9_proc_t *p, uint8_t func,
     }
 }
 
-/* Load an OS-9 module file from an RBF volume into `k->moddir` using temporary
- * blocks from `k->mem` (zero malloc, zero large static SRAM buffers). */
-static uint8_t load_rbf_module_internal(os9_io_t *io, os9_kernel_t *k,
-                                        os9_proc_t *p, const char *path,
-                                        uint8_t type_lang, int *out_mod_idx) {
+/* Load an OS-9 module file from an RBF or PCF volume into `k->moddir` using
+ * temporary blocks from `k->mem` (zero malloc, zero large static SRAM buffers). */
+static uint8_t load_storage_module_internal(os9_io_t *io, os9_kernel_t *k,
+                                            os9_proc_t *p, const char *path,
+                                            uint8_t type_lang, int *out_mod_idx) {
     (void)type_lang;
     int         dev_idx   = -1;
     uint32_t    start_lsn = 0u;
@@ -1041,51 +1074,70 @@ static uint8_t load_rbf_module_internal(os9_io_t *io, os9_kernel_t *k,
         return err;
     }
     os9_dev_entry_t *dev = &io->devs[dev_idx];
-    if (dev->dt_type != OS9_DT_RBF) {
+    if (dev->dt_type != OS9_DT_RBF && dev->dt_type != OS9_DT_PCF) {
         return OS9_E_BPNAM;
     }
 
+    bool is_pcf = (dev->dt_type == OS9_DT_PCF);
     os9_rbf_path_t rbf_p;
-    err = os9_rbf_open(dev->fm.rbf, start_lsn, rel,
-                       OS9_MODE_READ | OS9_MODE_EXEC, &rbf_p);
-    if (err != OS9_E_OK) {
-        return err;
+    os9_pcf_path_t pcf_p;
+    uint32_t file_size = 0u;
+
+    if (is_pcf) {
+        err = os9_pcf_open(dev->fm.pcf, start_lsn, rel,
+                           OS9_MODE_READ | OS9_MODE_EXEC, &pcf_p);
+        if (err != OS9_E_OK) {
+            return err;
+        }
+        file_size = pcf_p.size;
+    } else {
+        err = os9_rbf_open(dev->fm.rbf, start_lsn, rel,
+                           OS9_MODE_READ | OS9_MODE_EXEC, &rbf_p);
+        if (err != OS9_E_OK) {
+            return err;
+        }
+        file_size = rbf_p.size;
     }
 
-    if (rbf_p.size < OS9_M_IDSIZE + 3u || rbf_p.size > 65536u) {
-        (void)os9_rbf_close(&rbf_p, &k->time);
+    if (file_size < OS9_M_IDSIZE + 3u || file_size > 65536u) {
+        if (is_pcf) (void)os9_pcf_close(&pcf_p);
+        else        (void)os9_rbf_close(&rbf_p, &k->time);
         return OS9_E_BMID;
     }
 
-    uint16_t n_blocks  = (uint16_t)((rbf_p.size + OS9_BLOCK_SIZE - 1u) / OS9_BLOCK_SIZE);
+    uint16_t n_blocks  = (uint16_t)((file_size + OS9_BLOCK_SIZE - 1u) / OS9_BLOCK_SIZE);
     uint16_t first_blk = os9_mem_alloc_contig(&k->mem, n_blocks,
                                               OS9_BLK_RAM_IN_USE, false);
     if (first_blk == OS9_DAT_FREE) {
-        (void)os9_rbf_close(&rbf_p, &k->time);
+        if (is_pcf) (void)os9_pcf_close(&pcf_p);
+        else        (void)os9_rbf_close(&rbf_p, &k->time);
         return OS9_E_NORAM;
     }
 
     uint8_t *tmp = os9_mem_ptr(&k->mem, first_blk);
     uint32_t pos = 0u;
-    while (pos < rbf_p.size) {
-        uint16_t chunk = (uint16_t)((rbf_p.size - pos > 32768u)
-                                        ? 32768u
-                                        : (rbf_p.size - pos));
+    while (pos < file_size) {
+        uint16_t chunk = (uint16_t)((file_size - pos > OS9_SECTOR_SIZE)
+                                        ? OS9_SECTOR_SIZE
+                                        : (file_size - pos));
         uint16_t got = 0u;
-        err = os9_rbf_read(&rbf_p, tmp + pos, chunk, false, &got);
+        err = is_pcf ? os9_pcf_read(&pcf_p, tmp + pos, chunk, false, &got)
+                     : os9_rbf_read(&rbf_p, tmp + pos, chunk, false, &got);
         if (err != OS9_E_OK || got == 0u) {
             for (uint16_t i = 0; i < n_blocks; i++) {
                 os9_mem_release(&k->mem, (uint16_t)(first_blk + i));
             }
-            (void)os9_rbf_close(&rbf_p, &k->time);
+            if (is_pcf) (void)os9_pcf_close(&pcf_p);
+            else        (void)os9_rbf_close(&rbf_p, &k->time);
             return (err != OS9_E_OK) ? err : OS9_E_READ;
         }
         pos += got;
     }
-    (void)os9_rbf_close(&rbf_p, &k->time);
+    if (is_pcf) (void)os9_pcf_close(&pcf_p);
+    else        (void)os9_rbf_close(&rbf_p, &k->time);
 
     int primary = OS9_MOD_INVALID;
-    err = os9_mod_load_buffer(&k->moddir, &k->mem, tmp, rbf_p.size, false, &primary);
+    err = os9_mod_load_buffer(&k->moddir, &k->mem, tmp, file_size, false, &primary);
 
     for (uint16_t i = 0; i < n_blocks; i++) {
         os9_mem_release(&k->mem, (uint16_t)(first_blk + i));
@@ -1102,7 +1154,7 @@ static uint8_t hook_on_load_module(os9_kernel_t *k, os9_proc_t *p,
                                    const char *path, uint8_t type_lang,
                                    int *out_mod_idx, void *ctx) {
     os9_io_t *io = (os9_io_t *)ctx;
-    return load_rbf_module_internal(io, k, p, path, type_lang, out_mod_idx);
+    return load_storage_module_internal(io, k, p, path, type_lang, out_mod_idx);
 }
 
 static void hook_on_fork_io(os9_kernel_t *k, os9_proc_t *parent,
@@ -1197,6 +1249,10 @@ static void hook_on_perr(os9_kernel_t *k, os9_proc_t *p,
         uint16_t put = 0u;
         (void)os9_rbf_write(&pd->u.rbf, (const uint8_t *)msg,
                             (uint16_t)len, false, &k->time, &put);
+    } else if (pd->dt_type == OS9_DT_PCF) {
+        uint16_t put = 0u;
+        (void)os9_pcf_write(&pd->u.pcf, (const uint8_t *)msg,
+                            (uint16_t)len, false, &put);
     }
 }
 
@@ -1279,6 +1335,15 @@ int os9_io_register_scf(os9_io_t *io, const char *name, os9_scf_dev_t *dev) {
     return idx;
 }
 
+int os9_io_register_pcf(os9_io_t *io, const char *name, os9_pcf_vol_t *vol) {
+    int idx = alloc_dev_slot(io, name, OS9_DT_PCF);
+    if (idx < 0) {
+        return -1;
+    }
+    io->devs[idx].fm.pcf = vol;
+    return idx;
+}
+
 void os9_io_set_default_dd(os9_io_t *io, int dev_idx) {
     if (dev_idx >= 0 && dev_idx < (int)OS9_MAX_DEVS && io->devs[dev_idx].in_use) {
         io->dd_dev_idx = dev_idx;
@@ -1331,7 +1396,11 @@ uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
             return err;
         }
         uint32_t dir_lsn = 0u;
-        err = os9_rbf_chgdir(io->devs[dev_idx].fm.rbf, start_lsn, rel, &dir_lsn);
+        if (io->devs[dev_idx].dt_type == OS9_DT_PCF) {
+            err = os9_pcf_chgdir(io->devs[dev_idx].fm.pcf, start_lsn, rel, &dir_lsn);
+        } else {
+            err = os9_rbf_chgdir(io->devs[dev_idx].fm.rbf, start_lsn, rel, &dir_lsn);
+        }
         if (err != OS9_E_OK) {
             return err;
         }
@@ -1349,7 +1418,11 @@ uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
             return err;
         }
         uint32_t dir_lsn = 0u;
-        err = os9_rbf_chgdir(io->devs[dev_idx].fm.rbf, start_lsn, rel, &dir_lsn);
+        if (io->devs[dev_idx].dt_type == OS9_DT_PCF) {
+            err = os9_pcf_chgdir(io->devs[dev_idx].fm.pcf, start_lsn, rel, &dir_lsn);
+        } else {
+            err = os9_rbf_chgdir(io->devs[dev_idx].fm.rbf, start_lsn, rel, &dir_lsn);
+        }
         if (err != OS9_E_OK) {
             return err;
         }
@@ -1362,7 +1435,7 @@ uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
 uint8_t os9_io_load_module_file(os9_io_t *io, os9_kernel_t *k,
                                 const char *abs_path, int *out_mod_idx) {
     int idx = OS9_MOD_INVALID;
-    uint8_t err = load_rbf_module_internal(io, k, NULL, abs_path, 0u, &idx);
+    uint8_t err = load_storage_module_internal(io, k, NULL, abs_path, 0u, &idx);
     if (err == OS9_E_OK && out_mod_idx != NULL) {
         *out_mod_idx = idx;
     }

@@ -43,6 +43,9 @@ bool sd_blk_core1_poll(void);
 /* Core 1: sync & close all open image files (e.g. before clean reboot). */
 void sd_blk_core1_shutdown(void);
 
+/* Core 1: returns true when the SD card FatFs volume is mounted. */
+bool sd_blk_is_fat_mounted(void);
+
 /* Core 0: build an os9_block_dev_t bound to slot `slot` (0=/h0, 1..4=/d0../d3).
  * Returns false if `slot` is not mounted. */
 bool sd_blk_make_bdev(unsigned slot, os9_block_dev_t *out);

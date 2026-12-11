@@ -45,14 +45,16 @@
 #include "pico_os9_version.h"
 #include "rtc.h"
 #include "sd_blk.h"
+#include "sd_pcf.h"
 #include "southbridge.h"
 
 /* ---- Shared boot telemetry (Core 0 writes before launching Core 1) ----- */
 
 static board_info_t         g_board;
 static board_psram_t        g_qspi_psram;
-static carrier_psram_info_t g_carrier_std;
+static carrier_psram_info_t g_carrier;
 static bool                 g_clocks_ok;
+static bool                 g_soft_reboot;
 static sd_blk_boot_t        g_sd_boot;
 
 static volatile bool   g_core1_ready;
@@ -169,6 +171,7 @@ static void core1_main(void) {
     os9_calendar_from_secs((int64_t)g_clock.secs, &now_cal);
 
     sd_blk_core1_init(&g_sd_boot);
+    sd_pcf_core1_init();
 
     /* Drain any stale pre-boot key events from the southbridge FIFO (HW §6.1). */
     (void)kbd_poll();
@@ -208,12 +211,12 @@ static void core1_main(void) {
                     g_board.chip,
                     (unsigned long)(g_board.clk_sys_hz / 1000000u),
                     (unsigned long)(g_qspi_psram.ok ? (g_qspi_psram.bytes / 1024u) : 0u),
-                    (unsigned long)(g_carrier_std.ok ? (g_carrier_std.bytes / 1024u) : 0u),
+                    (unsigned long)(g_carrier.ok ? (g_carrier.bytes / 1024u) : 0u),
                     (unsigned)(sb_bat[1] & 0x7Fu));
     if (g_sd_boot.slots[0].mounted) {
-        cfb_boot_printf(10u, "/h0: %s (%luKB)\n",
+        cfb_boot_printf(10u, "/h0:%s  /sd:%s\n",
                         g_sd_boot.slots[0].path,
-                        (unsigned long)(g_sd_boot.slots[0].total_sectors / 4u));
+                        (g_sd_boot.fat_rc == 0) ? "FAT32" : "off");
     } else {
         cfb_boot_printf(12u, "/h0: NOT FOUND (SD det=%d fat=%d)\n",
                         (int)g_sd_boot.card_present, g_sd_boot.fat_rc);
@@ -232,6 +235,7 @@ static void core1_main(void) {
     for (;;) {
         /* 1. Clean reboot gate: stop all SD/I2C activity before watchdog reset (HW §6.1). */
         if (g_req_reboot) {
+            sd_pcf_core1_shutdown();
             sd_blk_core1_shutdown();
             log_pump();
             __dmb();
@@ -241,9 +245,9 @@ static void core1_main(void) {
             }
         }
 
-        /* 2. Lowest-latency service for Core 0 SD block RPCs. */
+        /* 2. Lowest-latency service for Core 0 SD block & FAT32 /sd RPCs. */
         bool busy = false;
-        while (sd_blk_core1_poll()) {
+        while (sd_blk_core1_poll() || sd_pcf_core1_poll()) {
             busy = true;
         }
 
@@ -308,6 +312,8 @@ static os9_kernel_t  s_kernel;
 static os9_io_t      s_io;
 static os9_scf_dev_t s_term_dev;
 static os9_rbf_vol_t s_rbf_vols[SD_BLK_MAX_SLOTS];
+static os9_rbf_vol_t s_r0_vol;
+static os9_pcf_vol_t s_sd_vol;
 static os9_keymap_t  s_keymap;
 
 static void term_tx_byte(void *ctx, uint8_t ch) {
@@ -462,13 +468,19 @@ int main(void) {
            (unsigned long)g_qspi_psram.us,
            (unsigned long)g_qspi_psram.timing);
 
-    /* 2. Quick verification of PicoCalc carrier 8 MB SPI PSRAM (ready for M5 /r0). */
-    carrier_psram_init(25000000u, false, &g_carrier_std);
-    printf("  carrier psram: %s id=%02X:%02X:%02X bytes=%lu bad=%lu\n",
-           g_carrier_std.ok ? "PASS" : "FAIL",
-           g_carrier_std.id[0], g_carrier_std.id[1], g_carrier_std.id[2],
-           (unsigned long)g_carrier_std.bytes,
-           (unsigned long)g_carrier_std.bad);
+    /* 2. Verify PicoCalc carrier 8 MB SPI PSRAM for /r0 (75 MHz fudge with
+     *    auto-fallback to 25 MHz std; non-destructive on soft reboot). */
+    g_soft_reboot = watchdog_caused_reboot();
+    carrier_psram_init_ex(75000000u, true, g_soft_reboot, &g_carrier);
+    printf("  carrier psram: %s id=%02X:%02X:%02X bytes=%lu sck=%luMHz%s W=%luKB/s R=%luKB/s bad=%lu\n",
+           g_carrier.ok ? "PASS" : "FAIL",
+           g_carrier.id[0], g_carrier.id[1], g_carrier.id[2],
+           (unsigned long)g_carrier.bytes,
+           (unsigned long)(g_carrier.sck_hz / 1000000u),
+           g_carrier.fudge ? "(fudge)" : "(std)",
+           (unsigned long)g_carrier.write_kbps,
+           (unsigned long)g_carrier.read_kbps,
+           (unsigned long)g_carrier.bad);
 
     /* 3. Launch Core 1 (LCD, southbridge, SD/FatFs, RTC, UART log pump). */
     multicore_launch_core1(core1_main);
@@ -533,6 +545,54 @@ int main(void) {
         log_printf("os9: mounted /%s <- %s (%lu sectors)\n",
                    k_dev_names[i], g_sd_boot.slots[i].path,
                    (unsigned long)bdev.total_sectors);
+    }
+
+    /* 5b. Mount 8 MB carrier PSRAM RAM disk as /r0 (design.md §5.3, §7 M5). */
+    if (g_carrier.ok && g_carrier.bytes >= (64u * 1024u)) {
+        os9_block_dev_t r0_bdev;
+        if (carrier_psram_make_bdev(&r0_bdev, g_carrier.bytes)) {
+            bool preserved = false;
+            if (g_soft_reboot) {
+                uint32_t chk_dir = 0u;
+                if (os9_rbf_mount(&s_r0_vol, &s_io.rbf_cache, 5u, 0u, &r0_bdev) == OS9_E_OK &&
+                    s_r0_vol.dd_tot == r0_bdev.total_sectors &&
+                    os9_rbf_chgdir(&s_r0_vol, s_r0_vol.dd_dir, "", &chk_dir) == OS9_E_OK) {
+                    preserved = true;
+                }
+            }
+            if (preserved) {
+                os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
+                log_printf("os9: mounted /r0 (preserved %lu sectors)\n",
+                           (unsigned long)r0_bdev.total_sectors);
+            } else {
+                uint64_t fmt_t0 = time_us_64();
+                uint8_t ferr = os9_rbf_format(&s_r0_vol, &s_io.rbf_cache,
+                                              5u, 0u, &r0_bdev, 1u, "RAMDISK",
+                                              &s_kernel.time);
+                uint64_t fmt_us = time_us_64() - fmt_t0;
+                if (ferr == OS9_E_OK) {
+                    os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
+                    log_printf("os9: formatted /r0 (%lu sectors, %lu us)\n",
+                               (unsigned long)r0_bdev.total_sectors,
+                               (unsigned long)fmt_us);
+                } else {
+                    log_printf("os9: format /r0 failed: err #%u\n", (unsigned)ferr);
+                }
+            }
+        }
+    }
+
+    /* 5c. Mount native SD card FAT32 filesystem as /sd (DT.PCF, design.md §5.4). */
+    if (g_sd_boot.fat_rc == 0) {
+        os9_hostfs_ops_t sd_ops;
+        sd_pcf_make_ops(&sd_ops);
+        uint8_t perr = os9_pcf_mount(&s_sd_vol, &sd_ops);
+        if (perr == OS9_E_OK) {
+            os9_io_register_pcf(&s_io, "sd", &s_sd_vol);
+            log_printf("os9: mounted /sd (FAT32 DT.PCF)\n");
+        } else {
+            log_printf("os9: mount /sd failed: err #%u\n", (unsigned)perr);
+        }
     }
 
     /* 6. Load & spawn /h0/cmds/shell. */

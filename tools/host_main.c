@@ -22,8 +22,32 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "host_pcf.h"
 #include "os9_io.h"
 #include "os9_kernel.h"
+
+typedef struct {
+    uint8_t *data;
+    uint32_t sectors;
+} host_ramdisk_t;
+
+static bool ramdisk_read_sector(void *ctx, uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    host_ramdisk_t *rd = (host_ramdisk_t *)ctx;
+    if (rd->data == NULL || lsn >= rd->sectors) {
+        return false;
+    }
+    memcpy(buf, &rd->data[(size_t)lsn * OS9_SECTOR_SIZE], OS9_SECTOR_SIZE);
+    return true;
+}
+
+static bool ramdisk_write_sector(void *ctx, uint32_t lsn, const uint8_t buf[OS9_SECTOR_SIZE]) {
+    host_ramdisk_t *rd = (host_ramdisk_t *)ctx;
+    if (rd->data == NULL || lsn >= rd->sectors) {
+        return false;
+    }
+    memcpy(&rd->data[(size_t)lsn * OS9_SECTOR_SIZE], buf, OS9_SECTOR_SIZE);
+    return true;
+}
 
 typedef struct {
     FILE    *fp;
@@ -143,15 +167,17 @@ static void init_wall_time(os9_kernel_t *k) {
 
 static void usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--6809|--6309]\n"
-            "          [--ro] [--shell </h0/cmds/shell>] [--ram-blocks N]\n",
+            "Usage: %s --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <dir>]\n"
+            "          [--6809|--6309] [--ro] [--shell </h0/cmds/shell>] [--ram-blocks N]\n",
             prog);
 }
 
 int main(int argc, char **argv) {
     const char *h0_path    = NULL;
     const char *d_paths[4] = { NULL, NULL, NULL, NULL };
+    const char *sd_dir     = NULL;
     const char *shell_path = "/h0/cmds/shell";
+    bool        enable_r0  = false;
     bool        read_only  = false;
     uint16_t    ram_blocks = 256u; /* 2 MB default on host (up to 1024 = 8 MB) */
     os9_vm_cpu_mode_t cpu_mode = OS9_VM_CPU_6309_NAT;
@@ -163,6 +189,10 @@ int main(int argc, char **argv) {
             cpu_mode = OS9_VM_CPU_6309_NAT;
         } else if (strcmp(argv[i], "--ro") == 0) {
             read_only = true;
+        } else if (strcmp(argv[i], "--r0") == 0) {
+            enable_r0 = true;
+        } else if (strcmp(argv[i], "--sd") == 0 && i + 1 < argc) {
+            sd_dir = argv[++i];
         } else if (strcmp(argv[i], "--h0") == 0 && i + 1 < argc) {
             h0_path = argv[++i];
         } else if (strcmp(argv[i], "--d0") == 0 && i + 1 < argc) {
@@ -263,6 +293,50 @@ int main(int argc, char **argv) {
         os9_io_register_rbf(io, d_names[i], &vols[i + 1], false);
     }
 
+    /* Optional 8 MB /r0 RAM disk (matches PicoCalc carrier PSRAM). */
+    host_ramdisk_t r0_img = { 0 };
+    os9_rbf_vol_t  r0_vol;
+    memset(&r0_vol, 0, sizeof(r0_vol));
+    if (enable_r0) {
+        r0_img.sectors = OS9_CARRIER_PSRAM_SECTORS;
+        r0_img.data    = calloc(r0_img.sectors, OS9_SECTOR_SIZE);
+        if (r0_img.data == NULL) {
+            fprintf(stderr, "pico-os9-host: out of memory for /r0\n");
+            return 1;
+        }
+        os9_block_dev_t r0_bdev = {
+            .ctx           = &r0_img,
+            .total_sectors = r0_img.sectors,
+            .read_only     = false,
+            .read_sector   = ramdisk_read_sector,
+            .write_sector  = ramdisk_write_sector,
+            .flush         = NULL,
+        };
+        err = os9_rbf_format(&r0_vol, &io->rbf_cache, 5u, 0u, &r0_bdev,
+                             1u, "RAMDISK", &k->time);
+        if (err != OS9_E_OK) {
+            fprintf(stderr, "pico-os9-host: failed to format /r0: err #%u\n", (unsigned)err);
+            return 1;
+        }
+        os9_io_register_rbf(io, "r0", &r0_vol, false);
+    }
+
+    /* Optional /sd native host directory via DT.PCF. */
+    host_pcf_ctx_t *sd_ctx = NULL;
+    os9_pcf_vol_t  *sd_vol = NULL;
+    if (sd_dir != NULL) {
+        sd_ctx = calloc(1, sizeof(*sd_ctx));
+        sd_vol = calloc(1, sizeof(*sd_vol));
+        os9_hostfs_ops_t ops;
+        if (sd_ctx == NULL || sd_vol == NULL ||
+            !host_pcf_init(sd_ctx, sd_dir, read_only, &ops) ||
+            os9_pcf_mount(sd_vol, &ops) != OS9_E_OK) {
+            fprintf(stderr, "pico-os9-host: failed to mount /sd (%s)\n", sd_dir);
+            return 1;
+        }
+        os9_io_register_pcf(io, "sd", sd_vol);
+    }
+
     int shell_mod = OS9_MOD_INVALID;
     err = os9_io_load_module_file(io, k, shell_path, &shell_mod);
     if (err != OS9_E_OK) {
@@ -344,6 +418,18 @@ int main(int argc, char **argv) {
     }
 
     restore_tty();
+    if (sd_vol != NULL) {
+        os9_pcf_unmount(sd_vol);
+        free(sd_vol);
+    }
+    if (sd_ctx != NULL) {
+        host_pcf_shutdown(sd_ctx);
+        free(sd_ctx);
+    }
+    if (enable_r0) {
+        os9_rbf_unmount(&r0_vol);
+        free(r0_img.data);
+    }
     for (int i = 0; i < 5; i++) {
         os9_rbf_unmount(&vols[i]);
         if (imgs[i].fp != NULL) {

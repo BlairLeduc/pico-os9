@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "config.h"
+#include "fm_pcf.h"
 #include "fm_pipe.h"
 #include "fm_rbf.h"
 #include "fm_scf.h"
@@ -23,12 +24,13 @@
 
 typedef struct {
     bool    in_use;
-    uint8_t dt_type;                       /* OS9_DT_RBF / SCF / PIPE        */
-    char    name[OS9_DEV_NAME_MAX];        /* e.g. "h0", "term", "pipe"      */
+    uint8_t dt_type;                       /* OS9_DT_RBF / SCF / PIPE / PCF  */
+    char    name[OS9_DEV_NAME_MAX];        /* e.g. "h0", "sd", "term", "pipe"*/
     union {
         os9_rbf_vol_t *rbf;
         os9_scf_dev_t *scf;
         os9_pipeman_t *pipe;
+        os9_pcf_vol_t *pcf;
     } fm;
 } os9_dev_entry_t;
 
@@ -36,13 +38,14 @@ typedef struct {
     bool     in_use;
     uint8_t  sys_id;                       /* 1..OS9_MAX_PATHS               */
     uint8_t  dev_idx;                      /* index into os9_io_t.devs[]     */
-    uint8_t  dt_type;                      /* OS9_DT_RBF / SCF / PIPE        */
+    uint8_t  dt_type;                      /* OS9_DT_RBF / SCF / PIPE / PCF  */
     uint8_t  mode;                         /* PD.MOD                         */
     uint16_t refcount;                     /* PD.CNT (open handles)          */
     union {
         os9_rbf_path_t  rbf;
         os9_scf_path_t  scf;
         os9_pipe_path_t pipe;
+        os9_pcf_path_t  pcf;
     } u;
 } os9_path_t;
 
@@ -78,6 +81,7 @@ void os9_io_attach_kernel(os9_io_t *io, os9_kernel_t *k);
 int  os9_io_register_rbf(os9_io_t *io, const char *name, os9_rbf_vol_t *vol,
                          bool set_default_dd);
 int  os9_io_register_scf(os9_io_t *io, const char *name, os9_scf_dev_t *dev);
+int  os9_io_register_pcf(os9_io_t *io, const char *name, os9_pcf_vol_t *vol);
 void os9_io_set_default_dd(os9_io_t *io, int dev_idx);
 
 /* Initialize a root process (e.g. initial shell): opens `term_dev` on local

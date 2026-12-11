@@ -4,6 +4,72 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M5: Carrier PSRAM RAM Disk (`/r0`) & Native SD FAT32 (`/sd`)
+
+2026-12-10. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico
+Plus 2 W, RP2350B rev 2, `150 MHz`, `1100 mV`, 8 MB QSPI PSRAM, 8 MB carrier
+SPI PSRAM `APS6404L`, ST7365P LCD, STM32 southbridge, SDHC card, DS3231 RTC)
++ host CTest (15/15).
+
+- **Portable core additions (`src/core/`, zero Pico SDK headers, zero `malloc`):**
+  - `src/core/fm_pcf.{h,c}`: native `DT.PCF` (`7`) file manager over an
+    abstract `os9_hostfs_ops_t` backend, synthesizing 32-byte OS-9 directory
+    records (`..`, `.`, high-bit terminated names up to 29 chars, deterministic
+    24-bit entry IDs), 256-byte synthetic FD sectors for `SS.FD` and `SS.FDInf`
+    (with a 64-entry metadata ring), interned CWD/CXD directory table (up to
+    24 directories), verbatim byte-for-byte binary I/O, CR-delimited
+    `I$ReadLn`/`I$WritLn`, `I$Seek`, `I$MakDir`, `I$ChgDir`, `I$Delete` (files
+    and empty directories, rejecting non-empty dirs with `E$DNE`), and
+    `SS.Opt`/`SS.Size`/`SS.Pos`/`SS.EOF`/`SS.Ready`/`SS.Attr`.
+  - `src/core/os9_io.{h,c}`: registered `OS9_DT_PCF` (`/sd`) across all `I$*`
+    calls, `F$PErr`, and `F$Load`/`F$Fork` (OS-9 modules can execute directly
+    from `/sd`).
+  - `src/core/fm_rbf.c`: fixed exact geometry reporting in `init_rbf_opts()`
+    (`DD.SPT=64`, `SID=1`, `CYL=512` for 8 MB = exact `32,768` sectors) and
+    added `OS9_SS_WTRK` SetStat handling so unmodified NitrOS-9 `format /r0`
+    passes both logical-only and physical+logical formatting.
+  - `src/core/config.h`: added fixed PCF capacities (`OS9_PCF_PATH_MAX=128`,
+    `OS9_PCF_MAX_DIRS=24`, `OS9_PCF_MAX_FILES=6`, `OS9_PCF_MAX_OPEN_DIRS=4`,
+    `OS9_PCF_FDINF_CACHE=64`).
+- **Host POSIX backend & CLI (`tools/`):**
+  - `tools/host_pcf.{h,c}`: POSIX `os9_hostfs_ops_t` backend with
+    case-insensitive path resolution so host tests behave identically on macOS
+    and Linux.
+  - `tools/host_main.c`: added `--r0` (8 MB auto-formatted RBF RAM disk) and
+    `--sd <dir>` (mount host directory as `/sd`).
+- **PicoCalc hardware drivers (`src/port/`):**
+  - `src/port/carrier_psram.{h,c}`: added `carrier_psram_init_ex()` running at
+    75 MHz fudge (`0x0B`) with automatic fallback to 25 MHz standard Read
+    (`0x03`), non-destructive boundary verification on soft reboot
+    (`watchdog_caused_reboot()`), and `carrier_psram_make_bdev()` exposing the
+    full 8 MB APS6404L (`32,768` sectors) directly on Core 0.
+  - `src/port/sd_pcf.{h,c}` & `src/port/sd_blk.{h,c}`: Core 1 FatFs RPC
+    service for `/sd` (all `FIL`/`DIR`/`FILINFO` static in SRAM per `HW §2.3`,
+    LFN with automatic 8.3 `altname` fallback when `strlen > 29`, clean
+    shutdown before `storage_unmount()`).
+  - `src/port/main.c`: auto-formats `/r0` in **3.60 ms** on cold boot or
+    preserves valid `/r0` contents across `Ctrl+Alt+Del` soft reboot; mounts
+    `/sd` (`FAT32 DT.PCF`) automatically when SD card is mounted.
+- **PicoCalc hardware verification (2026-12-10):**
+  - Carrier PSRAM: `PASS id=0D:5D:53 bytes=8388608 sck=75MHz(fudge) W=4242KB/s R=3480KB/s bad=0`.
+  - Boot log: `/r0` formatted (`32768 sectors, 3595 us`), `/sd` mounted
+    (`FAT32 DT.PCF`), `Shell` booted in **941 ms** (`free=8168 KB`), heartbeat
+    clean (`eff=3.61MHz sb_err=0 kbd_ovf=0 log_drop=0 stack=[1824/4096,540/4096]`).
+  - Interactively verified on PicoCalc: `free /r0` (`32,768` sectors),
+    `copy /h0/cmds/dir /r0/dir` + `/r0/dir /r0`, `format /r0` + `dcheck /r0`,
+    `dir /sd` + `dir -e /sd` + `dir /sd/os9`, `echo ... >/sd/test.txt`,
+    `copy /sd/test.txt /r0/test.txt` + `list /r0/test.txt`, `del /sd/test.txt`,
+    and `Ctrl+Alt+Del` soft-reboot preservation of `/r0` contents.
+- **Host CTest (`-DPICO_OS9_HOST=ON`):** **15/15 passed (0 skipped, 0.44 s)**
+  including new `test_fm_pcf` (direct unit tests + full unmodified NitrOS-9
+  3.3.0 6809 and 6309 M5 gate for `/r0` and `/sd`).
+- **RP2350B cross-build (`arm-none-eabi-gcc` 15.2.1):** zero warnings under
+  `-std=c11 -Wall -Wextra -Werror` (`pico-os9.uf2`, `text=227432, bss=144436`).
+- **Not yet checked (planned for M6–M9):** multi-window `/w1`–`/w7` &
+  CoCo 3 `WindInt`/`GrfDrv` graphics, PWM5 audio, `/t1` serial shell, flagship
+  software suite (`BASIC09`, C/`rma`, `VED`, `Multi-Vue`), and `300 MHz`
+  benchmarks / `/os9/os9.ini` / soak.
+
 ## M4: PicoCalc interactive OS-9 Shell bring-up
 
 2026-12-10. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico

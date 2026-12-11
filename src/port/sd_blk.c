@@ -255,6 +255,10 @@ void sd_blk_core1_shutdown(void) {
     }
 }
 
+bool sd_blk_is_fat_mounted(void) {
+    return s_fat_mounted;
+}
+
 /* ---- Core 0 os9_block_dev_t RPC client --------------------------------- */
 
 static bool rpc_call(uint8_t op, uint8_t slot, uint32_t lsn,

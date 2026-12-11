@@ -307,6 +307,14 @@ uint8_t os9_rbf_format(os9_rbf_vol_t *vol, os9_rbf_cache_t *cache,
     }
     uint32_t map_secs = (map_bytes + OS9_SECTOR_SIZE - 1u) / OS9_SECTOR_SIZE;
 
+    /* Pick a clean sectors-per-track divisor so format(1) sees exact capacity. */
+    uint16_t spt = 18u;
+    if (tot >= 2048u && (tot % 64u) == 0u) {
+        spt = 64u;
+    } else if (tot >= 1024u && (tot % 32u) == 0u) {
+        spt = 32u;
+    }
+
     /* Root FD starts at the first cluster-aligned LSN after LSN 0 + bitmap. */
     uint32_t sys_end    = 1u + map_secs;
     uint32_t root_clust = (sys_end + cluster_size - 1u) / cluster_size;
@@ -321,7 +329,7 @@ uint8_t os9_rbf_format(os9_rbf_vol_t *vol, os9_rbf_cache_t *cache,
     /* 1. Write LSN 0 (DD.*). */
     memset(sec, 0, sizeof(sec));
     os9_put_be24(&sec[OS9_DD_TOT], tot);
-    sec[OS9_DD_TKS] = 18u;
+    sec[OS9_DD_TKS] = (uint8_t)spt;
     os9_put_be16(&sec[OS9_DD_MAP], (uint16_t)map_bytes);
     os9_put_be16(&sec[OS9_DD_BIT], cluster_size);
     os9_put_be24(&sec[OS9_DD_DIR], root_fd);
@@ -329,8 +337,8 @@ uint8_t os9_rbf_format(os9_rbf_vol_t *vol, os9_rbf_cache_t *cache,
     sec[OS9_DD_ATT] = OS9_MODE_READ | OS9_MODE_WRITE | OS9_MODE_PREAD |
                       OS9_MODE_PWRIT | OS9_MODE_EXEC | OS9_MODE_PEXEC | OS9_MODE_DIR;
     os9_put_be16(&sec[OS9_DD_DSK], 0x504Fu); /* "PO" */
-    sec[OS9_DD_FMT] = 0x03u;
-    os9_put_be16(&sec[OS9_DD_SPT], 18u);
+    sec[OS9_DD_FMT] = 0x02u; /* Single-sided double-density (SID=1) */
+    os9_put_be16(&sec[OS9_DD_SPT], spt);
     if (now != NULL) {
         sec[OS9_DD_DAT + 0u] = now->year;
         sec[OS9_DD_DAT + 1u] = now->month;
@@ -905,10 +913,25 @@ static void init_rbf_opts(os9_rbf_path_t *p) {
     p->opts[OS9_RBF_DRV] = p->vol->drive_num;
     p->opts[OS9_RBF_TYP] = 0x80u; /* Hard-disk style / 256 B sectors */
     p->opts[OS9_RBF_DNS] = p->vol->dd_fmt;
-    uint16_t spt = p->vol->dd_spt ? p->vol->dd_spt : 18u;
-    uint16_t cyl = (uint16_t)(p->vol->dd_tot / spt);
+    uint32_t tot = p->vol->dd_tot ? p->vol->dd_tot : p->vol->dev.total_sectors;
+    uint16_t spt = p->vol->dd_spt;
+    if (spt == 0u) {
+        if (tot >= 2048u && (tot % 64u) == 0u) {
+            spt = 64u;
+        } else if (tot >= 1024u && (tot % 32u) == 0u) {
+            spt = 32u;
+        } else {
+            spt = 18u;
+        }
+    }
+    uint8_t  sid = (p->vol->dd_dir != 0u && (p->vol->dd_fmt & 0x01u)) ? 2u : 1u;
+    uint32_t cyl32 = tot / ((uint32_t)spt * (uint32_t)sid);
+    if (cyl32 > 65535u) {
+        cyl32 = 65535u;
+    }
+    uint16_t cyl = (uint16_t)cyl32;
     os9_put_be16(&p->opts[OS9_RBF_CYL], cyl);
-    p->opts[OS9_RBF_SID] = (p->vol->dd_fmt & 0x01u) ? 2u : 1u;
+    p->opts[OS9_RBF_SID] = sid;
     p->opts[OS9_RBF_VFY] = 1u;
     os9_put_be16(&p->opts[OS9_RBF_SCT], spt);
     os9_put_be16(&p->opts[OS9_RBF_T0S], spt);
@@ -1735,6 +1758,13 @@ uint8_t os9_rbf_setstt(os9_rbf_path_t *p, os9_proc_t *proc, uint8_t code,
         }
         return OS9_E_OK;
     }
+
+    case OS9_SS_WTRK:
+        /* RAM/image-backed RBF devices require no low-level track formatting. */
+        if (p->vol->dev.read_only) {
+            return OS9_E_WP;
+        }
+        return OS9_E_OK;
 
     case OS9_SS_RESET:
     case OS9_SS_LOCK:

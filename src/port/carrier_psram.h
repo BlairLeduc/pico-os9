@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fm_rbf.h"
+
 #define CARRIER_PSRAM_PIN_CS   20u
 #define CARRIER_PSRAM_PIN_SCK  21u
 #define CARRIER_PSRAM_PIN_MOSI 2u
@@ -33,6 +35,18 @@ typedef struct {
  * sector throughput check across the full 8 MB address space. */
 bool carrier_psram_init(uint32_t target_sck_hz, bool use_fudge,
                         carrier_psram_info_t *info);
+
+/* Extended init for /r0: when `preserve_contents` is true (e.g. soft reboot),
+ * verifies address lines non-destructively (saving & restoring boundary
+ * sectors) so an existing /r0 RAM disk can survive Ctrl+Alt+Del. Automatically
+ * falls back from high-speed fudge mode to 25 MHz standard Read (0x03) if
+ * verification detects any mismatch. */
+bool carrier_psram_init_ex(uint32_t target_sck_hz, bool use_fudge,
+                           bool preserve_contents,
+                           carrier_psram_info_t *info);
+
+/* Build an os9_block_dev_t backed by the carrier PSRAM for /r0 (Core 0). */
+bool carrier_psram_make_bdev(os9_block_dev_t *out, uint32_t total_bytes);
 
 /* Reconfigure operating speed/program (e.g., to benchmark multiple speeds in M0). */
 bool carrier_psram_set_speed(uint32_t target_sck_hz, bool use_fudge,

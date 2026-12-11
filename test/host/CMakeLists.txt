@@ -49,15 +49,21 @@ set(PICO_OS9_HOST_TESTS
     test_os9_mod
     test_os9_kernel
     test_fm_rbf
+    test_fm_pcf
     test_fm_scf
     test_fm_pipe
     test_nitros9_shell
 )
 
 foreach(t ${PICO_OS9_HOST_TESTS})
-    add_executable(${t} ${t}.c)
+    if (t STREQUAL "test_fm_pcf")
+        add_executable(${t} ${t}.c ${CMAKE_SOURCE_DIR}/tools/host_pcf.c)
+        target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/tools)
+    else()
+        add_executable(${t} ${t}.c)
+        target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
     target_link_libraries(${t} PRIVATE pico_os9_core)
-    target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(${t} PRIVATE ${PICO_OS9_WARNINGS})
     target_compile_definitions(${t} PRIVATE
         PICO_OS9_TEST_BIN_DIR="${PICO_OS9_TEST_BIN_DIR}"

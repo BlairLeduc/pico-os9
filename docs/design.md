@@ -506,8 +506,9 @@ Implements full OS-9 Level 2 RBF semantics over 256-byte logical sectors
      or boot-time round-trip integrity check.
   2. Formats `/r0` in memory as an empty 8 MB RBF volume (`32,768`
      sectors, cluster size 1 or 4, root directory with `CMDS/` optional)
-     in <50 ms — OR preserves contents across soft reboot if a valid RBF
-     header/checksum is already present.
+     in <50 ms (**measured: 3.60 ms** at 75 MHz fudge `0x0B` on PicoCalc,
+     4,242 KB/s W / 3,480 KB/s R) — OR preserves contents across soft
+     reboot if a valid RBF header/checksum is already present.
   3. Optionally pre-populates `/r0` from an `/os9/ramdisk.dsk` image or
      `startup` script (`copy /h0/cmds/... /r0/cmds/...`), giving instant
      zero-SD-latency command execution!

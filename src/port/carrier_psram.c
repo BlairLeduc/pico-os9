@@ -44,9 +44,15 @@ static struct {
     uint               offset;
     bool               fudge;
     uint32_t           sck_hz;
+    uint32_t           total_sectors;
     dma_channel_config tx_cfg;
     dma_channel_config rx_cfg;
 } s_psram;
+
+/* Static save buffer for non-destructive soft-reboot verification (never on stack). */
+#define PSRAM_BOUNDARY_MAX 20u
+static uint8_t  s_saved_secs[PSRAM_BOUNDARY_MAX][OS9_SECTOR_SIZE];
+static uint32_t s_saved_lsns[PSRAM_BOUNDARY_MAX];
 
 static void xfer_dma(const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len) {
     uint32_t stall_mask = 1u << (PIO_FDEBUG_TXSTALL_LSB + s_psram.sm);
@@ -283,8 +289,71 @@ bool carrier_psram_set_speed(uint32_t target_sck_hz, bool use_fudge,
     return true;
 }
 
-bool carrier_psram_init(uint32_t target_sck_hz, bool use_fudge,
-                        carrier_psram_info_t *info) {
+static bool carrier_psram_verify_nondestructive(carrier_psram_info_t *info) {
+    if (!s_psram.initialized) return false;
+    uint32_t total_bytes   = info->bytes ? info->bytes : OS9_CARRIER_PSRAM_BYTES;
+    uint32_t total_sectors = total_bytes / OS9_SECTOR_SIZE;
+
+    unsigned count = 0u;
+    s_saved_lsns[count++] = 0u;
+    for (uint32_t s = 1u; s < total_sectors && count + 1u < PSRAM_BOUNDARY_MAX; s <<= 1) {
+        s_saved_lsns[count++] = s;
+    }
+    if (total_sectors > 1u && count < PSRAM_BOUNDARY_MAX) {
+        s_saved_lsns[count++] = total_sectors - 1u;
+    }
+
+    uint64_t t0 = time_us_64();
+    for (unsigned i = 0; i < count; i++) {
+        carrier_psram_read_sector(s_saved_lsns[i], s_saved_secs[i]);
+    }
+
+    uint8_t  wbuf[256], rbuf[256];
+    uint32_t bad = 0u;
+    static const uint8_t k_inv[2] = { 0x00u, 0xFFu };
+    for (unsigned pass = 0; pass < 2u; pass++) {
+        uint8_t inv = k_inv[pass];
+        for (unsigned i = 0; i < count; i++) {
+            fill_sector_pattern(wbuf, s_saved_lsns[i], inv);
+            carrier_psram_write_sector(s_saved_lsns[i], wbuf);
+        }
+        for (unsigned i = 0; i < count; i++) {
+            fill_sector_pattern(wbuf, s_saved_lsns[i], inv);
+            carrier_psram_read_sector(s_saved_lsns[i], rbuf);
+            if (memcmp(rbuf, wbuf, 256u) != 0) {
+                for (unsigned j = 0; j < 256u; j++) {
+                    if (rbuf[j] != wbuf[j]) bad++;
+                }
+            }
+        }
+    }
+
+    /* Restore original contents. */
+    for (unsigned i = 0; i < count; i++) {
+        carrier_psram_write_sector(s_saved_lsns[i], s_saved_secs[i]);
+    }
+
+    /* Non-destructive 64 KB sequential read speed check. */
+    const uint32_t bench_sectors = 256u;
+    uint64_t tr0 = time_us_64();
+    for (uint32_t s = 0; s < bench_sectors; s++) {
+        carrier_psram_read_sector(s, rbuf);
+    }
+    uint64_t tr = time_us_64() - tr0;
+
+    info->sck_hz     = s_psram.sck_hz;
+    info->fudge      = s_psram.fudge;
+    info->bad        = bad;
+    info->check_us   = (uint32_t)(time_us_64() - t0);
+    info->write_kbps = 0u;
+    info->read_kbps  = tr ? (uint32_t)((bench_sectors * 256ull * 1000ull) / tr) : 0u;
+    info->ok         = (bad == 0u);
+    return info->ok;
+}
+
+bool carrier_psram_init_ex(uint32_t target_sck_hz, bool use_fudge,
+                           bool preserve_contents,
+                           carrier_psram_info_t *info) {
     memset(info, 0, sizeof(*info));
 
     if (!s_psram.initialized) {
@@ -314,14 +383,71 @@ bool carrier_psram_init(uint32_t target_sck_hz, bool use_fudge,
     }
 
     busy_wait_us_32(200);   /* APS6404L power-up tPU >= 150 us */
-    psram_reset();
+    if (!preserve_contents) {
+        psram_reset();
+    }
     psram_read_id(info->id);
-    info->bytes   = decode_capacity(info->id);
+    info->bytes = decode_capacity(info->id);
+    if (preserve_contents && info->bytes == 0u) {
+        psram_reset();
+        psram_read_id(info->id);
+        info->bytes = decode_capacity(info->id);
+    }
     info->present = (info->bytes > 0u);
+    if (!info->present) {
+        return false;
+    }
 
     /* Switch to requested operating speed/mode. */
     unload_pio_program();
     if (!load_pio_program(target_sck_hz, use_fudge)) return false;
 
-    return carrier_psram_verify(info);
+    bool ok = preserve_contents ? carrier_psram_verify_nondestructive(info)
+                                : carrier_psram_verify(info);
+    if (!ok && use_fudge) {
+        /* Automatic safe fallback to 25 MHz standard Read (0x03). */
+        unload_pio_program();
+        if (!load_pio_program(25000000u, false)) return false;
+        ok = preserve_contents ? carrier_psram_verify_nondestructive(info)
+                               : carrier_psram_verify(info);
+    }
+    s_psram.total_sectors = ok ? (info->bytes / OS9_SECTOR_SIZE) : 0u;
+    return ok;
+}
+
+bool carrier_psram_init(uint32_t target_sck_hz, bool use_fudge,
+                        carrier_psram_info_t *info) {
+    return carrier_psram_init_ex(target_sck_hz, use_fudge, false, info);
+}
+
+static bool bdev_read_sector(void *ctx, uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    (void)ctx;
+    if (!s_psram.initialized || lsn >= s_psram.total_sectors) {
+        return false;
+    }
+    carrier_psram_read_sector(lsn, buf);
+    return true;
+}
+
+static bool bdev_write_sector(void *ctx, uint32_t lsn, const uint8_t buf[OS9_SECTOR_SIZE]) {
+    (void)ctx;
+    if (!s_psram.initialized || lsn >= s_psram.total_sectors) {
+        return false;
+    }
+    carrier_psram_write_sector(lsn, buf);
+    return true;
+}
+
+bool carrier_psram_make_bdev(os9_block_dev_t *out, uint32_t total_bytes) {
+    if (!s_psram.initialized || out == NULL || total_bytes < (8u * OS9_SECTOR_SIZE)) {
+        return false;
+    }
+    s_psram.total_sectors = total_bytes / OS9_SECTOR_SIZE;
+    out->ctx              = NULL;
+    out->total_sectors    = s_psram.total_sectors;
+    out->read_only        = false;
+    out->read_sector      = bdev_read_sector;
+    out->write_sector     = bdev_write_sector;
+    out->flush            = NULL;
+    return true;
 }
