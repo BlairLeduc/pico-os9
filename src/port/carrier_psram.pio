@@ -33,7 +33,7 @@ readloop:
     in pins, 1          side 0b10  ; CS=0, SCK=1: rising edge samples MISO
     jmp y--, readloop   side 0b00  ; CS=0, SCK=0: falling edge -> slave drives next bit
 finish:
-    nop                 side 0b01 [2] ; CS=1, SCK=0: >= 20 ns tCPH deselect (spec >= 18 ns)
+    nop                 side 0b01  ; CS=1, SCK=0: wraps to 3x CS=1 header cycles (>= 26.7 ns tCPH)
 
 .program carrier_psram_fudge
 .side_set 2
@@ -52,7 +52,7 @@ readloop:
 readloop_mid:
     jmp y--, readloop   side 0b10  ; rising edge
 finish:
-    nop                 side 0b01 [2] ; CS=1, SCK=0: >= 20 ns tCPH deselect (spec >= 18 ns)
+    nop                 side 0b01  ; CS=1, SCK=0: wraps to 3x CS=1 header cycles (>= 26.7 ns tCPH)
 
 % c-sdk {
 #include "hardware/gpio.h"

@@ -407,8 +407,9 @@ bool carrier_psram_init_ex(uint32_t target_sck_hz, bool use_fudge,
 
     bool ok = preserve_contents ? carrier_psram_verify_nondestructive(info)
                                 : carrier_psram_verify(info);
-    if (!ok && use_fudge && target_sck_hz > 50000000u) {
-        /* Step down to 50 MHz fudge before falling back to 25 MHz std. */
+    if (!ok && use_fudge && target_sck_hz > 50000000u &&
+        clock_get_hz(clk_sys) >= 250000000u) {
+        /* At 300 MHz, 50 MHz uses an exact integer clkdiv=3.0 (no SCK jitter, L8). */
         unload_pio_program();
         if (load_pio_program(50000000u, true)) {
             ok = preserve_contents ? carrier_psram_verify_nondestructive(info)

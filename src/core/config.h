@@ -54,9 +54,11 @@
 #define OS9_LOG_RING          2048u   /* Core 0 -> Core 1 UART log ring       */
 #define OS9_LOG_LINE          160u    /* max formatted log line length        */
 
-/* ---- Boot configuration (/os9/os9.ini; design.md §7 M9) --------------- */
+/* ---- Boot configuration (/os9/os9.ini) & M9 benchmark (design.md §7 M9) - */
 
+#define OS9_INI_DRIVES        4u      /* /d0 .. /d3                           */
 #define OS9_INI_PATH_MAX      96u     /* max SD path length in os9.ini        */
 #define OS9_INI_MAX_BYTES     2048u   /* max /os9/os9.ini file size           */
+#define OS9_BENCH_SLOTS       4u      /* 4 x 8 KB = 32 KB benchmark arena     */
 
 #endif /* PICO_OS9_CONFIG_H */

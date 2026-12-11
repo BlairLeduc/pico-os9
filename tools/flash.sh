@@ -43,9 +43,10 @@ if [ -d "$(dirname "$openocd")/scripts" ]; then
 fi
 
 echo "flash.sh: $(basename "$image") -> $target via $openocd"
-# HW §2.7: reset both cores first (avoid wedging Core 1 mid-I2C) and hold
-# DMA (bit 2) + PWM (bit 16) in reset so OpenOCD flash buffers never play on
-# the speaker while programming.
+# HW §2.7: reset both cores first (bringing Core 1 out of any active I2C
+# transaction before timers pause) and assert DMA (bit 2) + PWM (bit 16) reset
+# via RESETS_SET (preserved across SYSRESETREQ) so OpenOCD work-area writes
+# never play garbled audio on the speaker.
 exec "$openocd" "${scripts[@]}" \
     -f interface/cmsis-dap.cfg \
     -f "target/$target.cfg" \

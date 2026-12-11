@@ -646,6 +646,8 @@ typedef struct {
     bool     mouse;
     uint8_t  lcd_bkl;
     uint8_t  kbd_bkl;
+    bool     save_ret;
+    unsigned saves;
     unsigned reboots;
 } ov_mock_t;
 
@@ -692,6 +694,7 @@ static void ov_m_bar(void *ctx, bool b)      { ((ov_mock_t *)ctx)->bar = b; }
 static void ov_m_mouse(void *ctx, bool ms)   { ((ov_mock_t *)ctx)->mouse = ms; }
 static void ov_m_lcd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->lcd_bkl = v; }
 static void ov_m_kbd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->kbd_bkl = v; }
+static bool ov_m_save(void *ctx)             { ov_mock_t *m = (ov_mock_t *)ctx; m->saves++; return m->save_ret; }
 static void ov_m_reboot(void *ctx)           { ((ov_mock_t *)ctx)->reboots++; }
 
 static int test_overlay_menu(void) {
@@ -770,6 +773,21 @@ static int test_overlay_menu(void) {
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.kbd_bkl == 48u);
 
+    /* Down -> Save /os9/os9.ini (item 9): NULL callback -> failed message. */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(ov.sel == 9u);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(strstr(ov.msg, "failed") != NULL);
+
+    /* Wire on_save_ini returning true, then false. */
+    ov.ops.on_save_ini = ov_m_save;
+    m.save_ret = true;
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(m.saves == 1 && strstr(ov.msg, "Saved /os9/os9.ini") != NULL);
+    m.save_ret = false;
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(m.saves == 2 && strstr(ov.msg, "failed") != NULL);
+
     /* Verify scanline compositing draws cyan border (0x07FF) inside modal box.
      * Box height = 17*10 + 16 = 186 px -> OV_BOX_Y = (320 - 186) / 2 = 67. */
     uint16_t row[OS9_PANEL_W];
@@ -778,14 +796,111 @@ static int test_overlay_menu(void) {
     M8_CHECK(row[26] == 0x07FFu);
     M8_CHECK(row[0] == 0x0000u);
 
-    /* Alt+M closes overlay cleanly. */
+    /* Down -> Soft Reboot (item 10): closes overlay and invokes on_reboot. */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(ov.sel == 10u);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(!ov.open && m.reboots == 1);
+
+    /* Reopen and verify Alt+M closes overlay cleanly. */
+    os9_overlay_open(&ov);
+    M8_CHECK(ov.open);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, 'M', true));
     M8_CHECK(!ov.open);
     return 0;
 }
 
+/* ---- 6. M9 pcalc subcommands (cpu, clock, save, bench) ---------------- */
+
+typedef struct {
+    uint16_t cfg_clk;
+    bool     save_ok;
+} pcalc_m9_mock_t;
+
+static void pm9_hw_info(void *ctx, os9_pcalc_hw_info_t *out) {
+    pcalc_m9_mock_t *m = (pcalc_m9_mock_t *)ctx;
+    memset(out, 0, sizeof(*out));
+    out->battery_pct = 90u;
+    out->clk_mhz     = 150u;
+    out->cfg_clk_mhz = m->cfg_clk;
+}
+
+static bool pm9_set_clk(void *ctx, uint16_t mhz) {
+    ((pcalc_m9_mock_t *)ctx)->cfg_clk = mhz;
+    return true;
+}
+
+static bool pm9_save(void *ctx) {
+    return ((pcalc_m9_mock_t *)ctx)->save_ok;
+}
+
+static bool pm9_long_bench(void *ctx, char *out, size_t cap, size_t *len) {
+    (void)ctx;
+    /* Deliberately attempt to write > 512 bytes to verify truncation safety. */
+    for (size_t i = 0; i < 600u && *len < cap; i++) {
+        out[(*len)++] = 'A';
+    }
+    return true;
+}
+
+static int test_pcalc_m9_subcommands(void) {
+    static uint8_t ram[8u * OS9_BLOCK_SIZE];
+    static os9_kernel_t k;
+    static os9_io_t io;
+    static os9_pcalc_t pc;
+
+    os9_kernel_init(&k, ram, 8u, OS9_VM_CPU_6309_NAT);
+    os9_io_init(&io);
+
+    pcalc_m9_mock_t m = { .cfg_clk = 150u, .save_ok = true };
+    os9_pcalc_ops_t ops = {
+        .ctx           = &m,
+        .get_hw_info   = pm9_hw_info,
+        .set_clock_mhz = pm9_set_clk,
+        .save_ini      = pm9_save,
+        .run_bench     = NULL,
+    };
+    os9_pcalc_init(&pc, &k, &io, NULL, NULL, &ops);
+
+    char out[512];
+    size_t len = 0u;
+
+    /* pcalc cpu: valid and invalid. */
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "cpu 6809", out, sizeof(out), &len) == OS9_E_OK);
+    M8_CHECK(k.default_cpu_mode == OS9_VM_CPU_6809);
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "cpu 6309_emu", out, sizeof(out), &len) == OS9_E_OK);
+    M8_CHECK(k.default_cpu_mode == OS9_VM_CPU_6309_EMU);
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "cpu 6309", out, sizeof(out), &len) == OS9_E_OK);
+    M8_CHECK(k.default_cpu_mode == OS9_VM_CPU_6309_NAT);
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "cpu z80", out, sizeof(out), &len) == OS9_E_ILLARG);
+
+    /* pcalc clock: 150, 300, invalid, and NULL callback. */
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "clock 300", out, sizeof(out), &len) == OS9_E_OK);
+    M8_CHECK(m.cfg_clk == 300u);
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "clock 150", out, sizeof(out), &len) == OS9_E_OK);
+    M8_CHECK(m.cfg_clk == 150u);
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "clock 250", out, sizeof(out), &len) == OS9_E_ILLARG);
+    pc.ops.set_clock_mhz = NULL;
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "clock 300", out, sizeof(out), &len) == OS9_E_NOTRDY);
+
+    /* pcalc save: success -> OK, failure -> E$Write, NULL -> E$NotRdy. */
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "save", out, sizeof(out), &len) == OS9_E_OK);
+    m.save_ok = false;
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "save", out, sizeof(out), &len) == OS9_E_WRITE);
+    pc.ops.save_ini = NULL;
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "save", out, sizeof(out), &len) == OS9_E_NOTRDY);
+
+    /* pcalc bench: NULL -> E$NotRdy; >512 B output clamped cleanly to cap. */
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "bench", out, sizeof(out), &len) == OS9_E_NOTRDY);
+    pc.ops.run_bench = pm9_long_bench;
+    M8_CHECK(io.pcalc_ctl.exec(io.pcalc_ctl.ctx, "pcalc", "bench", out, sizeof(out), &len) == OS9_E_OK);
+    M8_CHECK(len == sizeof(out));
+    return 0;
+}
+
 int main(void) {
     M8_CHECK(test_overlay_menu() == 0);
+    M8_CHECK(test_pcalc_m9_subcommands() == 0);
 
     int rc_mouse = test_keyboard_mouse_and_sprite();
     if (rc_mouse == 77) return 77;

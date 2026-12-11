@@ -16,7 +16,6 @@
 #include "config.h"
 #include "os9_vm.h"
 
-#define OS9_INI_DRIVES     4u      /* /d0 .. /d3 */
 #define OS9_INI_KBD_UNSET  0xFFu   /* leave keyboard backlight untouched */
 
 typedef enum {

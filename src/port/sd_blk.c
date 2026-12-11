@@ -36,6 +36,7 @@ static bool      s_fp_used[SD_BLK_FP_POOL];
 static FIL       s_aux_fp;          /* static FIL for os9.ini & /r0 preload */
 static bool      s_preload_open;
 static uint32_t  s_preload_sectors;
+static uint8_t   s_preload_buf[SD_BLK_PRELOAD_CHUNK * OS9_SECTOR_SIZE]; /* 4 KB (L7) */
 static char      s_ini_buf[OS9_INI_MAX_BYTES];
 static sd_slot_t s_slots[SD_BLK_MAX_SLOTS];
 static DIR       s_scan_dir;
@@ -303,13 +304,17 @@ void sd_blk_early_boot_ini(os9_ini_t *cfg, sd_blk_boot_t *out) {
         return;
     }
 
-    /* Try /os9/os9.ini first; recover /os9/os9.ini.new if a power cut happened
-     * between unlink and rename during a previous save. */
+    /* Try /os9/os9.ini first; recover /os9/os9.ini.new ONLY when os9.ini is
+     * absent (FR_NO_FILE) so disk I/O errors don't silently mask a corrupt file (L5). */
     FRESULT fr = f_open(&s_aux_fp, "/os9/os9.ini", FA_READ);
-    if (fr != FR_OK) {
+    if (fr == FR_NO_FILE) {
         fr = f_open(&s_aux_fp, "/os9/os9.ini.new", FA_READ);
     }
     if (fr == FR_OK) {
+        FSIZE_t fsz = f_size(&s_aux_fp);
+        if (fsz >= (FSIZE_t)sizeof(s_ini_buf)) {
+            out->ini_truncated = true;
+        }
         UINT br = 0u;
         if (f_read(&s_aux_fp, s_ini_buf, sizeof(s_ini_buf) - 1u, &br) == FR_OK) {
             s_ini_buf[br] = '\0';
@@ -459,32 +464,46 @@ bool sd_blk_core1_poll(void) {
     } else if (s_rpc.op == RPC_OP_SAVE_INI) {
         ok = save_ini_core1(s_rpc.aux_u32);
     } else if (s_rpc.op == RPC_OP_PRELOAD_OPEN) {
+        s_rpc.aux_u32 = (uint32_t)FR_NOT_READY;
         if (s_fat_mounted) {
             if (s_preload_open) {
                 (void)f_close(&s_aux_fp);
                 s_preload_open = false;
             }
-            static char norm_p[96];
+            static char norm_p[OS9_INI_PATH_MAX];
             normalize_sd_path(s_rpc.path, norm_p);
-            if (norm_p[0] != '\0' && f_open(&s_aux_fp, norm_p, FA_READ) == FR_OK) {
-                FSIZE_t sz = f_size(&s_aux_fp);
-                if (sz >= (FSIZE_t)(4u * OS9_SECTOR_SIZE)) {
-                    s_preload_open    = true;
-                    s_preload_sectors = (uint32_t)(sz / (FSIZE_t)OS9_SECTOR_SIZE);
-                    s_rpc.aux_u32     = s_preload_sectors;
-                    ok = true;
+            if (norm_p[0] != '\0') {
+                FRESULT fr = f_open(&s_aux_fp, norm_p, FA_READ);
+                if (fr == FR_OK) {
+                    FSIZE_t sz = f_size(&s_aux_fp);
+                    if (sz >= (FSIZE_t)(4u * OS9_SECTOR_SIZE)) {
+                        s_preload_open    = true;
+                        s_preload_sectors = (uint32_t)(sz / (FSIZE_t)OS9_SECTOR_SIZE);
+                        s_rpc.aux_u32     = s_preload_sectors;
+                        ok = true;
+                    } else {
+                        (void)f_close(&s_aux_fp);
+                        s_rpc.aux_u32 = (uint32_t)FR_INVALID_OBJECT;
+                    }
                 } else {
-                    (void)f_close(&s_aux_fp);
+                    /* L6: return exact FatFs FRESULT (e.g. FR_LOCKED, FR_NO_FILE). */
+                    s_rpc.aux_u32 = (uint32_t)fr;
                 }
+            } else {
+                s_rpc.aux_u32 = (uint32_t)FR_INVALID_NAME;
             }
         }
     } else if (s_rpc.op == RPC_OP_PRELOAD_READ) {
-        if (s_preload_open && s_rpc.lsn < s_preload_sectors) {
-            FSIZE_t off = (FSIZE_t)s_rpc.lsn * (FSIZE_t)OS9_SECTOR_SIZE;
-            UINT br = 0u;
-            if (f_lseek(&s_aux_fp, off) == FR_OK &&
-                f_read(&s_aux_fp, s_rpc.buf, OS9_SECTOR_SIZE, &br) == FR_OK &&
-                br == OS9_SECTOR_SIZE) {
+        uint32_t cnt = s_rpc.aux_u32;
+        if (s_preload_open && cnt > 0u && cnt <= SD_BLK_PRELOAD_CHUNK &&
+            s_rpc.lsn < s_preload_sectors &&
+            cnt <= (s_preload_sectors - s_rpc.lsn)) {
+            FSIZE_t off  = (FSIZE_t)s_rpc.lsn * (FSIZE_t)OS9_SECTOR_SIZE;
+            UINT    want = (UINT)(cnt * OS9_SECTOR_SIZE);
+            UINT    br   = 0u;
+            if ((f_tell(&s_aux_fp) == off || f_lseek(&s_aux_fp, off) == FR_OK) &&
+                f_read(&s_aux_fp, s_preload_buf, want, &br) == FR_OK &&
+                br == want) {
                 ok = true;
             }
         }
@@ -658,22 +677,31 @@ bool sd_blk_save_ini(const char *text, size_t len) {
     return rpc_call(RPC_OP_SAVE_INI, 0u, 0u, NULL, NULL);
 }
 
-bool sd_blk_preload_open(const char *path, uint32_t *out_sectors) {
+bool sd_blk_preload_open(const char *path, uint32_t *out_sectors, int *out_err) {
+    if (out_sectors != NULL) *out_sectors = 0u;
+    if (out_err != NULL) *out_err = (int)FR_INVALID_NAME;
     if (path == NULL || path[0] == '\0') return false;
-    snprintf(s_rpc.path, sizeof(s_rpc.path), "%.95s", path);
+    snprintf(s_rpc.path, sizeof(s_rpc.path), "%s", path);
     s_rpc.aux_u32 = 0u;
     if (!rpc_call(RPC_OP_PRELOAD_OPEN, 0u, 0u, NULL, NULL)) {
+        if (out_err != NULL) *out_err = (int)s_rpc.aux_u32;
         return false;
     }
     if (out_sectors != NULL) {
         *out_sectors = s_rpc.aux_u32;
     }
+    if (out_err != NULL) *out_err = (int)FR_OK;
     return true;
 }
 
-bool sd_blk_preload_read(uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
-    if (buf == NULL) return false;
-    return rpc_call(RPC_OP_PRELOAD_READ, 0u, lsn, buf, NULL);
+bool sd_blk_preload_read_chunk(uint32_t lsn, uint32_t count, uint8_t *buf) {
+    if (buf == NULL || count == 0u || count > SD_BLK_PRELOAD_CHUNK) return false;
+    s_rpc.aux_u32 = count;
+    if (!rpc_call(RPC_OP_PRELOAD_READ, 0u, lsn, NULL, NULL)) {
+        return false;
+    }
+    memcpy(buf, s_preload_buf, (size_t)count * OS9_SECTOR_SIZE);
+    return true;
 }
 
 void sd_blk_preload_close(void) {

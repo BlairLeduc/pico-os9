@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "fm_rbf.h"
 #include "os9_bench.h"
 #include "os9_defs.h"
 #include "os9_ini.h"
@@ -153,35 +154,219 @@ static int test_small_buffer_truncation(void) {
     return 0;
 }
 
+static int test_edge_cases_and_quoting(void) {
+    /* M1: FAT paths containing ';', '#', and edge spaces must round-trip intact. */
+    os9_ini_t a;
+    os9_ini_defaults(&a);
+    snprintf(a.boot_disk, sizeof(a.boot_disk), "%s", "/os9/boot #1;v2.dsk");
+    snprintf(a.drives[0], sizeof(a.drives[0]), "%s", " /os9/games;v2 #1.dsk ");
+    a.drives_explicit[0] = true;
+    a.ramdisk_mode = OS9_RAMDISK_PRELOAD;
+    snprintf(a.ramdisk_path, sizeof(a.ramdisk_path), "%s", "/os9/ram#0;img.dsk");
+
+    char buf[OS9_INI_MAX_BYTES];
+    size_t len = os9_ini_format(&a, buf, sizeof(buf));
+    CHECK(strstr(buf, "boot_disk = \"/os9/boot #1;v2.dsk\"\n") != NULL, "M1 boot_disk quote");
+    CHECK(strstr(buf, "d0 = \" /os9/games;v2 #1.dsk \"\n") != NULL, "M1 d0 quote");
+    CHECK(strstr(buf, "ramdisk = \"/os9/ram#0;img.dsk\"\n") != NULL, "M1 ramdisk quote");
+
+    os9_ini_t b;
+    os9_ini_defaults(&b);
+    (void)os9_ini_parse(&b, buf, len);
+    CHECK(strcmp(a.boot_disk, b.boot_disk) == 0, "M1 boot_disk roundtrip: %s", b.boot_disk);
+    CHECK(strcmp(a.drives[0], b.drives[0]) == 0, "M1 d0 roundtrip: '%s'", b.drives[0]);
+    CHECK(strcmp(a.ramdisk_path, b.ramdisk_path) == 0, "M1 ramdisk roundtrip: %s", b.ramdisk_path);
+
+    /* L1: reject signed and overflowing integers (64-bit & 32-bit wrap). */
+    const char *bad_nums =
+        "[other]\n"
+        "clock_mhz = 4294967446\n"
+        "clock_mhz = +150\n"
+        "clock_mhz = -150\n"
+        "clock_mhz = -4294967146\n"
+        "lcd_bkl = -18446744073709551456\n"
+        "lcd_bkl = 99999999999999999999\n"
+        "kbd_bkl = -1\n"
+        "d0 = \n";
+    os9_ini_t c;
+    os9_ini_defaults(&c);
+    unsigned applied = os9_ini_parse(&c, bad_nums, strlen(bad_nums));
+    CHECK(applied == 1u, "only d0= empty should apply, got %u", applied);
+    CHECK(c.clock_mhz == 0u, "L1 clock_mhz must stay 0, got %u", c.clock_mhz);
+    CHECK(c.lcd_bkl == 0u, "L1 lcd_bkl must stay 0, got %u", c.lcd_bkl);
+    CHECK(c.kbd_bkl == OS9_INI_KBD_UNSET, "L1 kbd_bkl must stay unset, got %u", c.kbd_bkl);
+    CHECK(c.drives_explicit[0] && c.drives[0][0] == '\0', "d0= empty should be explicit empty");
+
+    /* L2: long quoted path (>= 95 chars) strips quotes BEFORE clamping (no leading '"'). */
+    char long_ini[256];
+    snprintf(long_ini, sizeof(long_ini),
+             "boot_disk = \"/os9/%0100d.dsk\"\n"
+             "d1 = /os9/%0100d.dsk\n", 1, 2);
+    os9_ini_t d;
+    os9_ini_defaults(&d);
+    (void)os9_ini_parse(&d, long_ini, strlen(long_ini));
+    CHECK(d.boot_disk[0] == '/' && d.boot_disk[0] != '"',
+          "L2 long quoted path must not retain opening quote: %s", d.boot_disk);
+    CHECK(strlen(d.boot_disk) == OS9_INI_PATH_MAX - 1u, "L2 long quoted clamped len");
+    CHECK(strlen(d.drives[1]) == OS9_INI_PATH_MAX - 1u, "L2 long unquoted clamped len");
+
+    /* Large (>2048 B) input with trailing valid key parses safely. */
+    static char big[3000];
+    memset(big, ' ', sizeof(big));
+    for (size_t off = 0; off < 2500u; off += 50u) {
+        memcpy(big + off, "# padding comment line for large ini test\n", 42u);
+    }
+    memcpy(big + 2600u, "\nclock_mhz = 300\n", 17u);
+    os9_ini_t e;
+    os9_ini_defaults(&e);
+    (void)os9_ini_parse(&e, big, 2617u);
+    CHECK(e.clock_mhz == 300u, "large ini input should parse cleanly");
+    return 0;
+}
+
 static int test_bench_determinism(void) {
     static uint8_t ram[OS9_BENCH_BYTES];
     static os9_vm_t vm;
-    os9_bench_result_t t68, t63, s68, s63;
+    os9_bench_result_t t68, t63e, t63n, s68, s63e, s63n;
 
-    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6809, OS9_BENCH_TIGHT, ram, &t68),
-          "6809 tight bench failed");
-    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6309_NAT, OS9_BENCH_TIGHT, ram, &t63),
-          "6309 tight bench failed");
-    CHECK(t68.checksum == t63.checksum,
-          "tight checksum mismatch: 6809=0x%04X 6309=0x%04X", t68.checksum, t63.checksum);
-    CHECK(t68.cycles > 1000000u && t63.cycles > 1000000u && t63.cycles < t68.cycles,
+    /* M4: verify exact shared checksum constants across all 3 CPU modes. */
+    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6809,     OS9_BENCH_TIGHT, ram, &t68),  "6809 tight");
+    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6309_EMU, OS9_BENCH_TIGHT, ram, &t63e), "6309_emu tight");
+    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6309_NAT, OS9_BENCH_TIGHT, ram, &t63n), "6309_nat tight");
+    CHECK(t68.checksum  == OS9_BENCH_TIGHT_CSUM, "6809 tight csum 0x%04X", t68.checksum);
+    CHECK(t63e.checksum == OS9_BENCH_TIGHT_CSUM, "6309_emu tight csum 0x%04X", t63e.checksum);
+    CHECK(t63n.checksum == OS9_BENCH_TIGHT_CSUM, "6309_nat tight csum 0x%04X", t63n.checksum);
+    CHECK(t68.cycles > 1000000u && t63n.cycles > 1000000u && t63n.cycles < t68.cycles,
           "tight cycle counts unexpected: 6809=%lu 6309=%lu",
-          (unsigned long)t68.cycles, (unsigned long)t63.cycles);
+          (unsigned long)t68.cycles, (unsigned long)t63n.cycles);
 
-    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6809, OS9_BENCH_SWEEP, ram, &s68),
-          "6809 sweep bench failed");
-    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, ram, &s63),
-          "6309 sweep bench failed");
-    CHECK(s68.checksum == s63.checksum,
-          "sweep checksum mismatch: 6809=0x%04X 6309=0x%04X", s68.checksum, s63.checksum);
-    CHECK(s68.cycles > 2000000u && s63.cycles > 2000000u && s63.cycles < s68.cycles,
+    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6809,     OS9_BENCH_SWEEP, ram, &s68),  "6809 sweep");
+    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6309_EMU, OS9_BENCH_SWEEP, ram, &s63e), "6309_emu sweep");
+    CHECK(os9_bench_run_vm(&vm, OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, ram, &s63n), "6309_nat sweep");
+    CHECK(s68.checksum  == OS9_BENCH_SWEEP_CSUM, "6809 sweep csum 0x%04X", s68.checksum);
+    CHECK(s63e.checksum == OS9_BENCH_SWEEP_CSUM, "6309_emu sweep csum 0x%04X", s63e.checksum);
+    CHECK(s63n.checksum == OS9_BENCH_SWEEP_CSUM, "6309_nat sweep csum 0x%04X", s63n.checksum);
+    CHECK(s68.cycles > 2000000u && s63n.cycles > 2000000u && s63n.cycles < s68.cycles,
           "sweep cycle counts unexpected: 6809=%lu 6309=%lu",
-          (unsigned long)s68.cycles, (unsigned long)s63.cycles);
+          (unsigned long)s68.cycles, (unsigned long)s63n.cycles);
+    return 0;
+}
 
-    fprintf(stderr, "bench oracle: tight 6809=%lu 6309=%lu csum=0x%04X | "
-                    "sweep 6809=%lu 6309=%lu csum=0x%04X\n",
-            (unsigned long)t68.cycles, (unsigned long)t63.cycles, t68.checksum,
-            (unsigned long)s68.cycles, (unsigned long)s63.cycles, s68.checksum);
+/* Fake block device + preload source for M2 /r0 ramdisk boot tests. */
+typedef struct {
+    uint8_t *data;
+    uint32_t sectors;
+} fake_disk_t;
+
+static bool fake_read_sec(void *ctx, uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    fake_disk_t *d = (fake_disk_t *)ctx;
+    if (lsn >= d->sectors) return false;
+    memcpy(buf, d->data + (size_t)lsn * OS9_SECTOR_SIZE, OS9_SECTOR_SIZE);
+    return true;
+}
+
+static bool fake_write_sec(void *ctx, uint32_t lsn, const uint8_t buf[OS9_SECTOR_SIZE]) {
+    fake_disk_t *d = (fake_disk_t *)ctx;
+    if (lsn >= d->sectors) return false;
+    memcpy(d->data + (size_t)lsn * OS9_SECTOR_SIZE, buf, OS9_SECTOR_SIZE);
+    return true;
+}
+
+static bool fake_preload_chunk(void *ctx, uint32_t lsn, uint32_t count, uint8_t *buf) {
+    fake_disk_t *d = (fake_disk_t *)ctx;
+    if (lsn + count > d->sectors) return false;
+    memcpy(buf, d->data + (size_t)lsn * OS9_SECTOR_SIZE, (size_t)count * OS9_SECTOR_SIZE);
+    return true;
+}
+
+static int test_ramdisk_boot_bounds(void) {
+    static uint8_t r0_mem[64u * OS9_SECTOR_SIZE];
+    static uint8_t img_small[32u * OS9_SECTOR_SIZE];
+    static uint8_t img_equal[64u * OS9_SECTOR_SIZE];
+    static uint8_t img_big[80u * OS9_SECTOR_SIZE];
+    static uint8_t chunk[16u * OS9_SECTOR_SIZE];
+
+    os9_rbf_cache_t cache;
+    os9_rbf_vol_t   vol;
+    os9_time_t      now = { 126, 12, 11, 12, 0, 0, 0 };
+
+    fake_disk_t r0_fd = { r0_mem, 64u };
+    os9_block_dev_t r0_bdev = {
+        .ctx = &r0_fd, .total_sectors = 64u, .read_only = false,
+        .read_sector = fake_read_sec, .write_sector = fake_write_sec, .flush = NULL,
+    };
+
+    /* 1. Format fresh blank RAM disk when try_preserve=false. */
+    memset(r0_mem, 0xAA, sizeof(r0_mem));
+    os9_rbf_cache_init(&cache);
+    bool oversize = false;
+    uint8_t err = 0u;
+    CHECK(os9_rbf_ramdisk_boot(&vol, &cache, 5u, 0u, &r0_bdev,
+                               false, NULL, &now, &oversize, &err) == OS9_R0_FORMATTED,
+          "fresh format expected");
+    CHECK(!oversize && err == OS9_E_OK && vol.dd_tot == 64u, "fresh format dd_tot");
+
+    /* 2. Soft reboot with valid RBF preserves it. */
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_ramdisk_boot(&vol, &cache, 5u, 0u, &r0_bdev,
+                               true, NULL, &now, &oversize, &err) == OS9_R0_PRESERVED,
+          "valid RBF should preserve");
+
+    /* 3. M2: Soft reboot with corrupt dd_tot > bdev->total_sectors must NOT preserve. */
+    r0_mem[0] = 0x00u; r0_mem[1] = 0x00u; r0_mem[2] = 0x80u; /* dd_tot = 128 > 64 */
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_ramdisk_boot(&vol, &cache, 5u, 0u, &r0_bdev,
+                               true, NULL, &now, &oversize, &err) == OS9_R0_FORMATTED,
+          "M2 corrupt dd_tot>total_sectors must fall back to format");
+    CHECK(vol.dd_tot == 64u, "M2 re-formatted dd_tot must be 64");
+
+    /* Build valid 32-sector (smaller), 64-sector (equal), and 80-sector (oversized) images. */
+    fake_disk_t d_sm = { img_small, 32u };
+    os9_block_dev_t b_sm = { &d_sm, 32u, false, fake_read_sec, fake_write_sec, NULL };
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_format(&vol, &cache, 6u, 0u, &b_sm, 1u, "SMALL", &now) == OS9_E_OK, "fmt small");
+
+    fake_disk_t d_eq = { img_equal, 64u };
+    os9_block_dev_t b_eq = { &d_eq, 64u, false, fake_read_sec, fake_write_sec, NULL };
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_format(&vol, &cache, 7u, 0u, &b_eq, 1u, "EQUAL", &now) == OS9_E_OK, "fmt equal");
+
+    fake_disk_t d_bg = { img_big, 80u };
+    os9_block_dev_t b_bg = { &d_bg, 80u, false, fake_read_sec, fake_write_sec, NULL };
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_format(&vol, &cache, 8u, 0u, &b_bg, 1u, "TOOBIG", &now) == OS9_E_OK, "fmt big");
+
+    /* 4. Preload smaller image (32 <= 64) succeeds. */
+    os9_r0_preload_src_t ps_sm = { &d_sm, 32u, chunk, 16u, fake_preload_chunk };
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_ramdisk_boot(&vol, &cache, 5u, 0u, &r0_bdev,
+                               false, &ps_sm, &now, &oversize, &err) == OS9_R0_PRELOADED,
+          "preload smaller image should succeed");
+    CHECK(!oversize && vol.dd_tot == 32u, "smaller preload dd_tot == 32");
+
+    /* 5. Preload equal image (64 == 64) succeeds. */
+    os9_r0_preload_src_t ps_eq = { &d_eq, 64u, chunk, 16u, fake_preload_chunk };
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_ramdisk_boot(&vol, &cache, 5u, 0u, &r0_bdev,
+                               false, &ps_eq, &now, &oversize, &err) == OS9_R0_PRELOADED,
+          "preload equal image should succeed");
+    CHECK(!oversize && vol.dd_tot == 64u, "equal preload dd_tot == 64");
+
+    /* 6. M2: Preload oversized image (80 > 64) is refused and formats blank. */
+    os9_r0_preload_src_t ps_bg = { &d_bg, 80u, chunk, 16u, fake_preload_chunk };
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_ramdisk_boot(&vol, &cache, 5u, 0u, &r0_bdev,
+                               false, &ps_bg, &now, &oversize, &err) == OS9_R0_FORMATTED,
+          "M2 oversized preload must be refused and formatted");
+    CHECK(oversize && vol.dd_tot == 64u, "M2 oversize flag must be set");
+
+    /* 7. M2: Preload image with file size <= 64 but LSN0 dd_tot > 64 is rejected. */
+    img_small[0] = 0x00u; img_small[1] = 0x00u; img_small[2] = 0x90u; /* dd_tot = 144 > 64 */
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_ramdisk_boot(&vol, &cache, 5u, 0u, &r0_bdev,
+                               false, &ps_sm, &now, &oversize, &err) == OS9_R0_FORMATTED,
+          "M2 preload with dd_tot>bdev must be rejected and formatted");
+    CHECK(!oversize && vol.dd_tot == 64u, "M2 corrupt preload dd_tot fallback");
     return 0;
 }
 
@@ -191,6 +376,8 @@ int main(void) {
     if (test_aliases_and_roundtrip()) return 1;
     if (test_os9_cr_line_endings()) return 1;
     if (test_small_buffer_truncation()) return 1;
+    if (test_edge_cases_and_quoting()) return 1;
     if (test_bench_determinism()) return 1;
+    if (test_ramdisk_boot_bounds()) return 1;
     TEST_DONE();
 }

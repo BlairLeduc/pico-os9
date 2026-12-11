@@ -15,13 +15,14 @@
 #include "fm_rbf.h"
 #include "os9_ini.h"
 
-#define SD_BLK_MAX_SLOTS 5u /* 0 = /h0, 1..4 = /d0../d3 */
+#define SD_BLK_MAX_SLOTS      5u  /* 0 = /h0, 1..4 = /d0../d3 */
+#define SD_BLK_PRELOAD_CHUNK  16u /* 16 x 256 B = 4 KB per preload RPC (L7) */
 
 typedef struct {
     bool     mounted;
     bool     read_only;
     uint32_t total_sectors;
-    char     path[96];
+    char     path[OS9_INI_PATH_MAX];
 } sd_blk_slot_info_t;
 
 typedef struct {
@@ -31,6 +32,7 @@ typedef struct {
     bool               sd_hc;
     uint32_t           sd_hz;
     bool               ini_loaded;
+    bool               ini_truncated;
     unsigned           ini_keys;
     sd_blk_slot_info_t slots[SD_BLK_MAX_SLOTS];
 } sd_blk_boot_t;
@@ -76,9 +78,10 @@ unsigned sd_blk_list_images(char paths[][96], unsigned max_imgs);
 /* Core 0: atomically write `/os9/os9.ini` on SD card via `.new` + rename. */
 bool sd_blk_save_ini(const char *text, size_t len);
 
-/* Core 0: stream sectors from an SD image for `/r0` RAM disk preload. */
-bool sd_blk_preload_open(const char *path, uint32_t *out_sectors);
-bool sd_blk_preload_read(uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]);
+/* Core 0: stream sectors in 4 KB batches from an SD image for `/r0` preload.
+ * `out_err` receives the FatFs FRESULT on failure (L6). */
+bool sd_blk_preload_open(const char *path, uint32_t *out_sectors, int *out_err);
+bool sd_blk_preload_read_chunk(uint32_t lsn, uint32_t count, uint8_t *buf);
 void sd_blk_preload_close(void);
 
 #endif /* PICO_OS9_SD_BLK_H */

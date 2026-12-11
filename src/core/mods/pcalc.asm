@@ -7,6 +7,10 @@
 *   pcalc mouse on|off        toggle keyboard-driven SS.Mouse pointer mode
 *   pcalc bkl <16..240>       set LCD backlight brightness
 *   pcalc kbkl <0..240>       set keyboard backlight brightness
+*   pcalc cpu 6809|6309       set default CPU mode
+*   pcalc clock 150|300       set next-boot RP2350 clock MHz
+*   pcalc save                write current settings to /os9/os9.ini
+*   pcalc bench               run deterministic VM/PSRAM/LCD benchmark
 *
 * Assembled with: lwasm --format=os9 -o pcalc.os9 src/core/mods/pcalc.asm
 

@@ -71,22 +71,26 @@ static uint32_t             g_boot_ms;
 static volatile bool     g_core1_ready;
 static volatile int8_t   g_req_bkl_delta    = 0;    /* -1 / +1 backlight step */
 static volatile uint32_t g_req_lcd_seq      = 0u;
+static volatile uint32_t g_done_lcd_seq     = 0u;
 static volatile uint8_t  g_req_lcd_val      = 160u;
 static volatile uint32_t g_req_kbd_seq      = 0u;
+static volatile uint32_t g_done_kbd_seq     = 0u;
 static volatile uint8_t  g_req_kbd_val      = 0u;
 static volatile bool     g_req_reboot       = false;
 static volatile bool     g_core1_halted     = false;
+static volatile bool     g_bench_pause_lcd  = false;
 static volatile bool     g_bench_force_blit = false;
 static volatile uint32_t g_bench_blit_cnt   = 0u;
 static volatile int      g_die_temp_c       = 0;
 
 static volatile uint16_t g_free_kb = 0u;
 
-/* Static SRAM workspace for M9 SRAM-vs-PSRAM VM benchmark & os9.ini save
- * (kept off Core 0's 4 KB stack, HW §2.3). */
+/* Static SRAM workspace for M9 SRAM-vs-PSRAM VM benchmark, /r0 preload & os9.ini
+ * save (kept off Core 0's 4 KB stack, HW §2.3). */
 static uint8_t  s_bench_sram[OS9_BENCH_BYTES];
 static os9_vm_t s_bench_vm;
 static uint8_t  s_bench_sec[OS9_SECTOR_SIZE];
+static uint8_t  s_preload_chunk[SD_BLK_PRELOAD_CHUNK * OS9_SECTOR_SIZE];
 static char     s_ini_save_buf[OS9_INI_MAX_BYTES];
 
 /* ---- Core 0: static OS-9 kernel, I/O manager & multi-window manager --- */
@@ -163,10 +167,12 @@ static void win_puts_os9(os9_win_t *w, const char *s) {
 /* ---- Core 1: LCD multi-window presenter & peripheral owner ------------ */
 
 static uint16_t s_line_buf[2][OS9_PANEL_W];
-static volatile uint8_t s_backlight = 160u;
-static volatile uint8_t s_kbd_bkl   = 0u;
-static volatile uint8_t s_bat_pct   = 0xFFu;
-static volatile bool    s_bat_chg   = false;
+static volatile uint8_t s_backlight  = 160u;
+static volatile uint8_t s_kbd_bkl    = 0u;
+static volatile bool    s_bkl_known  = false;
+static volatile bool    s_kbkl_known = false;
+static volatile uint8_t s_bat_pct    = 0xFFu;
+static volatile bool    s_bat_chg    = false;
 
 static void build_status_info(os9_win_status_info_t *st) {
     os9_calendar_t cal;
@@ -290,6 +296,7 @@ static void apply_backlight_set(uint8_t val) {
     uint8_t reply[2];
     if (sb_write(SB_REG_BKL, val, reply) == SB_OK) {
         s_backlight = val;
+        s_bkl_known = true;
     }
 }
 
@@ -297,7 +304,8 @@ static void apply_kbd_bkl_set(uint8_t val) {
     if (val > 240u) val = 240u;
     uint8_t reply[2];
     if (sb_write(SB_REG_BK2, val, reply) == SB_OK) {
-        s_kbd_bkl = val;
+        s_kbd_bkl    = val;
+        s_kbkl_known = true;
     }
 }
 
@@ -327,10 +335,12 @@ static void core1_main(void) {
     }
     if (sb_read(SB_REG_BKL, sb_bkl) == SB_OK && sb_bkl[1] >= 16u && sb_bkl[1] <= 240u) {
         s_backlight = sb_bkl[1];
+        s_bkl_known = true;
     }
     uint8_t sb_bk2[2] = { 0, 0 };
     if (sb_read(SB_REG_BK2, sb_bk2) == SB_OK && sb_bk2[1] <= 240u) {
-        s_kbd_bkl = sb_bk2[1];
+        s_kbd_bkl    = sb_bk2[1];
+        s_kbkl_known = true;
     }
     /* Apply explicit /os9/os9.ini backlight overrides if configured (M9). */
     if (g_ini.lcd_bkl >= 16u && g_ini.lcd_bkl <= 240u) {
@@ -365,8 +375,10 @@ static void core1_main(void) {
               (int)g_sd_boot.sd_hc, (unsigned long)g_sd_boot.sd_hz,
               g_sd_boot.fat_rc);
     if (g_sd_boot.ini_loaded) {
-        log_core1("  os9.ini      : loaded (%u keys) cpu=%s sty=%u bar=%s clk=%uMHz\n",
-                  g_sd_boot.ini_keys, os9_ini_cpu_name(g_ini.cpu_mode),
+        log_core1("  os9.ini      : loaded (%u keys%s) cpu=%s sty=%u bar=%s clk=%uMHz\n",
+                  g_sd_boot.ini_keys,
+                  g_sd_boot.ini_truncated ? ", TRUNCATED" : "",
+                  os9_ini_cpu_name(g_ini.cpu_mode),
                   os9_ini_sty_cols(g_ini.console_sty),
                   g_ini.status_bar ? "on" : "off",
                   (unsigned)(g_board.clk_sys_hz / 1000000u));
@@ -467,6 +479,8 @@ static void core1_main(void) {
             uint8_t v = g_req_lcd_val;
             seen_lcd_seq = lcd_seq;
             apply_backlight_set(v);
+            __dmb();
+            g_done_lcd_seq = lcd_seq;
             busy = true;
         }
         uint32_t kbd_seq = g_req_kbd_seq;
@@ -475,11 +489,13 @@ static void core1_main(void) {
             uint8_t v = g_req_kbd_val;
             seen_kbd_seq = kbd_seq;
             apply_kbd_bkl_set(v);
+            __dmb();
+            g_done_kbd_seq = kbd_seq;
             busy = true;
         }
 
         /* 5. Coalesced ~60 Hz LCD flush of active window, overlay & status bar
-         *    (or continuous full-panel blit during M9 LCD-contention benchmark). */
+         *    (or paused/continuous blit during M9 LCD-contention benchmark). */
         uint32_t ov_seq = s_overlay.dirty_seq;
         if (ov_seq != seen_ov_seq) {
             seen_ov_seq           = ov_seq;
@@ -491,7 +507,7 @@ static void core1_main(void) {
             lcd_blit_span(&st, 0u, OS9_PANEL_H);
             g_bench_blit_cnt++;
             busy = true;
-        } else {
+        } else if (!g_bench_pause_lcd) {
             uint64_t now = time_us_64();
             if ((now - last_flush_us) >= 16000u || s_win_mgr.panel_dirty) {
                 if (lcd_flush_active_window()) {
@@ -537,9 +553,11 @@ static void core1_main(void) {
             uint8_t breg[2] = { 0, 0 };
             if (sb_read(SB_REG_BKL, breg) == SB_OK && breg[1] >= 16u && breg[1] <= 240u) {
                 s_backlight = breg[1];
+                s_bkl_known = true;
             }
             if (sb_read(SB_REG_BK2, breg) == SB_OK && breg[1] <= 240u) {
-                s_kbd_bkl = breg[1];
+                s_kbd_bkl    = breg[1];
+                s_kbkl_known = true;
             }
         }
 
@@ -755,15 +773,17 @@ static bool save_current_ini(void *ctx) {
     sd_blk_slot_info_t h0;
     sd_blk_get_slot_info(0u, &h0);
     if (h0.mounted && h0.path[0] != '\0') {
-        snprintf(snap.boot_disk, sizeof(snap.boot_disk), "%.95s", h0.path);
+        snprintf(snap.boot_disk, sizeof(snap.boot_disk), "%s", h0.path);
     }
     for (unsigned d = 0u; d < OS9_INI_DRIVES; d++) {
         sd_blk_slot_info_t di;
         sd_blk_get_slot_info(d + 1u, &di);
-        snap.drives_explicit[d] = true;
         if (di.mounted && di.path[0] != '\0') {
-            snprintf(snap.drives[d], sizeof(snap.drives[d]), "%.95s", di.path);
+            snap.drives_explicit[d] = true;
+            snprintf(snap.drives[d], sizeof(snap.drives[d]), "%s", di.path);
         } else {
+            /* L3: only write `dN = none` if previously explicit; keep auto-discoverable otherwise. */
+            snap.drives_explicit[d] = g_ini.drives_explicit[d];
             snap.drives[d][0] = '\0';
         }
     }
@@ -776,8 +796,21 @@ static bool save_current_ini(void *ctx) {
     if (snap.clock_mhz != 150u && snap.clock_mhz != 300u) {
         snap.clock_mhz = (uint16_t)(g_board.clk_sys_hz / 1000000u);
     }
-    snap.lcd_bkl = s_backlight;
-    snap.kbd_bkl = s_kbd_bkl;
+    /* L4: use queued Core 0 request if pending; omit field if never read from MCU. */
+    if (g_req_lcd_seq != g_done_lcd_seq) {
+        snap.lcd_bkl = g_req_lcd_val;
+    } else if (s_bkl_known) {
+        snap.lcd_bkl = s_backlight;
+    } else {
+        snap.lcd_bkl = 0u;
+    }
+    if (g_req_kbd_seq != g_done_kbd_seq) {
+        snap.kbd_bkl = g_req_kbd_val;
+    } else if (s_kbkl_known) {
+        snap.kbd_bkl = s_kbd_bkl;
+    } else {
+        snap.kbd_bkl = OS9_INI_KBD_UNSET;
+    }
 
     size_t n = os9_ini_format(&snap, s_ini_save_buf, sizeof(s_ini_save_buf));
     if (n == 0u) return false;
@@ -818,8 +851,17 @@ typedef struct {
     uint16_t csum;
 } bench_meas_t;
 
+static void bench_drain_t1_rx(void) {
+    /* M3: drain UART0 RX ring between benchmark passes so /t1 never overflows. */
+    uint8_t ch;
+    while (serial_t1_pop_rx(&ch)) {
+        os9_io_scf_feed(&s_io, &s_kernel, &s_t1_dev, ch);
+    }
+}
+
 static bench_meas_t measure_vm(os9_vm_cpu_mode_t mode, os9_bench_kind_t kind,
                                uint8_t *ram32k) {
+    bench_drain_t1_rx();
     os9_bench_result_t res;
     uint64_t t0 = time_us_64();
     bool ok = os9_bench_run_vm(&s_bench_vm, mode, kind, ram32k, &res);
@@ -845,8 +887,10 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     uint8_t *psram32k = os9_mem_ptr(&s_kernel.mem, blk);
     uint32_t late0 = audio_late_refills();
 
-    /* Let any in-flight Core 1 LCD flush finish so idle runs are truly quiet. */
-    busy_wait_ms(30);
+    /* L11: pause Core 1 LCD flushes (including 1 Hz status bar) during idle runs. */
+    g_bench_pause_lcd = true;
+    __dmb();
+    busy_wait_ms(30); /* allow any in-flight Core 1 blit to finish */
 
     bench_meas_t t68_sram  = measure_vm(OS9_VM_CPU_6809,     OS9_BENCH_TIGHT, s_bench_sram);
     bench_meas_t t68_psram = measure_vm(OS9_VM_CPU_6809,     OS9_BENCH_TIGHT, psram32k);
@@ -858,7 +902,8 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     bench_meas_t w63_psram = measure_vm(OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, psram32k);
 
     /* Core 1 continuous 320x320 LCD blit contention measurement. */
-    g_bench_blit_cnt = 0u;
+    g_bench_blit_cnt  = 0u;
+    g_bench_pause_lcd = false;
     __dmb();
     g_bench_force_blit = true;
     busy_wait_ms(20); /* ensure Core 1 has entered the continuous blit loop */
@@ -889,17 +934,20 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
             r0_live_kbps = (uint32_t)((64u * 1000000u) / rdt);
         }
     }
+    bench_drain_t1_rx();
+    /* M3: re-sync OS-9 wall clock from RTC so date never falls behind after bench. */
+    init_os9_clock_from_rtc(&s_kernel);
 
     bool csum_ok =
         t68_sram.ok && t68_psram.ok && t63_sram.ok && t63_psram.ok &&
         w68_sram.ok && w68_psram.ok && w63_sram.ok && w63_psram.ok &&
         c63_t_sram.ok && c63_t_psram.ok && c63_w_sram.ok && c63_w_psram.ok &&
-        t68_sram.csum == 0x9357u && t68_psram.csum == 0x9357u &&
-        t63_sram.csum == 0x9357u && t63_psram.csum == 0x9357u &&
-        w68_sram.csum == 0x4468u && w68_psram.csum == 0x4468u &&
-        w63_sram.csum == 0x4468u && w63_psram.csum == 0x4468u &&
-        c63_t_sram.csum == 0x9357u && c63_t_psram.csum == 0x9357u &&
-        c63_w_sram.csum == 0x4468u && c63_w_psram.csum == 0x4468u;
+        t68_sram.csum == OS9_BENCH_TIGHT_CSUM && t68_psram.csum == OS9_BENCH_TIGHT_CSUM &&
+        t63_sram.csum == OS9_BENCH_TIGHT_CSUM && t63_psram.csum == OS9_BENCH_TIGHT_CSUM &&
+        w68_sram.csum == OS9_BENCH_SWEEP_CSUM && w68_psram.csum == OS9_BENCH_SWEEP_CSUM &&
+        w63_sram.csum == OS9_BENCH_SWEEP_CSUM && w63_psram.csum == OS9_BENCH_SWEEP_CSUM &&
+        c63_t_sram.csum == OS9_BENCH_TIGHT_CSUM && c63_t_psram.csum == OS9_BENCH_TIGHT_CSUM &&
+        c63_w_sram.csum == OS9_BENCH_SWEEP_CSUM && c63_w_psram.csum == OS9_BENCH_SWEEP_CSUM;
 
     uint32_t blit_fps10 = (blit_us > 0u)
         ? (uint32_t)(((uint64_t)blit_frames * 10000000u) / blit_us) : 0u;
@@ -1120,6 +1168,11 @@ static void halt_with_message(const char *msg) {
     }
 }
 
+static bool r0_preload_read_cb(void *ctx, uint32_t lsn, uint32_t count, uint8_t *buf) {
+    (void)ctx;
+    return sd_blk_preload_read_chunk(lsn, count, buf);
+}
+
 int main(void) {
     uint64_t boot_t0_us = time_us_64();
 
@@ -1136,7 +1189,8 @@ int main(void) {
                               : board_default_clock_mhz();
     if (target_mhz != 150u) {
         g_clocks_ok = board_init_clocks_mhz(target_mhz);
-        if (g_sd_boot.fat_rc == 0) {
+        /* L10: re-apply SPI0 baud whenever sd_init succeeded, even if FAT mount failed. */
+        if (g_sd_boot.sd_status == (int)SD_OK) {
             g_sd_boot.sd_hz = sd_reapply_baud();
         }
     }
@@ -1306,62 +1360,59 @@ int main(void) {
     if (g_carrier.ok && g_carrier.bytes >= (64u * 1024u)) {
         os9_block_dev_t r0_bdev;
         if (carrier_psram_make_bdev(&r0_bdev, g_carrier.bytes)) {
-            bool mounted_r0 = false;
-            if (g_soft_reboot && g_ini.ramdisk_mode != OS9_RAMDISK_FORMAT) {
-                uint32_t chk_dir = 0u;
-                if (os9_rbf_mount(&s_r0_vol, &s_io.rbf_cache, 5u, 0u, &r0_bdev) == OS9_E_OK &&
-                    os9_rbf_chgdir(&s_r0_vol, s_r0_vol.dd_dir, "", &chk_dir) == OS9_E_OK) {
-                    os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
-                    log_printf("os9: mounted /r0 (preserved %lu sectors)\n",
-                               (unsigned long)s_r0_vol.dd_tot);
-                    mounted_r0 = true;
-                }
-            }
-            if (!mounted_r0 && g_ini.ramdisk_mode == OS9_RAMDISK_PRELOAD &&
-                g_ini.ramdisk_path[0] != '\0') {
+            bool try_preserve = g_soft_reboot && (g_ini.ramdisk_mode != OS9_RAMDISK_FORMAT);
+            bool preload_opened = false;
+            os9_r0_preload_src_t pre_src;
+            memset(&pre_src, 0, sizeof(pre_src));
+
+            if (g_ini.ramdisk_mode == OS9_RAMDISK_PRELOAD && g_ini.ramdisk_path[0] != '\0') {
                 uint32_t pre_secs = 0u;
-                if (sd_blk_preload_open(g_ini.ramdisk_path, &pre_secs)) {
-                    uint32_t copy_secs = (pre_secs <= r0_bdev.total_sectors)
-                                             ? pre_secs : r0_bdev.total_sectors;
-                    uint8_t sec[OS9_SECTOR_SIZE];
-                    bool copy_ok = true;
-                    uint64_t pt0 = time_us_64();
-                    for (uint32_t s = 0u; s < copy_secs; s++) {
-                        if (!sd_blk_preload_read(s, sec)) {
-                            copy_ok = false;
-                            break;
-                        }
-                        carrier_psram_write_sector(s, sec);
-                    }
-                    sd_blk_preload_close();
-                    if (copy_ok &&
-                        os9_rbf_mount(&s_r0_vol, &s_io.rbf_cache, 5u, 0u, &r0_bdev) == OS9_E_OK) {
-                        os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
-                        log_printf("os9: preloaded /r0 <- %s (%lu sectors, %lu ms)\n",
-                                   g_ini.ramdisk_path, (unsigned long)copy_secs,
-                                   (unsigned long)((time_us_64() - pt0) / 1000u));
-                        mounted_r0 = true;
-                    } else {
-                        os9_rbf_unmount(&s_r0_vol);
-                        log_printf("os9: preload /r0 from %s failed; formatting blank\n",
-                                   g_ini.ramdisk_path);
-                    }
+                int pre_fr = 0;
+                if (sd_blk_preload_open(g_ini.ramdisk_path, &pre_secs, &pre_fr)) {
+                    preload_opened        = true;
+                    pre_src.total_sectors = pre_secs;
+                    pre_src.chunk_buf     = s_preload_chunk;
+                    pre_src.chunk_secs    = SD_BLK_PRELOAD_CHUNK;
+                    pre_src.read_sectors  = r0_preload_read_cb;
+                } else {
+                    /* L6: log exact FatFs error code (e.g. FR_LOCKED if also mounted). */
+                    log_printf("os9: preload /r0 open '%s' failed (fr=%d); formatting blank\n",
+                               g_ini.ramdisk_path, pre_fr);
                 }
             }
-            if (!mounted_r0) {
-                uint64_t fmt_t0 = time_us_64();
-                uint8_t ferr = os9_rbf_format(&s_r0_vol, &s_io.rbf_cache,
-                                              5u, 0u, &r0_bdev, 1u, "RAMDISK",
-                                              &s_kernel.time);
-                uint64_t fmt_us = time_us_64() - fmt_t0;
-                if (ferr == OS9_E_OK) {
-                    os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
-                    log_printf("os9: formatted /r0 (%lu sectors, %lu us)\n",
-                               (unsigned long)r0_bdev.total_sectors,
-                               (unsigned long)fmt_us);
-                } else {
-                    log_printf("os9: format /r0 failed: err #%u\n", (unsigned)ferr);
-                }
+
+            bool pre_oversize = false;
+            uint8_t r0_err = OS9_E_OK;
+            uint64_t r0_t0 = time_us_64();
+            os9_r0_boot_result_t r0_res = os9_rbf_ramdisk_boot(
+                &s_r0_vol, &s_io.rbf_cache, 5u, 0u, &r0_bdev,
+                try_preserve, preload_opened ? &pre_src : NULL,
+                &s_kernel.time, &pre_oversize, &r0_err);
+            uint64_t r0_us = time_us_64() - r0_t0;
+            if (preload_opened) {
+                sd_blk_preload_close();
+            }
+            if (pre_oversize) {
+                log_printf("os9: preload '%s' (%lu sectors) exceeds /r0 (%lu sectors); formatted blank\n",
+                           g_ini.ramdisk_path, (unsigned long)pre_src.total_sectors,
+                           (unsigned long)r0_bdev.total_sectors);
+            }
+            if (r0_res == OS9_R0_PRESERVED) {
+                os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
+                log_printf("os9: mounted /r0 (preserved %lu sectors)\n",
+                           (unsigned long)s_r0_vol.dd_tot);
+            } else if (r0_res == OS9_R0_PRELOADED) {
+                os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
+                log_printf("os9: preloaded /r0 <- %s (%lu sectors, %lu ms)\n",
+                           g_ini.ramdisk_path, (unsigned long)pre_src.total_sectors,
+                           (unsigned long)(r0_us / 1000u));
+            } else if (r0_res == OS9_R0_FORMATTED) {
+                os9_io_register_rbf(&s_io, "r0", &s_r0_vol, false);
+                log_printf("os9: formatted /r0 (%lu sectors, %lu us)\n",
+                           (unsigned long)r0_bdev.total_sectors,
+                           (unsigned long)r0_us);
+            } else {
+                log_printf("os9: format /r0 failed: err #%u\n", (unsigned)r0_err);
             }
         }
     }
@@ -1444,6 +1495,8 @@ int main(void) {
             catchup++;
         }
         if (now > next_tick_us + 100000u) {
+            /* M3: re-sync OS-9 wall clock from RTC after any long stall. */
+            init_os9_clock_from_rtc(&s_kernel);
             next_tick_us = now + 16667u;
         }
 

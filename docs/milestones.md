@@ -64,10 +64,31 @@ SDHC card, DS3231 RTC, GP26/GP27 PWM5 audio, USB-C UART0 `/t1`) + host CTest
     rounds of `/w1` output + pipes + `/r0` <-> `/sd` FAT32 file copies + `cmp`
     (`00000000` differences) + `pcalc bench` + `mfree`: steady free RAM,
     `temp=22 C`, `sb_err=0`, `kbd_ovf=0`, `aud_late=0`, `t1_ovf=0`, `log_drop=0`.
-- **Host tests (`test/host/test_os9_ini.c`):**
+- **Host tests (`test/host/test_os9_ini.c`, `test/host/test_os9_m8.c`):**
   - **19/19 CTest passed (0 skipped)** covering INI defaults, full parse,
-    aliases, round-trip formatting, OS-9 bare-CR endings, truncation, and
-    6809/6309 VM benchmark oracle determinism.
+    aliases, round-trip formatting, quoted `;`/`#`/space paths, OS-9 bare-CR
+    endings, strict `parse_u32` sign/overflow rejection, long-path quote
+    stripping, >2048 B truncation, 6809/`6309_emu`/`6309_nat` exact VM
+    benchmark checksums (`0x9357`/`0x4468`), portable `os9_rbf_ramdisk_boot()`
+    size & `dd_tot` bounds checks, `pcalc` M9 subcommands (`cpu`/`clock`/
+    `save`/`bench` + 512 B clamp), and `os9_overlay` `Save /os9/os9.ini` +
+    `Soft Reboot`.
+- **Claude Opus 5.5 M9 code review & hardening (2026-12-11, 0 High / 4 Medium / 11 Low all fixed):**
+  - Quoted FAT paths containing `#`/`;`/edge spaces in `os9_ini_format()` and
+    required whitespace before inline comments in `os9_ini_parse()`; stripped
+    outer quotes before length clamping; rejected signed/overflowing numbers.
+  - Extracted portable `os9_rbf_ramdisk_boot()` in `src/core/fm_rbf.{h,c}`
+    enforcing `preload <= bdev->total_sectors` and `dd_tot <= total_sectors`
+    on both preserve and preload; batched `/r0` preload reads to 4 KB chunks
+    (`16` sectors/RPC) with FatFs `FRESULT` logging.
+  - Re-synced OS-9 wall clock from RTC after `pcalc bench` / long stalls,
+    drained `/t1` RX between passes, paused Core 1 LCD flushes during idle
+    baseline passes, shared `OS9_BENCH_TIGHT_CSUM`/`OS9_BENCH_SWEEP_CSUM`,
+    preserved auto-discovery of unmounted `/dN` on `pcalc save`, saved pending
+    Core 0 backlight requests (omitting unread MCU defaults), restricted `.new`
+    recovery to `FR_NO_FILE`, removed redundant `[2]` PIO delay (re-verified
+    300 MHz `75 MHz fudge` `W=5200 R=4655 KB/s bad=0`, 150 MHz shipping boot
+    `976 ms`, `stack=[1972/4096,940/4096]`).
 
 ## M8: Real-World NitrOS-9 Software Suite & PicoCalc Utilities
 

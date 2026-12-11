@@ -1777,3 +1777,74 @@ uint8_t os9_rbf_setstt(os9_rbf_path_t *p, os9_proc_t *proc, uint8_t code,
         return OS9_E_UNKSVC;
     }
 }
+
+static bool r0_validate_mounted(os9_rbf_vol_t *vol, uint32_t max_sectors) {
+    if (!vol->mounted || vol->dd_tot == 0u || vol->dd_tot > max_sectors) {
+        return false;
+    }
+    uint32_t chk_dir = 0u;
+    return os9_rbf_chgdir(vol, vol->dd_dir, "", &chk_dir) == OS9_E_OK;
+}
+
+os9_r0_boot_result_t os9_rbf_ramdisk_boot(
+    os9_rbf_vol_t *vol, os9_rbf_cache_t *cache,
+    uint8_t vol_id, uint8_t drive_num, const os9_block_dev_t *bdev,
+    bool try_preserve, const os9_r0_preload_src_t *preload,
+    const os9_time_t *now, bool *out_preload_oversize, uint8_t *out_err) {
+    if (out_preload_oversize != NULL) *out_preload_oversize = false;
+    if (out_err != NULL) *out_err = OS9_E_OK;
+    if (vol == NULL || cache == NULL || bdev == NULL || bdev->total_sectors < 4u) {
+        if (out_err != NULL) *out_err = OS9_E_ILLARG;
+        return OS9_R0_FAILED;
+    }
+
+    if (try_preserve) {
+        if (os9_rbf_mount(vol, cache, vol_id, drive_num, bdev) == OS9_E_OK &&
+            r0_validate_mounted(vol, bdev->total_sectors)) {
+            return OS9_R0_PRESERVED;
+        }
+        os9_rbf_unmount(vol);
+    }
+
+    if (preload != NULL && preload->read_sectors != NULL &&
+        preload->chunk_buf != NULL && preload->chunk_secs > 0u) {
+        if (preload->total_sectors > bdev->total_sectors) {
+            if (out_preload_oversize != NULL) *out_preload_oversize = true;
+        } else if (preload->total_sectors >= 4u) {
+            bool copy_ok = true;
+            for (uint32_t s = 0u; s < preload->total_sectors; ) {
+                uint32_t n = preload->total_sectors - s;
+                if (n > preload->chunk_secs) n = preload->chunk_secs;
+                if (!preload->read_sectors(preload->ctx, s, n, preload->chunk_buf)) {
+                    copy_ok = false;
+                    break;
+                }
+                for (uint32_t i = 0u; i < n; i++) {
+                    if (bdev->write_sector == NULL ||
+                        !bdev->write_sector(bdev->ctx, s + i,
+                                            preload->chunk_buf + (size_t)i * OS9_SECTOR_SIZE)) {
+                        copy_ok = false;
+                        break;
+                    }
+                }
+                if (!copy_ok) break;
+                s += n;
+            }
+            if (copy_ok &&
+                os9_rbf_mount(vol, cache, vol_id, drive_num, bdev) == OS9_E_OK &&
+                r0_validate_mounted(vol, bdev->total_sectors)) {
+                return OS9_R0_PRELOADED;
+            }
+            os9_rbf_unmount(vol);
+        }
+    }
+
+    uint8_t ferr = os9_rbf_format(vol, cache, vol_id, drive_num, bdev,
+                                  1u, "RAMDISK", now);
+    if (out_err != NULL) *out_err = ferr;
+    if (ferr == OS9_E_OK) {
+        return OS9_R0_FORMATTED;
+    }
+    os9_rbf_unmount(vol);
+    return OS9_R0_FAILED;
+}

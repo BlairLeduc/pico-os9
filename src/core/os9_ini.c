@@ -4,6 +4,7 @@
 #include "os9_ini.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,10 +38,14 @@ static bool parse_bool(const char *val, bool *out) {
 }
 
 static bool parse_u32(const char *val, uint32_t *out) {
-    if (val == NULL || val[0] == '\0') return false;
+    /* L1: reject signs, whitespace, and overflow beyond UINT32_MAX. */
+    if (val == NULL || !isdigit((unsigned char)val[0])) return false;
+    errno = 0;
     char *endp = NULL;
     unsigned long v = strtoul(val, &endp, 10);
-    if (endp == val || *endp != '\0') return false;
+    if (errno == ERANGE || endp == val || *endp != '\0' || v > (unsigned long)UINT32_MAX) {
+        return false;
+    }
     *out = (uint32_t)v;
     return true;
 }
@@ -50,7 +55,7 @@ static void copy_path(char dst[OS9_INI_PATH_MAX], const char *src) {
         dst[0] = '\0';
         return;
     }
-    snprintf(dst, OS9_INI_PATH_MAX, "%.95s", src);
+    snprintf(dst, OS9_INI_PATH_MAX, "%s", src);
 }
 
 static size_t trim_span(const char *s, size_t len, const char **out_start) {
@@ -60,15 +65,6 @@ static size_t trim_span(const char *s, size_t len, const char **out_start) {
     while (b > a && (s[b - 1u] == ' ' || s[b - 1u] == '\t' || s[b - 1u] == '\r')) b--;
     *out_start = s + a;
     return b - a;
-}
-
-static void strip_quotes(char *s) {
-    size_t n = strlen(s);
-    if (n >= 2u && ((s[0] == '"' && s[n - 1u] == '"') ||
-                    (s[0] == '\'' && s[n - 1u] == '\''))) {
-        memmove(s, s + 1u, n - 2u);
-        s[n - 2u] = '\0';
-    }
 }
 
 void os9_ini_defaults(os9_ini_t *cfg) {
@@ -153,7 +149,7 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
             return true;
         }
         cfg->ramdisk_mode = OS9_RAMDISK_PRELOAD;
-        snprintf(cfg->ramdisk_path, sizeof(cfg->ramdisk_path), "%.95s", val);
+        snprintf(cfg->ramdisk_path, sizeof(cfg->ramdisk_path), "%s", val);
         return true;
     }
     if (streq_ci(key, "clock_mhz") || streq_ci(key, "clock")) {
@@ -242,29 +238,37 @@ unsigned os9_ini_parse(os9_ini_t *cfg, const char *data, size_t len) {
         memcpy(key, kp, klen);
         key[klen] = '\0';
 
-        /* Trim value, stopping at unquoted inline '#' or ';'. */
+        /* Trim value, stopping at unquoted inline '#' or ';' only at start or
+         * after whitespace so FAT paths containing '#' or ';' parse intact (M1). */
         const char *vp = NULL;
         size_t vlen = trim_span(line + eq + 1u, line_len - (eq + 1u), &vp);
         bool in_q = false;
         char qch  = '\0';
         for (size_t i = 0u; i < vlen; i++) {
             char c = vp[i];
-            if (!in_q && (c == '"' || c == '\'')) {
+            if (!in_q && i == 0u && (c == '"' || c == '\'')) {
                 in_q = true;
                 qch  = c;
             } else if (in_q && c == qch) {
                 in_q = false;
-            } else if (!in_q && (c == '#' || c == ';')) {
+            } else if (!in_q && (c == '#' || c == ';') &&
+                       (i == 0u || vp[i - 1u] == ' ' || vp[i - 1u] == '\t')) {
                 vlen = i;
                 break;
             }
         }
         vlen = trim_span(vp, vlen, &vp);
+        /* L2: strip matching outer quotes BEFORE clamping length so a long
+         * quoted path never loses its closing quote and retains its opening one. */
+        if (vlen >= 2u && ((vp[0] == '"' && vp[vlen - 1u] == '"') ||
+                           (vp[0] == '\'' && vp[vlen - 1u] == '\''))) {
+            vp++;
+            vlen -= 2u;
+        }
         if (vlen >= OS9_INI_PATH_MAX) vlen = OS9_INI_PATH_MAX - 1u;
         char val[OS9_INI_PATH_MAX];
         memcpy(val, vp, vlen);
         val[vlen] = '\0';
-        strip_quotes(val);
 
         if (apply_kv(cfg, key, val)) {
             applied++;
@@ -306,6 +310,29 @@ unsigned os9_ini_sty_cols(uint8_t sty) {
     }
 }
 
+static bool path_needs_quotes(const char *s) {
+    size_t n = strlen(s);
+    if (n == 0u) return false;
+    if (s[0] == ' ' || s[0] == '\t' || s[n - 1u] == ' ' || s[n - 1u] == '\t') {
+        return true;
+    }
+    for (size_t i = 0u; i < n; i++) {
+        if (s[i] == '#' || s[i] == ';' || s[i] == '\'' || s[i] == '"') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void fmt_path_kv(char *out, size_t cap, size_t *pos, const char *key, const char *val) {
+    /* M1: quote paths containing '#', ';', quotes, or edge spaces (FAT forbids '"'). */
+    if (path_needs_quotes(val)) {
+        fmt_append(out, cap, pos, "%s = \"%s\"\n", key, val);
+    } else {
+        fmt_append(out, cap, pos, "%s = %s\n", key, val);
+    }
+}
+
 size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     if (out == NULL || cap == 0u) return 0u;
     out[0] = '\0';
@@ -315,13 +342,14 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     fmt_append(out, cap, &pos, "# pico-os9 configuration (/os9/os9.ini)\n");
     fmt_append(out, cap, &pos, "[pico-os9]\n");
     if (cfg->boot_disk[0] != '\0') {
-        fmt_append(out, cap, &pos, "boot_disk = %s\n", cfg->boot_disk);
+        fmt_path_kv(out, cap, &pos, "boot_disk", cfg->boot_disk);
     }
     for (unsigned d = 0u; d < OS9_INI_DRIVES; d++) {
+        char dkey[4] = { 'd', (char)('0' + d), '\0', '\0' };
         if (cfg->drives[d][0] != '\0') {
-            fmt_append(out, cap, &pos, "d%u = %s\n", d, cfg->drives[d]);
+            fmt_path_kv(out, cap, &pos, dkey, cfg->drives[d]);
         } else if (cfg->drives_explicit[d]) {
-            fmt_append(out, cap, &pos, "d%u = none\n", d);
+            fmt_append(out, cap, &pos, "%s = none\n", dkey);
         }
     }
     fmt_append(out, cap, &pos, "cpu = %s\n", os9_ini_cpu_name(cfg->cpu_mode));
@@ -331,7 +359,7 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     if (cfg->ramdisk_mode == OS9_RAMDISK_FORMAT) {
         fmt_append(out, cap, &pos, "ramdisk = format\n");
     } else if (cfg->ramdisk_mode == OS9_RAMDISK_PRELOAD && cfg->ramdisk_path[0] != '\0') {
-        fmt_append(out, cap, &pos, "ramdisk = %s\n", cfg->ramdisk_path);
+        fmt_path_kv(out, cap, &pos, "ramdisk", cfg->ramdisk_path);
     } else {
         fmt_append(out, cap, &pos, "ramdisk = preserve\n");
     }

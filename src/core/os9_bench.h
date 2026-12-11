@@ -16,8 +16,9 @@
 #include "config.h"
 #include "os9_vm.h"
 
-#define OS9_BENCH_SLOTS  4u
-#define OS9_BENCH_BYTES  (OS9_BENCH_SLOTS * OS9_BLOCK_SIZE) /* 32 KB */
+#define OS9_BENCH_BYTES      (OS9_BENCH_SLOTS * OS9_BLOCK_SIZE) /* 32 KB */
+#define OS9_BENCH_TIGHT_CSUM 0x9357u
+#define OS9_BENCH_SWEEP_CSUM 0x4468u
 
 typedef enum {
     OS9_BENCH_TIGHT = 0,

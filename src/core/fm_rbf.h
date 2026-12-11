@@ -136,4 +136,33 @@ bool os9_rbf_read_sector(os9_rbf_vol_t *vol, uint32_t lsn,
 bool os9_rbf_write_sector(os9_rbf_vol_t *vol, uint32_t lsn,
                           const uint8_t buf[OS9_SECTOR_SIZE]);
 
+/* Portable RAM disk (/r0) boot helper (M2):
+ *   1. If `try_preserve` is true, mount existing RBF and verify
+ *      `dd_tot > 0 && dd_tot <= bdev->total_sectors` and valid root dir.
+ *   2. Else if `preload_src != NULL`, verify `preload_sectors > 0 &&
+ *      preload_sectors <= bdev->total_sectors` (refusing oversized images),
+ *      copy sectors via `preload_read_chunk`, mount, and verify `dd_tot`.
+ *   3. Otherwise format a fresh blank RBF volume ("RAMDISK"). */
+typedef enum {
+    OS9_R0_PRESERVED = 0,
+    OS9_R0_PRELOADED = 1,
+    OS9_R0_FORMATTED = 2,
+    OS9_R0_FAILED    = 3,
+} os9_r0_boot_result_t;
+
+typedef struct {
+    void     *ctx;
+    uint32_t  total_sectors;
+    uint8_t  *chunk_buf;     /* caller-owned scratch (>= chunk_secs * 256 B) */
+    uint32_t  chunk_secs;    /* sectors per read_sectors call (e.g. 16) */
+    /* Read `count` (1..chunk_secs) contiguous sectors starting at `lsn` into `buf`. */
+    bool (*read_sectors)(void *ctx, uint32_t lsn, uint32_t count, uint8_t *buf);
+} os9_r0_preload_src_t;
+
+os9_r0_boot_result_t os9_rbf_ramdisk_boot(
+    os9_rbf_vol_t *vol, os9_rbf_cache_t *cache,
+    uint8_t vol_id, uint8_t drive_num, const os9_block_dev_t *bdev,
+    bool try_preserve, const os9_r0_preload_src_t *preload,
+    const os9_time_t *now, bool *out_preload_oversize, uint8_t *out_err);
+
 #endif /* PICO_OS9_FM_RBF_H */
