@@ -308,6 +308,7 @@
 #define OS9_SS_LOCK     0x11u   /* Lock/Release record                     */
 #define OS9_SS_DSTAT    0x12u   /* Display Status / RBF SS.VarSect         */
 #define OS9_SS_VARSECT  0x12u   /* Variable Sector Size (RBF GetStat)      */
+#define OS9_SS_JOY      0x13u   /* Read Joystick X/Y/buttons (CoCo VTIO)   */
 #define OS9_SS_SSIG     0x1Au   /* Send signal on data ready               */
 #define OS9_SS_RELEA    0x1Bu   /* Release device / cancel signal          */
 #define OS9_SS_ALFAS    0x1Cu   /* Alfa Display Status / RBF SS.Attr       */
@@ -374,6 +375,15 @@
 #define OS9_STY_PC_256C   0x15u /* 21: 320x320 256-color (8 bpp)           */
 #define OS9_STY_PC_RGB565 0x16u /* 22: 320x320 65536-color (RGB565 16 bpp) */
 #define OS9_STY_CUR_DISP  0xFFu /* Share currently displayed screen        */
+
+/* ---- Direct Application Screen Types (SS.AScrn, co3hires.asm DTabl) --- */
+
+#define OS9_ASCRN_640_2   0x00u /* 640x192,  2 colors (1 bpp, 80 B/row, 2 blks)  */
+#define OS9_ASCRN_320_4   0x01u /* 320x192,  4 colors (2 bpp, 80 B/row, 2 blks)  */
+#define OS9_ASCRN_160_16  0x02u /* 160x192, 16 colors (4 bpp, 80 B/row, 2 blks)  */
+#define OS9_ASCRN_640_4   0x03u /* 640x192,  4 colors (2 bpp, 160 B/row, 4 blks) */
+#define OS9_ASCRN_320_16  0x04u /* 320x192, 16 colors (4 bpp, 160 B/row, 4 blks) */
+#define OS9_ASCRN_MAXTYPE 0x04u
 
 /* ---- Graphics Logic Modes (LSet $1B $2F, grfdrv.asm L06BC) ------------ */
 

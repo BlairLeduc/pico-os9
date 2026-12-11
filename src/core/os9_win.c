@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "os9_keymap.h"
+
 /* ---- Escape Parser States --------------------------------------------- */
 
 enum {
@@ -174,12 +176,20 @@ static int16_t be_s16(const uint8_t *p) {
 
 /* ---- Window Setup / Reset / DWSet / DWEnd ----------------------------- */
 
+static void sync_win_ascrn_pal(os9_win_t *w) {
+    uint8_t mon = (w->mgr != NULL) ? w->mgr->monitor_type : 1u;
+    for (unsigned i = 0; i < 16u; i++) {
+        w->ascrn_pal[i] = os9_coco3_pal_to_rgb565(w->coco_pal[i], mon);
+    }
+}
+
 static void apply_default_palette(os9_win_t *w, bool is_native) {
     memcpy(w->coco_pal, w->mgr->default_pal, 16u);
+    sync_win_ascrn_pal(w);
     if (is_native) {
         memcpy(w->text.palette, k_native_pal16, sizeof(w->text.palette));
     } else {
-        os9_gfx_pal16_from_coco3(w->text.palette, w->coco_pal);
+        memcpy(w->text.palette, w->ascrn_pal, sizeof(w->text.palette));
     }
     os9_gfx_init_pal256(w->pal256);
     if (!is_native) {
@@ -705,14 +715,17 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         }
         return OS9_E_OK;
     }
-    case 0x31u: { /* Palette: reg (0..15), CoCo3 6-bit RGB */
+    case 0x31u: { /* Palette: reg (0..15), CoCo3 6-bit color */
         uint8_t reg = (uint8_t)(a[0] & 0x0Fu);
         uint8_t val = (uint8_t)(a[1] & 0x3Fu);
         w->coco_pal[reg]     = val;
-        uint16_t rgb         = os9_coco3_to_rgb565(val);
+        uint16_t rgb         = os9_coco3_pal_to_rgb565(val, w->mgr->monitor_type);
+        w->ascrn_pal[reg]    = rgb;
         w->text.palette[reg] = rgb;
         w->pal256[reg]       = rgb;
-        if (w->is_gfx) {
+        if (w->ascrn_active != 0u) {
+            w->mgr->panel_dirty = true;
+        } else if (w->is_gfx) {
             os9_gfx_surface_mark_all_dirty(&w->gfx);
         } else {
             os9_cfb_mark_all_dirty(&w->text);
@@ -1180,8 +1193,74 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         return OS9_E_OK;
 
     case OS9_SS_MONTR:
-        proc->vm.cpu.a = w->mgr->monitor_type;
+        /* Exact vtio.asm L1255-1258: return monitor type (0..2) in X. */
+        proc->vm.cpu.x = w->mgr->monitor_type;
         return OS9_E_OK;
+
+    case OS9_SS_ASCRN:
+        /* Exact cowin.asm L2179/L2350 -> co3hires.asm L89-93:
+         * non-allocating ABI capability query returns X = 2. */
+        proc->vm.cpu.x = 2u;
+        return OS9_E_OK;
+
+    case OS9_SS_JOY: {
+        /* Exact vtio.asm L1263-1315:
+         *   In : X = 0 (right joystick) or 1 (left joystick)
+         *   Out: A = buttons (bit 0 = btn 1, bit 1 = btn 2)
+         *        X = 0..63 horizontal (0=left, 31=center, 63=right)
+         *        Y = 0..63 vertical   (0=down, 31=center, 63=up; 63-rawY) */
+        if (w->win_id != w->mgr->active_win) {
+            proc->vm.cpu.a = 0u;
+            proc->vm.cpu.x = 0u;
+            proc->vm.cpu.y = 0u;
+            return OS9_E_OK;
+        }
+        uint8_t jx  = 31u;
+        uint8_t jy  = 31u;
+        uint8_t btn = 0u;
+        if (w->mgr->joy_override) {
+            jx  = (uint8_t)(w->mgr->joy_x & 0x3Fu);
+            jy  = (uint8_t)(w->mgr->joy_y & 0x3Fu);
+            btn = (uint8_t)(w->mgr->joy_btn & 0x03u);
+        } else {
+            uint8_t ks = w->scf.kysns_bits;
+            const os9_mouse_state_t *m = &w->mgr->mouse;
+            bool left  = (ks & OS9_KYSNS_LEFT)  != 0u;
+            bool right = (ks & OS9_KYSNS_RIGHT) != 0u;
+            bool up    = (ks & OS9_KYSNS_UP)    != 0u;
+            bool down  = (ks & OS9_KYSNS_DOWN)  != 0u;
+            if (left && !right) {
+                jx = 0u;
+            } else if (right && !left) {
+                jx = 63u;
+            } else if (m->enabled) {
+                const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+                uint16_t max_x = (info != NULL && info->is_native) ? (OS9_PANEL_W - 1u) : 639u;
+                uint16_t cx    = (m->x > max_x) ? max_x : m->x;
+                jx = (uint8_t)(((uint32_t)cx * 63u) / max_x);
+            }
+            if (up && !down) {
+                jy = 63u;
+            } else if (down && !up) {
+                jy = 0u;
+            } else if (m->enabled) {
+                const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+                uint16_t max_y = (info != NULL && info->is_native) ? (OS9_PANEL_H - 1u) : 191u;
+                uint16_t cy    = (m->y > max_y) ? max_y : m->y;
+                jy = (uint8_t)(63u - (((uint32_t)cy * 63u) / max_y));
+            }
+            if ((ks & OS9_KYSNS_CTRL) != 0u || m->btn_a != 0u) {
+                btn |= 0x01u;
+            }
+            if ((ks & OS9_KYSNS_SHIFT) != 0u || m->btn_b != 0u) {
+                btn |= 0x02u;
+            }
+        }
+        proc->vm.cpu.a = btn;
+        proc->vm.cpu.x = jx;
+        proc->vm.cpu.y = jy;
+        return OS9_E_OK;
+    }
 
     case OS9_SS_CURSR: {
         auto_define_if_needed(w);
@@ -1383,6 +1462,285 @@ static uint8_t handle_mpgpb(os9_win_t *w, os9_proc_t *proc) {
     return OS9_E_BPADDR;
 }
 
+/* ---- Direct CoCo 3 Application Screens (co3hires.asm, SS.AScrn..ScInf) -- */
+
+static uint8_t ascrn_blocks_for_type(uint16_t stype) {
+    /* co3hires.asm DTabl (lines 96-100):
+     *   0: 640x192x2  (2 blks)  1: 320x192x4  (2 blks)  2: 160x192x16 (2 blks)
+     *   3: 640x192x4  (4 blks)  4: 320x192x16 (4 blks) */
+    switch (stype) {
+    case OS9_ASCRN_640_2:
+    case OS9_ASCRN_320_4:
+    case OS9_ASCRN_160_16:
+        return 2u;
+    case OS9_ASCRN_640_4:
+    case OS9_ASCRN_320_16:
+        return 4u;
+    default:
+        return 0u;
+    }
+}
+
+static uint16_t ascrn_y_offset(const os9_win_mgr_t *mgr) {
+    uint16_t avail_h = mgr->status_bar
+                           ? (uint16_t)(OS9_PANEL_H - OS9_STATUS_BAR_H)
+                           : (uint16_t)OS9_PANEL_H;
+    return (avail_h > 192u) ? (uint16_t)((avail_h - 192u) / 2u) : 0u;
+}
+
+static uint8_t ascrn_map_blocks(os9_win_mgr_t *mgr, os9_proc_t *proc,
+                                uint16_t first_blk, uint8_t num_blks,
+                                uint16_t *out_addr) {
+    /* Already mapped contiguously in caller's DAT? (co3hires.asm MapBlocks) */
+    for (unsigned s = 0; s + num_blks <= OS9_DAT_SLOTS; s++) {
+        bool match = true;
+        for (unsigned j = 0; j < num_blks; j++) {
+            if (proc->vm.dat.block[s + j] != (uint16_t)(first_blk + j)) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            *out_addr = (uint16_t)(s * OS9_BLOCK_SIZE);
+            return OS9_E_OK;
+        }
+    }
+
+    /* Find contiguous free DAT slots (top-down, leaving low slots for F$Mem). */
+    int found = -1;
+    for (int s = (int)OS9_DAT_SLOTS - (int)num_blks; s >= 0; s--) {
+        bool ok = true;
+        for (unsigned j = 0; j < num_blks; j++) {
+            if (proc->vm.dat.block[(unsigned)s + j] != OS9_DAT_FREE) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            found = s;
+            break;
+        }
+    }
+    if (found < 0) {
+        return OS9_E_MEMFUL;
+    }
+    for (unsigned j = 0; j < num_blks; j++) {
+        uint16_t blk = (uint16_t)(first_blk + j);
+        os9_vm_map_slot(&proc->vm, (unsigned)found + j, blk,
+                        os9_mem_ptr(mgr->mem, blk), OS9_DAT_PROT_RW);
+    }
+    *out_addr = (uint16_t)((unsigned)found * OS9_BLOCK_SIZE);
+    return OS9_E_OK;
+}
+
+static bool ascrn_unmap_blocks(os9_proc_t *proc, uint16_t first_blk,
+                               uint8_t num_blks) {
+    for (unsigned s = 0; s + num_blks <= OS9_DAT_SLOTS; s++) {
+        bool match = true;
+        for (unsigned j = 0; j < num_blks; j++) {
+            if (proc->vm.dat.block[s + j] != (uint16_t)(first_blk + j)) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            for (unsigned j = 0; j < num_blks; j++) {
+                os9_vm_unmap_slot(&proc->vm, s + j);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint8_t handle_ascrn_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
+    if (code == OS9_SS_ASCRN && proc->vm.cpu.x == 0xFFFFu) {
+        /* co3hires.asm L63-65/L89-93: non-allocating capability query. */
+        proc->vm.cpu.x = 2u;
+        return OS9_E_OK;
+    }
+
+    if (w->ascrn_owner != 0u && w->ascrn_owner != proc->pid) {
+        return OS9_E_DEVBSY;
+    }
+
+    switch (code) {
+    case OS9_SS_ASCRN: {
+        uint16_t stype = proc->vm.cpu.x;
+        uint8_t  nblks = ascrn_blocks_for_type(stype);
+        if (nblks == 0u) {
+            return OS9_E_ILLARG;
+        }
+        int free_idx = -1;
+        for (unsigned i = 0; i < OS9_MAX_ASCRNS; i++) {
+            if (!w->ascrns[i].in_use) {
+                free_idx = (int)i;
+                break;
+            }
+        }
+        if (free_idx < 0) {
+            return OS9_E_BMODE;
+        }
+        if (w->mgr->mem == NULL) {
+            return OS9_E_MEMFUL;
+        }
+        uint16_t first_blk = os9_mem_alloc_contig(w->mgr->mem, nblks,
+                                                  OS9_BLK_VID_RAM, true);
+        if (first_blk == OS9_DAT_FREE) {
+            return OS9_E_MEMFUL;
+        }
+        uint8_t *pixels = os9_mem_ptr(w->mgr->mem, first_blk);
+        memset(pixels, 0, (size_t)nblks * OS9_BLOCK_SIZE);
+
+        uint16_t mapped_addr = 0u;
+        uint8_t  merr = ascrn_map_blocks(w->mgr, proc, first_blk, nblks,
+                                         &mapped_addr);
+        if (merr != OS9_E_OK) {
+            for (unsigned j = 0; j < nblks; j++) {
+                os9_mem_release(w->mgr->mem, (uint16_t)(first_blk + j));
+            }
+            return merr;
+        }
+
+        mgr_lock(w->mgr);
+        os9_ascrn_t *sc = &w->ascrns[free_idx];
+        sc->in_use      = true;
+        sc->type        = (uint8_t)stype;
+        sc->first_blk   = first_blk;
+        sc->num_blks    = nblks;
+        sc->pixels      = pixels;
+        w->ascrn_owner  = proc->pid;
+        mgr_unlock(w->mgr);
+
+        proc->vm.cpu.x = mapped_addr;
+        proc->vm.cpu.y = (uint16_t)(free_idx + 1);
+        return OS9_E_OK;
+    }
+
+    case OS9_SS_DSCRN: {
+        uint16_t scrn = proc->vm.cpu.y;
+        if (scrn == 0u) {
+            mgr_lock(w->mgr);
+            w->ascrn_active = 0u;
+            if (w->win_id == w->mgr->active_win) {
+                w->mgr->panel_dirty  = true;
+                w->mgr->status_dirty = true;
+            }
+            mgr_unlock(w->mgr);
+            return OS9_E_OK;
+        }
+        if (scrn > OS9_MAX_ASCRNS || !w->ascrns[scrn - 1u].in_use) {
+            return OS9_E_ILLARG;
+        }
+        mgr_lock(w->mgr);
+        w->ascrn_active = (uint8_t)scrn;
+        if (w->win_id == w->mgr->active_win) {
+            w->mgr->panel_dirty  = true;
+            w->mgr->status_dirty = true;
+        }
+        mgr_unlock(w->mgr);
+        return OS9_E_OK;
+    }
+
+    case OS9_SS_FSCRN: {
+        uint16_t scrn = proc->vm.cpu.y;
+        if (scrn == 0u || scrn > OS9_MAX_ASCRNS || !w->ascrns[scrn - 1u].in_use) {
+            return OS9_E_ILLARG;
+        }
+        if ((uint8_t)scrn == w->ascrn_active) {
+            return OS9_E_ILLARG;
+        }
+
+        uint16_t first_blk = OS9_DAT_FREE;
+        uint8_t  num_blks  = 0u;
+        mgr_lock(w->mgr);
+        os9_ascrn_t *sc = &w->ascrns[scrn - 1u];
+        first_blk       = sc->first_blk;
+        num_blks        = sc->num_blks;
+        sc->in_use      = false;
+        sc->type        = 0u;
+        sc->first_blk   = OS9_DAT_FREE;
+        sc->num_blks    = 0u;
+        sc->pixels      = NULL;
+        bool any_left   = false;
+        for (unsigned i = 0; i < OS9_MAX_ASCRNS; i++) {
+            if (w->ascrns[i].in_use) {
+                any_left = true;
+                break;
+            }
+        }
+        if (!any_left) {
+            w->ascrn_owner = 0u;
+        }
+        mgr_unlock(w->mgr);
+
+        if (first_blk != OS9_DAT_FREE && num_blks > 0u) {
+            (void)ascrn_unmap_blocks(proc, first_blk, num_blks);
+            if (w->mgr->mem != NULL) {
+                for (unsigned j = 0; j < num_blks; j++) {
+                    os9_mem_release(w->mgr->mem, (uint16_t)(first_blk + j));
+                }
+            }
+        }
+        return OS9_E_OK;
+    }
+
+    case OS9_SS_PSCRN: {
+        uint16_t stype = proc->vm.cpu.x;
+        uint16_t scrn  = proc->vm.cpu.y;
+        uint8_t  need  = ascrn_blocks_for_type(stype);
+        if (need == 0u || scrn == 0u || scrn > OS9_MAX_ASCRNS ||
+            !w->ascrns[scrn - 1u].in_use || w->ascrns[scrn - 1u].num_blks < need) {
+            return OS9_E_ILLARG;
+        }
+        mgr_lock(w->mgr);
+        w->ascrns[scrn - 1u].type = (uint8_t)stype;
+        w->ascrn_active           = (uint8_t)scrn;
+        if (w->win_id == w->mgr->active_win) {
+            w->mgr->panel_dirty  = true;
+            w->mgr->status_dirty = true;
+        }
+        mgr_unlock(w->mgr);
+        return OS9_E_OK;
+    }
+
+    case OS9_SS_SCINF: {
+        /* co3hires.asm L190-207: Y MSB = screen to unmap (if < 0x80),
+         * Y LSB = screen to map (if < 0x80; returns mapped address in X). */
+        uint8_t unmap_id = (uint8_t)(proc->vm.cpu.y >> 8);
+        uint8_t map_id   = (uint8_t)(proc->vm.cpu.y & 0xFFu);
+        if ((unmap_id & 0x80u) == 0u) {
+            if (unmap_id == 0u || unmap_id > OS9_MAX_ASCRNS ||
+                !w->ascrns[unmap_id - 1u].in_use) {
+                return OS9_E_ILLARG;
+            }
+            const os9_ascrn_t *sc = &w->ascrns[unmap_id - 1u];
+            if (!ascrn_unmap_blocks(proc, sc->first_blk, sc->num_blks)) {
+                return OS9_E_BPADDR;
+            }
+        }
+        if ((map_id & 0x80u) == 0u) {
+            if (map_id == 0u || map_id > OS9_MAX_ASCRNS ||
+                !w->ascrns[map_id - 1u].in_use) {
+                return OS9_E_ILLARG;
+            }
+            const os9_ascrn_t *sc = &w->ascrns[map_id - 1u];
+            uint16_t mapped_addr  = 0u;
+            uint8_t  merr = ascrn_map_blocks(w->mgr, proc, sc->first_blk,
+                                             sc->num_blks, &mapped_addr);
+            if (merr != OS9_E_OK) {
+                return merr;
+            }
+            proc->vm.cpu.x = mapped_addr;
+        }
+        return OS9_E_OK;
+    }
+
+    default:
+        return OS9_E_UNKSVC;
+    }
+}
+
 uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
                        os9_kernel_t *k) {
     (void)k;
@@ -1401,9 +1759,34 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
         return OS9_E_OK;
     }
 
-    case OS9_SS_MONTR:
-        w->mgr->monitor_type = proc->vm.cpu.a;
+    case OS9_SS_MONTR: {
+        /* Exact vtio.asm L1649-1661: X = 0 (CMP), 1 (RGB), 2 (Mono), else E$IllArg. */
+        if (proc->vm.cpu.x > 2u) {
+            return OS9_E_ILLARG;
+        }
+        uint8_t new_mon = (uint8_t)proc->vm.cpu.x;
+        mgr_lock(w->mgr);
+        w->mgr->monitor_type = new_mon;
+        for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+            os9_win_t *wi = &w->mgr->wins[i];
+            sync_win_ascrn_pal(wi);
+            const os9_sty_info_t *info = os9_sty_lookup(wi->sty);
+            if (info != NULL && !info->is_native) {
+                memcpy(wi->text.palette, wi->ascrn_pal, sizeof(wi->text.palette));
+                memcpy(wi->pal256, wi->ascrn_pal, sizeof(wi->text.palette));
+            }
+        }
+        w->mgr->panel_dirty = true;
+        mgr_unlock(w->mgr);
         return OS9_E_OK;
+    }
+
+    case OS9_SS_ASCRN:
+    case OS9_SS_DSCRN:
+    case OS9_SS_FSCRN:
+    case OS9_SS_PSCRN:
+    case OS9_SS_SCINF:
+        return handle_ascrn_setstt(w, proc, code);
 
     case OS9_SS_MPGPB:
         return handle_mpgpb(w, proc);
@@ -1553,6 +1936,9 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
         w->mgr           = mgr;
         w->win_id        = (uint8_t)i;
         w->gfx.first_blk = OS9_DAT_FREE;
+        for (unsigned j = 0; j < OS9_MAX_ASCRNS; j++) {
+            w->ascrns[j].first_blk = OS9_DAT_FREE;
+        }
         os9_cfb_init(&w->text, font_for_sty(mgr->default_sty));
         os9_scf_dev_init(&w->scf, win_scf_tx_raw, w, def_cols, def_rows, false);
         w->scf.tx_byte_ex = win_scf_tx_ex;
@@ -1754,6 +2140,11 @@ void os9_win_on_close(os9_win_t *w) {
 
 void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
     if (mgr == NULL || pid == 0u) return;
+    uint16_t free_first[OS9_MAX_WINDOWS * OS9_MAX_ASCRNS];
+    uint8_t  free_cnt[OS9_MAX_WINDOWS * OS9_MAX_ASCRNS];
+    unsigned nfree = 0u;
+
+    mgr_lock(mgr);
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
         os9_win_t *w = &mgr->wins[i];
         if (w->ms_sig_pid == pid) {
@@ -1762,6 +2153,36 @@ void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
         }
         if (w->win_sig_pid == pid) {
             w->win_sig_pid = 0u;
+        }
+        if (w->ascrn_owner == pid) {
+            if (w->ascrn_active != 0u && i == mgr->active_win) {
+                mgr->panel_dirty  = true;
+                mgr->status_dirty = true;
+            }
+            w->ascrn_active = 0u;
+            w->ascrn_owner  = 0u;
+            for (unsigned j = 0; j < OS9_MAX_ASCRNS; j++) {
+                os9_ascrn_t *sc = &w->ascrns[j];
+                if (sc->in_use) {
+                    free_first[nfree] = sc->first_blk;
+                    free_cnt[nfree]   = sc->num_blks;
+                    nfree++;
+                    sc->in_use    = false;
+                    sc->type      = 0u;
+                    sc->first_blk = OS9_DAT_FREE;
+                    sc->num_blks  = 0u;
+                    sc->pixels    = NULL;
+                }
+            }
+        }
+    }
+    mgr_unlock(mgr);
+
+    if (mgr->mem != NULL) {
+        for (unsigned k = 0; k < nfree; k++) {
+            for (unsigned j = 0; j < free_cnt[k]; j++) {
+                os9_mem_release(mgr->mem, (uint16_t)(free_first[k] + j));
+            }
         }
     }
 }
@@ -1912,6 +2333,15 @@ void os9_win_mouse_tick(os9_win_mgr_t *mgr) {
     }
 }
 
+void os9_win_set_joy_override(os9_win_mgr_t *mgr, bool enabled,
+                              uint8_t x, uint8_t y, uint8_t btn) {
+    if (mgr == NULL) return;
+    mgr->joy_override = enabled;
+    mgr->joy_x        = (uint8_t)(x & 0x3Fu);
+    mgr->joy_y        = (uint8_t)(y & 0x3Fu);
+    mgr->joy_btn      = (uint8_t)(btn & 0x03u);
+}
+
 /* ---- Panel + Status Bar Scanline Renderer ----------------------------- */
 
 static void render_status_bar_line(const os9_win_mgr_t *mgr,
@@ -1935,7 +2365,17 @@ static void render_status_bar_line(const os9_win_mgr_t *mgr,
     }
 
     char mode_tag[12];
-    switch (aw->sty) {
+    if (aw->ascrn_active > 0u && aw->ascrn_active <= OS9_MAX_ASCRNS &&
+        aw->ascrns[aw->ascrn_active - 1u].in_use) {
+        switch (aw->ascrns[aw->ascrn_active - 1u].type) {
+        case OS9_ASCRN_640_2:  snprintf(mode_tag, sizeof(mode_tag), "640x192x2"); break;
+        case OS9_ASCRN_320_4:  snprintf(mode_tag, sizeof(mode_tag), "320x192x4"); break;
+        case OS9_ASCRN_160_16: snprintf(mode_tag, sizeof(mode_tag), "160x192x16"); break;
+        case OS9_ASCRN_640_4:  snprintf(mode_tag, sizeof(mode_tag), "640x192x4"); break;
+        case OS9_ASCRN_320_16: snprintf(mode_tag, sizeof(mode_tag), "320x192x16"); break;
+        default:               snprintf(mode_tag, sizeof(mode_tag), "AScrn"); break;
+        }
+    } else switch (aw->sty) {
     case OS9_STY_PC_16C:    snprintf(mode_tag, sizeof(mode_tag), "320x320x16"); break;
     case OS9_STY_PC_256C:   snprintf(mode_tag, sizeof(mode_tag), "320x320x256"); break;
     case OS9_STY_PC_RGB565: snprintf(mode_tag, sizeof(mode_tag), "RGB565"); break;
@@ -2045,7 +2485,13 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
     const os9_win_t *w = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
     uint16_t bdr = active_border_rgb565(w);
 
-    if (!w->defined) {
+    if (w->ascrn_active > 0u && w->ascrn_active <= OS9_MAX_ASCRNS &&
+        w->ascrns[w->ascrn_active - 1u].in_use) {
+        const os9_ascrn_t *sc = &w->ascrns[w->ascrn_active - 1u];
+        os9_gfx_render_ascrn_scanline(sc->type, sc->pixels, w->ascrn_pal,
+                                      0x0000u, ascrn_y_offset(mgr),
+                                      panel_y, out);
+    } else if (!w->defined) {
         for (unsigned x = 0; x < OS9_PANEL_W; x++) out[x] = bdr;
     } else if (w->is_gfx) {
         os9_gfx_render_scanline(&w->gfx, w->text.palette, w->pal256,
@@ -2112,11 +2558,25 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
 
     os9_win_t *w = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
     uint32_t mask = 0u;
-    bool is_text = !w->is_gfx;
-    if (is_text) {
+    bool is_text = false;
+    if (w->ascrn_active > 0u && w->ascrn_active <= OS9_MAX_ASCRNS &&
+        w->ascrns[w->ascrn_active - 1u].in_use) {
+        /* Direct-mapped SS.AScrn memory is written directly by the guest CPU
+         * without OS-9 write calls, so mark the 192-line viewport bands dirty
+         * each frame tick for live ~50-60 FPS DMA refresh on Core 1. */
+        uint16_t y0 = ascrn_y_offset(mgr);
+        uint16_t y1 = (uint16_t)(y0 + 191u);
+        if (y1 >= OS9_PANEL_H) y1 = OS9_PANEL_H - 1u;
+        for (uint16_t b = (uint16_t)(y0 >> 4); b <= (uint16_t)(y1 >> 4); b++) {
+            mask |= (1u << b);
+        }
+        is_text = false;
+    } else if (!w->is_gfx) {
+        is_text = true;
         mask = w->text.dirty_rows;
         w->text.dirty_rows = 0u;
     } else {
+        is_text = false;
         mask = w->gfx.dirty_bands;
         w->gfx.dirty_bands = 0u;
     }

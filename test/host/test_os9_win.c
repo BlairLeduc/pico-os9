@@ -10,6 +10,7 @@
 #include "os9_gfx.h"
 #include "os9_io.h"
 #include "os9_kernel.h"
+#include "os9_keymap.h"
 #include "os9_win.h"
 #include "test_util.h"
 
@@ -506,8 +507,173 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     return 0;
 }
 
+static int test_ascrn_montr_joy_unit(void) {
+    uint8_t *ram = calloc(64u, OS9_BLOCK_SIZE);
+    os9_mem_t mem;
+    os9_mem_init(&mem, ram, 64u);
+    uint16_t init_free = mem.free_blocks;
+
+    os9_win_mgr_t *wm = calloc(1, sizeof(*wm));
+    CHECK(ram != NULL && wm != NULL, "alloc ascrn test buffers");
+    os9_win_mgr_init(wm, &mem, NULL, OS9_STY_PC_64X32);
+
+    os9_win_t *w0 = os9_win_get(wm, 0u);
+    os9_win_t *w1 = os9_win_get(wm, 1u);
+    os9_proc_t *p1 = calloc(1, sizeof(*p1));
+    os9_proc_t *p2 = calloc(1, sizeof(*p2));
+    CHECK(p1 != NULL && p2 != NULL, "alloc procs");
+    p1->pid = 2u;
+    p2->pid = 3u;
+    os9_vm_init(&p1->vm, OS9_VM_CPU_6309_NAT);
+    os9_vm_init(&p2->vm, OS9_VM_CPU_6809);
+
+    /* 1. SS.Montr GetStat / SetStat uses X (0=CMP, 1=RGB, 2=Mono; >2 -> E$IllArg). */
+    p1->vm.cpu.x = 0x9999u;
+    CHECK(os9_win_getstt(w0, p1, OS9_SS_MONTR) == OS9_E_OK, "SS.Montr GetStat default");
+    CHECK(p1->vm.cpu.x == 1u, "SS.Montr default is 1 (RGB)");
+    p1->vm.cpu.x = 0u;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_MONTR, NULL) == OS9_E_OK, "SS.Montr SetStat CMP");
+    p1->vm.cpu.x = 0xFFFFu;
+    CHECK(os9_win_getstt(w0, p1, OS9_SS_MONTR) == OS9_E_OK && p1->vm.cpu.x == 0u,
+          "SS.Montr reads back 0 (CMP)");
+    p1->vm.cpu.x = 3u;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_MONTR, NULL) == OS9_E_ILLARG,
+          "SS.Montr rejects >2");
+    p1->vm.cpu.x = 1u;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_MONTR, NULL) == OS9_E_OK, "SS.Montr back to RGB");
+
+    /* 2. SS.AScrn capability queries (GetStat and SetStat X=$FFFF -> X=2). */
+    p1->vm.cpu.x = 0u;
+    CHECK(os9_win_getstt(w0, p1, OS9_SS_ASCRN) == OS9_E_OK && p1->vm.cpu.x == 2u,
+          "SS.AScrn GetStat capability == 2");
+    p1->vm.cpu.x = 0xFFFFu;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_ASCRN, NULL) == OS9_E_OK && p1->vm.cpu.x == 2u,
+          "SS.AScrn SetStat $FFFF capability == 2");
+    CHECK(w0->ascrn_owner == 0u, "capability query does not claim ownership");
+
+    /* 3. Allocate Type 2 (160x192, 16 colors, 2 blocks = 16 KB, Rescue on Fractalus mode). */
+    p1->vm.cpu.x = OS9_ASCRN_160_16;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_ASCRN, NULL) == OS9_E_OK, "SS.AScrn type 2");
+    uint16_t addr1 = p1->vm.cpu.x;
+    uint16_t hnd1  = p1->vm.cpu.y;
+    CHECK(hnd1 == 1u, "first screen handle is 1");
+    CHECK((addr1 & 0x1FFFu) == 0u, "mapped logical address is 8 KB aligned");
+    CHECK(mem.free_blocks == (uint16_t)(init_free - 2u), "type 2 consumes 2 blocks");
+
+    /* Other PID gets E$DevBsy while p1 owns screens on w0. */
+    p2->vm.cpu.x = OS9_ASCRN_160_16;
+    CHECK(os9_win_setstt(w0, p2, OS9_SS_ASCRN, NULL) == OS9_E_DEVBSY,
+          "other PID rejected with E$DevBsy");
+
+    /* Invalid screen type rejected with E$IllArg. */
+    p1->vm.cpu.x = 5u;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_ASCRN, NULL) == OS9_E_ILLARG,
+          "SS.AScrn rejects type > 4");
+
+    /* Set Palette reg 3 = bright red ($24), reg 5 = bright green ($12), poke guest pixels. */
+    uint8_t pal_seq[] = { 0x1Bu, 0x31u, 3u, 0x24u, 0x1Bu, 0x31u, 5u, 0x12u };
+    win_send(w0, pal_seq, sizeof(pal_seq));
+    CHECK(os9_vm_write8(&p1->vm, addr1, 0x35u), "guest write to mapped SS.AScrn[0]");
+
+    /* Display screen 1 via SS.DScrn. */
+    p1->vm.cpu.y = hnd1;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_DSCRN, NULL) == OS9_E_OK, "SS.DScrn(1)");
+
+    /* Verify rendered scanline at y_offset = 64 (status bar off): 2x horizontal doubling! */
+    uint16_t line[OS9_PANEL_W];
+    os9_win_render_panel_scanline(wm, NULL, 63u, line);
+    CHECK(line[0] == 0x0000u, "top letterbox above 192-line ascrn is black");
+    os9_win_render_panel_scanline(wm, NULL, 64u, line);
+    uint16_t c_red   = os9_coco3_to_rgb565(0x24u);
+    uint16_t c_green = os9_coco3_to_rgb565(0x12u);
+    CHECK(line[0] == c_red && line[1] == c_red, "160x192 pixel 0 doubled to x=0,1");
+    CHECK(line[2] == c_green && line[3] == c_green, "160x192 pixel 1 doubled to x=2,3");
+
+    /* Verify os9_win_consume_dirty keeps 192-line viewport bands live for Core 1 DMA. */
+    bool is_text = true, full = false, st_dirty = false;
+    uint32_t bands = os9_win_consume_dirty(wm, &is_text, &full, &st_dirty);
+    CHECK(!is_text && bands == 0x0000FFF0u, "ascrn dirty mask covers bands 4..15 (y=64..255)");
+
+    /* Refuses to free currently displayed screen (co3hires.asm L275). */
+    p1->vm.cpu.y = hnd1;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_FSCRN, NULL) == OS9_E_ILLARG,
+          "SS.FScrn rejects displayed screen");
+
+    /* SS.ScInf SetStat unmap + remap screen 1. */
+    p1->vm.cpu.y = (uint16_t)((hnd1 << 8) | 0xFFu);
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_SCINF, NULL) == OS9_E_OK, "SS.ScInf unmap");
+    CHECK(!os9_vm_write8(&p1->vm, addr1, 0x00u), "unmapped address faults cleanly");
+    p1->vm.cpu.y = (uint16_t)(0xFF00u | hnd1);
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_SCINF, NULL) == OS9_E_OK, "SS.ScInf remap");
+    CHECK(p1->vm.cpu.x == addr1, "remapped to same slot");
+
+    /* Restore normal window (SS.DScrn Y=0) and free screen 1 (SS.FScrn). */
+    p1->vm.cpu.y = 0u;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_DSCRN, NULL) == OS9_E_OK, "SS.DScrn(0)");
+    p1->vm.cpu.y = hnd1;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_FSCRN, NULL) == OS9_E_OK, "SS.FScrn(1)");
+    CHECK(mem.free_blocks == init_free, "all blocks released after SS.FScrn");
+    CHECK(w0->ascrn_owner == 0u, "ownership cleared after last screen freed");
+
+    /* 4. SS.PScrn polymorph 4-block type 4 -> 2-block type 2, and proc-exit cleanup. */
+    p1->vm.cpu.x = OS9_ASCRN_320_16;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_ASCRN, NULL) == OS9_E_OK, "SS.AScrn type 4");
+    uint16_t hnd4 = p1->vm.cpu.y;
+    CHECK(mem.free_blocks == (uint16_t)(init_free - 4u), "type 4 consumes 4 blocks");
+    p1->vm.cpu.x = OS9_ASCRN_160_16;
+    p1->vm.cpu.y = hnd4;
+    CHECK(os9_win_setstt(w0, p1, OS9_SS_PSCRN, NULL) == OS9_E_OK, "SS.PScrn 4->2");
+    CHECK(w0->ascrn_active == hnd4 && w0->ascrns[hnd4 - 1u].type == OS9_ASCRN_160_16,
+          "SS.PScrn updated type and selected screen");
+    os9_win_on_proc_exit(wm, p1->pid);
+    CHECK(w0->ascrn_active == 0u && w0->ascrn_owner == 0u, "proc exit restores window");
+    CHECK(mem.free_blocks == init_free, "proc exit releases leaked SS.AScrn blocks");
+
+    /* 5. SS.Joy ($13) GetStat: inactive window returns 0/0/0; active reflects kysns/override. */
+    p1->vm.cpu.x = 1u; /* left joystick */
+    CHECK(os9_win_getstt(w1, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy inactive window");
+    CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 0u && p1->vm.cpu.y == 0u,
+          "inactive window SS.Joy returns 0/0/0");
+
+    /* Center when no keys held. */
+    os9_scf_set_kysns(&w0->scf, 0u);
+    p1->vm.cpu.x = 1u;
+    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy center");
+    CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 31u && p1->vm.cpu.y == 31u,
+          "SS.Joy center == (31, 31, btn=0)");
+
+    /* Left + Up + Ctrl (btn 1) + Shift (btn 2). */
+    os9_scf_set_kysns(&w0->scf, (uint8_t)(OS9_KYSNS_LEFT | OS9_KYSNS_UP |
+                                          OS9_KYSNS_CTRL | OS9_KYSNS_SHIFT));
+    p1->vm.cpu.x = 1u;
+    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy left+up+btns");
+    CHECK(p1->vm.cpu.a == 3u && p1->vm.cpu.x == 0u && p1->vm.cpu.y == 63u,
+          "SS.Joy left=0, up=63, ctrl|shift=3");
+
+    /* Right + Down + no buttons. */
+    os9_scf_set_kysns(&w0->scf, (uint8_t)(OS9_KYSNS_RIGHT | OS9_KYSNS_DOWN));
+    p1->vm.cpu.x = 0u;
+    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy right+down");
+    CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 63u && p1->vm.cpu.y == 0u,
+          "SS.Joy right=63, down=0, btn=0");
+
+    /* Explicit override. */
+    os9_win_set_joy_override(wm, true, 12u, 48u, 1u);
+    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy override");
+    CHECK(p1->vm.cpu.a == 1u && p1->vm.cpu.x == 12u && p1->vm.cpu.y == 48u,
+          "SS.Joy override values");
+    os9_win_set_joy_override(wm, false, 31u, 31u, 0u);
+
+    free(p2);
+    free(p1);
+    free(wm);
+    free(ram);
+    return 0;
+}
+
 int main(void) {
     if (test_graphics_and_windows_unit() != 0) return 1;
+    if (test_ascrn_montr_joy_unit() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);

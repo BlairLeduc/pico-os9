@@ -49,6 +49,62 @@ uint16_t os9_coco3_to_rgb565(uint8_t c) {
     return OS9_RGB565((uint16_t)r2 * 85u, (uint16_t)g2 * 85u, (uint16_t)b2 * 85u);
 }
 
+/* Standard CoCo 3 GIME composite NTSC 64-color palette (4 luma x 16 phase). */
+static const uint16_t k_coco3_cmp_rgb565[64] = {
+    /* Luma 0 ($00..$0F): black + dark chroma */
+    OS9_RGB565(0x00, 0x00, 0x00), OS9_RGB565(0x00, 0x3A, 0x00),
+    OS9_RGB565(0x16, 0x36, 0x00), OS9_RGB565(0x36, 0x2A, 0x00),
+    OS9_RGB565(0x4E, 0x16, 0x00), OS9_RGB565(0x5A, 0x04, 0x12),
+    OS9_RGB565(0x54, 0x00, 0x34), OS9_RGB565(0x42, 0x00, 0x56),
+    OS9_RGB565(0x24, 0x04, 0x6C), OS9_RGB565(0x04, 0x18, 0x6C),
+    OS9_RGB565(0x00, 0x2C, 0x5C), OS9_RGB565(0x00, 0x38, 0x40),
+    OS9_RGB565(0x00, 0x3E, 0x20), OS9_RGB565(0x00, 0x3E, 0x06),
+    OS9_RGB565(0x00, 0x3A, 0x00), OS9_RGB565(0x00, 0x36, 0x00),
+    /* Luma 1 ($10..$1F): dark gray + medium-dark chroma */
+    OS9_RGB565(0x55, 0x55, 0x55), OS9_RGB565(0x1E, 0x7A, 0x10),
+    OS9_RGB565(0x4C, 0x70, 0x00), OS9_RGB565(0x7A, 0x5A, 0x00),
+    OS9_RGB565(0x9A, 0x3E, 0x0C), OS9_RGB565(0xAA, 0x24, 0x3C),
+    OS9_RGB565(0xA4, 0x18, 0x72), OS9_RGB565(0x88, 0x1E, 0xA4),
+    OS9_RGB565(0x58, 0x32, 0xC2), OS9_RGB565(0x28, 0x4E, 0xC4),
+    OS9_RGB565(0x04, 0x66, 0xAC), OS9_RGB565(0x00, 0x78, 0x80),
+    OS9_RGB565(0x00, 0x82, 0x4E), OS9_RGB565(0x00, 0x82, 0x24),
+    OS9_RGB565(0x0C, 0x7C, 0x0C), OS9_RGB565(0x18, 0x76, 0x04),
+    /* Luma 2 ($20..$2F): light gray + bright chroma */
+    OS9_RGB565(0xAA, 0xAA, 0xAA), OS9_RGB565(0x5C, 0xCC, 0x4C),
+    OS9_RGB565(0x98, 0xC0, 0x28), OS9_RGB565(0xCE, 0xA4, 0x24),
+    OS9_RGB565(0xF4, 0x80, 0x40), OS9_RGB565(0xFF, 0x62, 0x7E),
+    OS9_RGB565(0xF8, 0x54, 0xC0), OS9_RGB565(0xD4, 0x5A, 0xF8),
+    OS9_RGB565(0x9A, 0x72, 0xFF), OS9_RGB565(0x5E, 0x94, 0xFF),
+    OS9_RGB565(0x34, 0xB4, 0xF8), OS9_RGB565(0x24, 0xCA, 0xC8),
+    OS9_RGB565(0x28, 0xD4, 0x8E), OS9_RGB565(0x36, 0xD4, 0x5C),
+    OS9_RGB565(0x4C, 0xCE, 0x3E), OS9_RGB565(0x62, 0xC6, 0x34),
+    /* Luma 3 ($30..$3F): white + pastel chroma */
+    OS9_RGB565(0xFF, 0xFF, 0xFF), OS9_RGB565(0xB4, 0xFF, 0xAA),
+    OS9_RGB565(0xE0, 0xFF, 0x8E), OS9_RGB565(0xFF, 0xEC, 0x8C),
+    OS9_RGB565(0xFF, 0xCE, 0xA0), OS9_RGB565(0xFF, 0xB8, 0xCE),
+    OS9_RGB565(0xFF, 0xB0, 0xF8), OS9_RGB565(0xF2, 0xB6, 0xFF),
+    OS9_RGB565(0xCC, 0xC8, 0xFF), OS9_RGB565(0xA4, 0xE0, 0xFF),
+    OS9_RGB565(0x8A, 0xF6, 0xFF), OS9_RGB565(0x84, 0xFF, 0xF0),
+    OS9_RGB565(0x8A, 0xFF, 0xCA), OS9_RGB565(0x98, 0xFF, 0xAC),
+    OS9_RGB565(0xAC, 0xFF, 0x98), OS9_RGB565(0xC0, 0xFF, 0x92),
+};
+
+uint16_t os9_coco3_pal_to_rgb565(uint8_t coco_val, uint8_t monitor_type) {
+    uint8_t c = (uint8_t)(coco_val & 0x3Fu);
+    if (monitor_type == 0u) {
+        return k_coco3_cmp_rgb565[c];
+    }
+    if (monitor_type == 2u) {
+        /* Monochrome: compute BT.601 luminance from RGB levels. */
+        uint8_t r2 = (uint8_t)(((c >> 4) & 2u) | ((c >> 2) & 1u));
+        uint8_t g2 = (uint8_t)(((c >> 3) & 2u) | ((c >> 1) & 1u));
+        uint8_t b2 = (uint8_t)(((c >> 2) & 2u) | (c & 1u));
+        uint16_t y = (uint16_t)((r2 * 85u * 77u + g2 * 85u * 150u + b2 * 85u * 29u) >> 8);
+        return OS9_RGB565(y, y, y);
+    }
+    return os9_coco3_to_rgb565(c);
+}
+
 void os9_gfx_pal16_from_coco3(uint16_t pal16[16], const uint8_t coco[16]) {
     for (unsigned i = 0; i < 16u; i++) {
         pal16[i] = os9_coco3_to_rgb565(coco[i]);
@@ -813,6 +869,101 @@ void os9_gfx_render_scanline(const os9_gfx_surface_t *s,
         for (unsigned x = 0; x < OS9_PANEL_W; x++) {
             size_t off = x * 2u;
             out[x] = (uint16_t)(((uint16_t)row[off] << 8) | row[off + 1u]);
+        }
+        break;
+    }
+
+    default:
+        for (unsigned x = 0; x < OS9_PANEL_W; x++) {
+            out[x] = border_rgb565;
+        }
+        break;
+    }
+}
+
+void os9_gfx_render_ascrn_scanline(uint8_t ascrn_type,
+                                   const uint8_t *pixels,
+                                   const uint16_t pal16[16],
+                                   uint16_t border_rgb565,
+                                   uint16_t y_offset,
+                                   uint16_t panel_y,
+                                   uint16_t out[OS9_PANEL_W]) {
+    if (pixels == NULL || panel_y < y_offset || panel_y >= (uint16_t)(y_offset + 192u)) {
+        for (unsigned x = 0; x < OS9_PANEL_W; x++) {
+            out[x] = border_rgb565;
+        }
+        return;
+    }
+
+    uint16_t sy = (uint16_t)(panel_y - y_offset);
+    switch (ascrn_type) {
+    case OS9_ASCRN_640_2: {
+        /* 640x192 1bpp (80 B/row) -> 320px 2:1 horizontal average. */
+        const uint8_t *row = pixels + (size_t)sy * 80u;
+        uint16_t c0 = pal16[0];
+        uint16_t c1 = pal16[1];
+        uint16_t cm = avg_rgb565(c0, c1);
+        for (unsigned bx = 0; bx < 80u; bx++) {
+            uint8_t  b = row[bx];
+            unsigned x = bx * 4u;
+            for (unsigned pair = 0; pair < 4u; pair++) {
+                uint8_t two = (uint8_t)((b >> (6u - 2u * pair)) & 3u);
+                out[x + pair] = (two == 0u) ? c0 : (two == 3u) ? c1 : cm;
+            }
+        }
+        break;
+    }
+
+    case OS9_ASCRN_320_4: {
+        /* 320x192 2bpp (80 B/row) -> 1:1 exact pixel mapping. */
+        const uint8_t *row = pixels + (size_t)sy * 80u;
+        for (unsigned bx = 0; bx < 80u; bx++) {
+            uint8_t  b = row[bx];
+            unsigned x = bx * 4u;
+            out[x + 0u] = pal16[(b >> 6) & 3u];
+            out[x + 1u] = pal16[(b >> 4) & 3u];
+            out[x + 2u] = pal16[(b >> 2) & 3u];
+            out[x + 3u] = pal16[b & 3u];
+        }
+        break;
+    }
+
+    case OS9_ASCRN_160_16: {
+        /* 160x192 4bpp (80 B/row) -> 320px 2:1 exact horizontal pixel doubling. */
+        const uint8_t *row = pixels + (size_t)sy * 80u;
+        for (unsigned bx = 0; bx < 80u; bx++) {
+            uint8_t  b  = row[bx];
+            uint16_t c0 = pal16[b >> 4];
+            uint16_t c1 = pal16[b & 0x0Fu];
+            unsigned x  = bx * 4u;
+            out[x + 0u] = c0;
+            out[x + 1u] = c0;
+            out[x + 2u] = c1;
+            out[x + 3u] = c1;
+        }
+        break;
+    }
+
+    case OS9_ASCRN_640_4: {
+        /* 640x192 2bpp (160 B/row) -> 320px 2:1 horizontal average. */
+        const uint8_t *row = pixels + (size_t)sy * 160u;
+        for (unsigned bx = 0; bx < 160u; bx++) {
+            uint8_t  b = row[bx];
+            unsigned x = bx * 2u;
+            out[x + 0u] = avg_rgb565(pal16[(b >> 6) & 3u], pal16[(b >> 4) & 3u]);
+            out[x + 1u] = avg_rgb565(pal16[(b >> 2) & 3u], pal16[b & 3u]);
+        }
+        break;
+    }
+
+    case OS9_ASCRN_320_16: {
+        /* 320x192 4bpp (160 B/row) -> 1:1 exact pixel mapping. */
+        const uint8_t *row = pixels + (size_t)sy * 160u;
+        for (unsigned bx = 0; bx < 160u; bx++) {
+            uint8_t  b = row[bx];
+            unsigned x = bx * 2u;
+            out[x + 0u] = pal16[b >> 4];
+            out[x + 1u] = pal16[b & 0x0Fu];
         }
         break;
     }

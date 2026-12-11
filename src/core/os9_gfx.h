@@ -38,6 +38,10 @@ const os9_sty_info_t *os9_sty_lookup(uint8_t sty);
 /* CoCo 3 6-bit RGB (00 R1 G1 B1 R0 G0 B0) -> RGB565 conversion. */
 uint16_t os9_coco3_to_rgb565(uint8_t coco_rgb);
 
+/* CoCo 3 6-bit palette value -> RGB565 respecting SS.Montr monitor type
+ * (0 = Composite NTSC, 1 = RGB, 2 = Monochrome). */
+uint16_t os9_coco3_pal_to_rgb565(uint8_t coco_val, uint8_t monitor_type);
+
 /* Default CoCo 3 16-color palette bytes (cowin.asm L02F3/L02F7). */
 extern const uint8_t os9_coco3_default_pal[16];
 
@@ -119,6 +123,16 @@ void os9_gfx_render_scanline(const os9_gfx_surface_t *s,
                              uint16_t border_rgb565,
                              uint16_t panel_y,
                              uint16_t out[OS9_PANEL_W]);
+
+/* Render one 320-pixel RGB565 scanline of a direct CoCo 3 SS.AScrn screen
+ * (types 0..4, 192 scanlines vertically placed at `y_offset`). */
+void os9_gfx_render_ascrn_scanline(uint8_t ascrn_type,
+                                   const uint8_t *pixels,
+                                   const uint16_t pal16[16],
+                                   uint16_t border_rgb565,
+                                   uint16_t y_offset,
+                                   uint16_t panel_y,
+                                   uint16_t out[OS9_PANEL_W]);
 
 /* ---- Get/Put Buffer Manager (os9_mem OS9_BLK_VID_RAM backed) ---------- */
 

@@ -31,6 +31,15 @@ typedef struct {
     uint8_t save_buf;
 } os9_win_overlay_t;
 
+/* Direct-mapped CoCo 3 application screen (SS.AScrn/DScrn/FScrn/PScrn/ScInf). */
+typedef struct {
+    bool     in_use;
+    uint8_t  type;          /* OS9_ASCRN_* (0..4, co3hires.asm DTabl) */
+    uint16_t first_blk;     /* first contiguous 8 KB block in os9_mem */
+    uint8_t  num_blks;      /* 2 (16 KB) or 4 (32 KB)                 */
+    uint8_t *pixels;        /* pointer into os9_mem backing store     */
+} os9_ascrn_t;
+
 /* Per-window state (/term = 0, /w1../w7 = 1..7). */
 typedef struct {
     struct os9_win_mgr *mgr;
@@ -57,6 +66,7 @@ typedef struct {
     uint16_t            border_rgb565;
     bool                border_rgb_custom;
     uint8_t             coco_pal[16]; /* CoCo 3 6-bit RGB palette values     */
+    uint16_t            ascrn_pal[16];/* RGB565 cache of coco_pal (SS.AScrn) */
     uint16_t            pal256[256];  /* 256-color RGB565 table (STy 21)     */
 
     /* Graphics cursor / draw pointer (working-area relative, unscaled). */
@@ -89,6 +99,11 @@ typedef struct {
     /* Overlay stack. */
     os9_win_overlay_t   overlays[OS9_MAX_OVERLAYS];
     uint8_t             overlay_depth;
+
+    /* Direct-mapped CoCo 3 application screens (co3hires.asm, handles 1..3). */
+    os9_ascrn_t         ascrns[OS9_MAX_ASCRNS];
+    uint8_t             ascrn_active; /* 0 = normal window, 1..3 = displayed */
+    uint8_t             ascrn_owner;  /* owning OS-9 PID (0 = unowned)       */
 
     /* Multi-byte WindInt/GrfDrv escape state machine. */
     uint8_t             esc_state;
@@ -164,6 +179,12 @@ typedef struct os9_win_mgr {
 
     os9_mouse_state_t   mouse;           /* M8 keyboard-driven mouse state      */
 
+    /* Optional explicit joystick override (host tests / external gamepad). */
+    bool                joy_override;
+    uint8_t             joy_x;           /* 0..63 (31=center, 0=left, 63=right) */
+    uint8_t             joy_y;           /* 0..63 (31=center, 0=down, 63=up)    */
+    uint8_t             joy_btn;         /* bit 0 = button 1, bit 1 = button 2  */
+
     os9_win_t           wins[OS9_MAX_WINDOWS];
     os9_gp_mgr_t        gp;
 
@@ -231,6 +252,10 @@ bool os9_win_mouse_is_enabled(const os9_win_mgr_t *mgr);
 void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy);
 void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down);
 void os9_win_mouse_tick(os9_win_mgr_t *mgr);
+
+/* Explicit joystick override for SS.Joy ($13) (disable to use keyboard/mouse). */
+void os9_win_set_joy_override(os9_win_mgr_t *mgr, bool enabled,
+                              uint8_t x, uint8_t y, uint8_t btn);
 
 /* Feed one OS-9 byte into window `w` (returns OS9_E_OK or OS-9 error code). */
 uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch);
