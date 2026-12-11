@@ -4,6 +4,72 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M8: Real-World NitrOS-9 Software Suite & PicoCalc Utilities
+
+2026-12-11. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico
+Plus 2 W, RP2350B rev 2, `150 MHz`, `1100 mV`, 8 MB QSPI PSRAM, 8 MB carrier
+SPI PSRAM `APS6404L`, ST7365P LCD, STM32 southbridge, SDHC card with 30 MB
+NitrOS-9 6309 `/os9/boot.dsk`, DS3231 RTC, GP26/GP27 PWM5 audio, USB-C UART0
+`/t1`) + host CTest (18/18, 0 skipped) + Claude Opus 5.5 code review.
+
+- **Real-world NitrOS-9 compatibility fixes & settled facts (`docs/design.md` §8 #11, #14):**
+  - Fixed `read_guest_pathlist()` in `src/core/os9_io.c` to advance returned
+    `R$X` past trailing spaces and commas on non-high-bit-terminated pathlists
+    (matching upstream `rbf.asm` + `fprsnam.asm:97-103`), unblocking NitrOS-9
+    `rename` and `edit`.
+  - Settled `§8 #11` by disassembling and executing official NitrOS-9 3.3.0
+    `basic09` (6809 & 6309 v01.01.00), `runb`, and `gfx2` (`F$Mem` workspace
+    sizing `#4K`/`#8K`, file I/O `SS.Size`/`SS.EOF`, `SHELL`, `PACK` I-code
+    module generation, `GFX2` WindInt/GrfDrv drawing + `$07` Bell, and
+    standalone `RunB` execution).
+  - Verified native `asm`, `rename`, `edit`, `disasm`, `minted`, `basic09`,
+    `runb`, `gfx2`, and `Shell+ v2.2a`.
+- **Keyboard-driven `SS.Mouse` / `SS.MsSig` / `SS.GIP` / `SS.Relea` (`src/core/`):**
+  - Full 32-byte `Pt.*` pointer packet (`cocovtio.d:246-276`), `SS.Mouse`
+    GetStat/SetStat, `SS.MsSig` immediate-pending & armed signal delivery,
+    `SS.Relea` (`$1B`) & process-exit cleanup, `SS.GIP`/`SS.GIP2`, 40-col vs
+    80-col CoCo `Pt.WRX`/`Pt.Stat` scaling, exact renderer-matched 8×10 arrow
+    pointer sprite overlay, and `os9_keymap_feed_ex()` (`Alt+Arrows` move,
+    `Alt+Enter` Button A, `Alt+BS` Button B — avoiding MCU-consumed `Alt+Space`
+    per `HW §6.3`, with latched-button release on Alt release or overlay open).
+- **Resident PicoCalc OS-9 utilities (`mount`, `pcalc`) & `Alt+M` System Overlay:**
+  - `src/core/os9_pcalc.{h,c}` + `src/core/mods/{mount,pcalc}.asm`: genuine
+    `lwasm --format=os9` 6809 re-entrant modules (149 B each, concatenated into
+    one shared `resident=true` 8 KB block, line-by-line `I$WritLn` output)
+    backed by `OS9_SS_PCALC` (`$C0`) GetStat.
+  - `src/port/sd_blk.{h,c}` + `src/port/fatfs/ffconf.h`: atomic Core 0 -> Core 1
+    live mount/unmount/list RPCs using a 6-slot static `FIL` pool (preserving
+    the existing drive on open failure, clearing `vol->mounted` on `E$BTyp`),
+    `FF_FS_LOCK 16` preventing duplicate/aliased opens across `sd_blk` and
+    `/sd` (`sd_pcf`), unified `drive_num` (`0` for `/h0`, `0..3` for `/d0`–`/d3`),
+    and `os9_io_dev_is_busy()` (`E$DevBsy` guard on open paths, CWD, and CXD).
+  - `src/core/os9_overlay.{h,c}`: portable `Alt+M` modal System Menu (live
+    `/d0`–`/d3` disk picker, font mode, status bar, mouse mode, LCD/keyboard
+    backlight with southbridge `SB_REG_BKL`/`BK2` re-sync, soft reboot); Core 0
+    pre-formats the 16×42 snapshot and publishes under `s_win_lock` with
+    monotonic `dirty_seq` so Core 1 composites zero-`snprintf` from `snap_*`.
+- **PicoCalc hardware verification (2026-12-11):**
+  - Booted in **959 ms** (`free=8160 KB`, `text=304,148 B`, `bss=204,716 B`,
+    `sb_err=0`, `aud_late=0`, `t1_ovf=0`, `stack=[2004/4096,916/4096]`).
+  - Interactive `Alt+M` overlay verified by owner across `/term` and `/w1`
+    (font switching, status bar toggle, brightness, `Esc`/`Alt+M`/`Close Menu`).
+  - Over `/t1`: native `asm hi.a o=/r0/hi` -> `ident` CRC `$7B3754 (Good)` ->
+    `PICOCALC ASM OK!`; `rename a.txt,b.txt` + `edit b.txt` -> `line TWO`;
+    real 6309 `BASIC09 v01.01.00` + `GFX2` drew `STy=8` `BAR`/`CIRCLE`/`LINE`
+    graphics onto `/w2` LCD + rang speaker `BELL` -> `pack gdemo` (`CRC $0138F1
+    (Good)`) -> `runb gdemo` (`PICOCALC_B09_GFX2_OK`); live `mount /d0
+    /os9/m8swap.dsk` (16 KB RBF image created on `/sd/os9/`) -> read/write
+    `/d0/swapok.txt` (`LIVE_SWAP_OK!`), duplicate mount rejected on `/d1` for
+    both `m8swap.dsk` and `boot.dsk`, `E$DevBsy` (`Error #250`) while CWD was
+    `/d0`, clean `mount -u /d0`, and `pcalc` status/mouse control verified.
+- **Host tests (`test/host/test_os9_m8.c`, `test/host/asm/mod_mouse.asm`):**
+  - **18/18 CTest passed (0 skipped, 0.40 s)**, including `/term` framebuffer
+    multi-line row verification, atomic mount failure & `E$BTyp` checks,
+    open-path/CWD/CXD `E$DevBsy`, `unlink mount` survival, `mod_mouse.os9`
+    (`SS.Mouse`/`SS.MsSig`/`SS.GIP`/`SS.Relea` + pointer sprite + Alt-release
+    unlatch), `BASIC09 #4K` + `GFX2` pixel check + `PACK` + `RunB`, `asm`,
+    `rename`/`edit`, `disasm`, and `os9_overlay_t`.
+
 ## M7: Audio, Serial `/t1`, RTC & Timers/Alarms
 
 2026-12-11. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico

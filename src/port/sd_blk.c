@@ -19,14 +19,20 @@
 
 /* ---- Static Core 1 FatFs objects (never on Core 1 stack, HW §2.3) ------ */
 
+/* Pool of SD_BLK_MAX_SLOTS + 1 static FILs enables atomic mount/swap without
+ * ever copying a FIL struct or closing the old image before the new one opens. */
+#define SD_BLK_FP_POOL (SD_BLK_MAX_SLOTS + 1u)
+
 typedef struct {
     bool     open;
     bool     read_only;
     uint32_t total_sectors;
-    FIL      fp;
+    int8_t   fp_idx;          /* index into s_fp_pool[], -1 if none */
     char     path[96];
 } sd_slot_t;
 
+static FIL       s_fp_pool[SD_BLK_FP_POOL];
+static bool      s_fp_used[SD_BLK_FP_POOL];
 static sd_slot_t s_slots[SD_BLK_MAX_SLOTS];
 static DIR       s_scan_dir;
 static FILINFO   s_scan_fno;
@@ -41,10 +47,15 @@ enum {
 };
 
 enum {
-    RPC_OP_READ  = 1u,
-    RPC_OP_WRITE = 2u,
-    RPC_OP_FLUSH = 3u,
+    RPC_OP_READ      = 1u,
+    RPC_OP_WRITE     = 2u,
+    RPC_OP_FLUSH     = 3u,
+    RPC_OP_MOUNT     = 4u,
+    RPC_OP_UNMOUNT   = 5u,
+    RPC_OP_LIST_IMGS = 6u,
 };
+
+#define SD_BLK_MAX_LIST 16u
 
 typedef struct {
     volatile uint32_t state;
@@ -53,6 +64,9 @@ typedef struct {
     bool              ok;
     uint32_t          lsn;
     uint8_t           buf[OS9_SECTOR_SIZE];
+    char              path[96];
+    unsigned          list_count;
+    char              list_paths[SD_BLK_MAX_LIST][96];
 } sd_rpc_t;
 
 static sd_rpc_t s_rpc;
@@ -77,31 +91,140 @@ static bool is_disk_image_name(const char *name) {
     return ends_with_ci(name, ".vhd") || ends_with_ci(name, ".dsk");
 }
 
+static bool streq_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int8_t alloc_fp_idx(void) {
+    for (unsigned i = 0; i < SD_BLK_FP_POOL; i++) {
+        if (!s_fp_used[i]) {
+            s_fp_used[i] = true;
+            return (int8_t)i;
+        }
+    }
+    return -1;
+}
+
+static void free_fp_idx(int8_t idx) {
+    if (idx >= 0 && (unsigned)idx < SD_BLK_FP_POOL) {
+        s_fp_used[idx] = false;
+    }
+}
+
+static void close_slot_file(unsigned slot) {
+    if (slot >= SD_BLK_MAX_SLOTS) return;
+    sd_slot_t *sl = &s_slots[slot];
+    if (sl->open && sl->fp_idx >= 0) {
+        FIL *fp = &s_fp_pool[sl->fp_idx];
+        if (!sl->read_only) {
+            (void)f_sync(fp);
+        }
+        (void)f_close(fp);
+        free_fp_idx(sl->fp_idx);
+    }
+    memset(sl, 0, sizeof(*sl));
+    sl->fp_idx = -1;
+}
+
+static void normalize_sd_path(const char *in, char out[96]) {
+    if (in == NULL || in[0] == '\0') {
+        out[0] = '\0';
+        return;
+    }
+    /* Strip optional OS-9 "/sd" prefix so both "/sd/os9/foo.dsk" and "/os9/foo.dsk" work. */
+    if ((in[0] == '/') &&
+        (in[1] == 's' || in[1] == 'S') &&
+        (in[2] == 'd' || in[2] == 'D') &&
+        (in[3] == '/' || in[3] == '\0')) {
+        in += 3;
+        if (in[0] == '\0') in = "/";
+    }
+    if (in[0] == '/') {
+        snprintf(out, 96u, "%.95s", in);
+    } else {
+        snprintf(out, 96u, "/os9/%.90s", in);
+    }
+}
+
+static bool path_open_in_other_slot(unsigned slot, const char *norm_path) {
+    for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
+        if (i == slot || !s_slots[i].open) continue;
+        if (streq_ci(s_slots[i].path, norm_path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void scan_dir_images(const char *dir_path, char paths[][96],
+                            unsigned max_imgs, unsigned *count) {
+    if (*count >= max_imgs || !s_fat_mounted) return;
+    if (f_opendir(&s_scan_dir, dir_path) != FR_OK) return;
+    while (*count < max_imgs &&
+           f_readdir(&s_scan_dir, &s_scan_fno) == FR_OK &&
+           s_scan_fno.fname[0] != '\0') {
+        if (s_scan_fno.fattrib & AM_DIR) continue;
+        if (!is_disk_image_name(s_scan_fno.fname)) continue;
+        int n;
+        if (strcmp(dir_path, "/") == 0) {
+            n = snprintf(paths[*count], 96u, "/%s", s_scan_fno.fname);
+        } else {
+            n = snprintf(paths[*count], 96u, "%s/%s", dir_path, s_scan_fno.fname);
+        }
+        /* L8: skip filenames that would be silently truncated. */
+        if (n > 0 && n < 96) {
+            (*count)++;
+        }
+    }
+    f_closedir(&s_scan_dir);
+}
+
+/* Atomically open `path` into a spare pool FIL first; only close the old slot
+ * file on success so a failed mount never drops an already-mounted disk (H2). */
 static bool open_slot_file(unsigned slot, const char *path) {
     if (slot >= SD_BLK_MAX_SLOTS || !s_fat_mounted) return false;
-    sd_slot_t *sl = &s_slots[slot];
-    memset(sl, 0, sizeof(*sl));
+    int8_t idx = alloc_fp_idx();
+    if (idx < 0) return false;
+    FIL *fp = &s_fp_pool[idx];
 
-    bool ro = false;
-    FRESULT fr = f_open(&sl->fp, path, FA_READ | FA_WRITE);
+    bool    ro = false;
+    FRESULT fr = f_open(fp, path, FA_READ | FA_WRITE);
     if (fr != FR_OK) {
+        /* If FatFs locked the file (FF_FS_LOCK duplicate open), do not bypass
+         * with read-only — fail cleanly so two FILs never alias one file (M2). */
+        if (fr == FR_LOCKED) {
+            free_fp_idx(idx);
+            return false;
+        }
         ro = true;
-        fr = f_open(&sl->fp, path, FA_READ);
+        fr = f_open(fp, path, FA_READ);
     }
     if (fr != FR_OK) {
+        free_fp_idx(idx);
         return false;
     }
 
-    FSIZE_t sz = f_size(&sl->fp);
+    FSIZE_t sz = f_size(fp);
     if (sz < (FSIZE_t)(4u * OS9_SECTOR_SIZE)) {
-        f_close(&sl->fp);
+        (void)f_close(fp);
+        free_fp_idx(idx);
         return false;
     }
 
+    /* New file opened & verified: now safely close any previous image in slot. */
+    close_slot_file(slot);
+
+    sd_slot_t *sl     = &s_slots[slot];
     sl->open          = true;
     sl->read_only     = ro;
     sl->total_sectors = (uint32_t)(sz / (FSIZE_t)OS9_SECTOR_SIZE);
-    snprintf(sl->path, sizeof(sl->path), "%s", path);
+    sl->fp_idx        = idx;
+    snprintf(sl->path, sizeof(sl->path), "%.95s", path);
     return true;
 }
 
@@ -131,6 +254,10 @@ static bool find_first_image_in_dir(const char *dir_path, char *out_path, size_t
 void sd_blk_core1_init(sd_blk_boot_t *out) {
     memset(out, 0, sizeof(*out));
     memset(s_slots, 0, sizeof(s_slots));
+    memset(s_fp_used, 0, sizeof(s_fp_used));
+    for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
+        s_slots[i].fp_idx = -1;
+    }
     s_rpc.state   = RPC_IDLE;
     s_fat_mounted = false;
 
@@ -204,14 +331,41 @@ bool sd_blk_core1_poll(void) {
     __dmb();
 
     bool ok = false;
-    if (s_rpc.slot < SD_BLK_MAX_SLOTS && s_slots[s_rpc.slot].open) {
+    if (s_rpc.op == RPC_OP_LIST_IMGS) {
+        s_rpc.list_count = 0u;
+        if (s_fat_mounted) {
+            scan_dir_images("/os9", s_rpc.list_paths, SD_BLK_MAX_LIST, &s_rpc.list_count);
+            scan_dir_images("/", s_rpc.list_paths, SD_BLK_MAX_LIST, &s_rpc.list_count);
+            ok = true;
+        }
+    } else if (s_rpc.op == RPC_OP_MOUNT) {
+        if (s_rpc.slot >= 1u && s_rpc.slot < SD_BLK_MAX_SLOTS && s_fat_mounted) {
+            static char norm[96];
+            normalize_sd_path(s_rpc.path, norm);
+            if (norm[0] != '\0' && !path_open_in_other_slot(s_rpc.slot, norm)) {
+                if (s_slots[s_rpc.slot].open &&
+                    streq_ci(s_slots[s_rpc.slot].path, norm)) {
+                    ok = true; /* same image already mounted in this slot */
+                } else {
+                    ok = open_slot_file(s_rpc.slot, norm);
+                }
+            }
+        }
+    } else if (s_rpc.op == RPC_OP_UNMOUNT) {
+        if (s_rpc.slot >= 1u && s_rpc.slot < SD_BLK_MAX_SLOTS) {
+            close_slot_file(s_rpc.slot);
+            ok = true;
+        }
+    } else if (s_rpc.slot < SD_BLK_MAX_SLOTS && s_slots[s_rpc.slot].open &&
+               s_slots[s_rpc.slot].fp_idx >= 0) {
         sd_slot_t *sl = &s_slots[s_rpc.slot];
+        FIL       *fp = &s_fp_pool[sl->fp_idx];
         if (s_rpc.op == RPC_OP_READ) {
             if (s_rpc.lsn < sl->total_sectors) {
                 FSIZE_t off = (FSIZE_t)s_rpc.lsn * (FSIZE_t)OS9_SECTOR_SIZE;
                 UINT br = 0u;
-                if (f_lseek(&sl->fp, off) == FR_OK &&
-                    f_read(&sl->fp, s_rpc.buf, OS9_SECTOR_SIZE, &br) == FR_OK &&
+                if (f_lseek(fp, off) == FR_OK &&
+                    f_read(fp, s_rpc.buf, OS9_SECTOR_SIZE, &br) == FR_OK &&
                     br == OS9_SECTOR_SIZE) {
                     ok = true;
                 }
@@ -220,14 +374,14 @@ bool sd_blk_core1_poll(void) {
             if (!sl->read_only && s_rpc.lsn < sl->total_sectors) {
                 FSIZE_t off = (FSIZE_t)s_rpc.lsn * (FSIZE_t)OS9_SECTOR_SIZE;
                 UINT bw = 0u;
-                if (f_lseek(&sl->fp, off) == FR_OK &&
-                    f_write(&sl->fp, s_rpc.buf, OS9_SECTOR_SIZE, &bw) == FR_OK &&
+                if (f_lseek(fp, off) == FR_OK &&
+                    f_write(fp, s_rpc.buf, OS9_SECTOR_SIZE, &bw) == FR_OK &&
                     bw == OS9_SECTOR_SIZE) {
                     ok = true;
                 }
             }
         } else if (s_rpc.op == RPC_OP_FLUSH) {
-            if (sl->read_only || f_sync(&sl->fp) == FR_OK) {
+            if (sl->read_only || f_sync(fp) == FR_OK) {
                 ok = true;
             }
         }
@@ -241,13 +395,7 @@ bool sd_blk_core1_poll(void) {
 
 void sd_blk_core1_shutdown(void) {
     for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
-        if (s_slots[i].open) {
-            if (!s_slots[i].read_only) {
-                (void)f_sync(&s_slots[i].fp);
-            }
-            (void)f_close(&s_slots[i].fp);
-            s_slots[i].open = false;
-        }
+        close_slot_file(i);
     }
     if (s_fat_mounted) {
         storage_unmount();
@@ -312,4 +460,46 @@ bool sd_blk_make_bdev(unsigned slot, os9_block_dev_t *out) {
     out->write_sector  = slot_write;
     out->flush         = slot_flush;
     return true;
+}
+
+void sd_blk_get_slot_info(unsigned slot, sd_blk_slot_info_t *out) {
+    if (out == NULL) return;
+    memset(out, 0, sizeof(*out));
+    if (slot >= SD_BLK_MAX_SLOTS) return;
+    __dmb();
+    out->mounted       = s_slots[slot].open;
+    out->read_only     = s_slots[slot].read_only;
+    out->total_sectors = s_slots[slot].total_sectors;
+    snprintf(out->path, sizeof(out->path), "%s", s_slots[slot].path);
+}
+
+bool sd_blk_mount_slot(unsigned slot, const char *path, os9_block_dev_t *out_bdev) {
+    if (slot < 1u || slot >= SD_BLK_MAX_SLOTS || path == NULL || path[0] == '\0') {
+        return false;
+    }
+    snprintf(s_rpc.path, sizeof(s_rpc.path), "%s", path);
+    if (!rpc_call(RPC_OP_MOUNT, (uint8_t)slot, 0u, NULL, NULL)) {
+        return false;
+    }
+    return sd_blk_make_bdev(slot, out_bdev);
+}
+
+bool sd_blk_unmount_slot(unsigned slot) {
+    if (slot < 1u || slot >= SD_BLK_MAX_SLOTS) {
+        return false;
+    }
+    return rpc_call(RPC_OP_UNMOUNT, (uint8_t)slot, 0u, NULL, NULL);
+}
+
+unsigned sd_blk_list_images(char paths[][96], unsigned max_imgs) {
+    if (paths == NULL || max_imgs == 0u) return 0u;
+    if (!rpc_call(RPC_OP_LIST_IMGS, 0u, 0u, NULL, NULL)) {
+        return 0u;
+    }
+    unsigned n = s_rpc.list_count;
+    if (n > max_imgs) n = max_imgs;
+    for (unsigned i = 0; i < n; i++) {
+        snprintf(paths[i], 96u, "%s", s_rpc.list_paths[i]);
+    }
+    return n;
 }

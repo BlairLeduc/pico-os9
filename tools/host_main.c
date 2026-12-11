@@ -389,29 +389,40 @@ int main(int argc, char **argv) {
         }
 
         if (!stdin_eof) {
-            struct pollfd pfd;
-            pfd.fd      = STDIN_FILENO;
-            pfd.events  = POLLIN;
-            pfd.revents = 0;
-            int timeout_ms = ran ? 0 : 16;
-            int pr = poll(&pfd, 1, timeout_ms);
-            if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
-                uint8_t buf[64];
-                ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
-                if (n > 0) {
-                    for (ssize_t j = 0; j < n; j++) {
-                        uint8_t ch = buf[j];
-                        if (ch == '\n') {
-                            ch = '\r';
-                        }
-                        os9_io_scf_feed(io, k, term_dev, ch);
-                    }
-                } else if (n == 0) {
-                    stdin_eof = true;
-                    os9_io_scf_feed_eof(io, k, term_dev);
+            size_t rx_cap  = sizeof(term_dev->rx_buf);
+            size_t rx_free = (term_dev->rx_count + 1u < rx_cap)
+                                 ? (rx_cap - 1u - term_dev->rx_count)
+                                 : 0u;
+            if (rx_free == 0u) {
+                if (!ran) {
+                    os9_kernel_tick(k);
                 }
-            } else if (!ran) {
-                os9_kernel_tick(k);
+            } else {
+                struct pollfd pfd;
+                pfd.fd      = STDIN_FILENO;
+                pfd.events  = POLLIN;
+                pfd.revents = 0;
+                int timeout_ms = ran ? 0 : 16;
+                int pr = poll(&pfd, 1, timeout_ms);
+                if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+                    uint8_t buf[64];
+                    size_t  want = (rx_free < sizeof(buf)) ? rx_free : sizeof(buf);
+                    ssize_t n    = read(STDIN_FILENO, buf, want);
+                    if (n > 0) {
+                        for (ssize_t j = 0; j < n; j++) {
+                            uint8_t ch = buf[j];
+                            if (ch == '\n') {
+                                ch = '\r';
+                            }
+                            os9_io_scf_feed(io, k, term_dev, ch);
+                        }
+                    } else if (n == 0) {
+                        stdin_eof = true;
+                        os9_io_scf_feed_eof(io, k, term_dev);
+                    }
+                } else if (!ran) {
+                    os9_kernel_tick(k);
+                }
             }
         } else if (!ran) {
             os9_kernel_tick(k);

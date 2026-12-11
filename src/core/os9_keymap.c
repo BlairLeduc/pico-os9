@@ -8,6 +8,13 @@ void os9_keymap_init(os9_keymap_t *km) {
     memset(km, 0, sizeof(*km));
 }
 
+void os9_keymap_clear_transient(os9_keymap_t *km) {
+    if (km == NULL) return;
+    km->ms_btn_a_held = false;
+    km->ms_btn_b_held = false;
+    km->kysns &= (uint8_t)(OS9_KYSNS_SHIFT | OS9_KYSNS_CTRL | OS9_KYSNS_ALT);
+}
+
 static void sync_mod_bits(os9_keymap_t *km) {
     uint8_t mods = 0u;
     if (km->shift_l || km->shift_r) mods |= OS9_KYSNS_SHIFT;
@@ -39,8 +46,9 @@ static uint8_t apply_vtio_alt(uint8_t ch) {
     return (uint8_t)(ch | 0x80u);
 }
 
-os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
-                                 bool kysns_mode) {
+os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
+                                    uint8_t code, bool kysns_mode,
+                                    bool mouse_mode) {
     if (km == NULL || state == 0u) {
         return res_none();
     }
@@ -79,9 +87,23 @@ os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
         return res_none();
 
     case OS9_PCKEY_ALT:
-        if (down)         km->alt = true;
-        else if (release) km->alt = false;
-        sync_mod_bits(km);
+        if (down) {
+            km->alt = true;
+            sync_mod_bits(km);
+            return res_none();
+        } else if (release) {
+            km->alt = false;
+            sync_mod_bits(km);
+            /* M4: release any latched mouse button if Alt is released first. */
+            if (km->ms_btn_a_held) {
+                km->ms_btn_a_held = false;
+                return res_hotkey(OS9_HOTKEY_MOUSE_BTN_A_UP);
+            }
+            if (km->ms_btn_b_held) {
+                km->ms_btn_b_held = false;
+                return res_hotkey(OS9_HOTKEY_MOUSE_BTN_B_UP);
+            }
+        }
         return res_none();
 
     case OS9_PCKEY_SYM:
@@ -109,7 +131,16 @@ os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
         else if (release) km->kysns &= (uint8_t)~sense_bit;
     }
 
+    /* M4: deliver mouse button releases even if Alt was released first. */
     if (release) {
+        if (code == OS9_PCKEY_ENTER && km->ms_btn_a_held) {
+            km->ms_btn_a_held = false;
+            return res_hotkey(OS9_HOTKEY_MOUSE_BTN_A_UP);
+        }
+        if (code == OS9_PCKEY_BS && km->ms_btn_b_held) {
+            km->ms_btn_b_held = false;
+            return res_hotkey(OS9_HOTKEY_MOUSE_BTN_B_UP);
+        }
         return res_none();
     }
     if (!down && !hold) {
@@ -142,10 +173,37 @@ os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
             return down ? res_hotkey(OS9_HOTKEY_MODE_80) : res_none();
         case 's': case 'S': case OS9_PCKEY_F5:
             return down ? res_hotkey(OS9_HOTKEY_STATUS_BAR) : res_none();
+        case 'm': case 'M':
+            return down ? res_hotkey(OS9_HOTKEY_MENU) : res_none();
         case OS9_PCKEY_UP:
-            return res_hotkey(OS9_HOTKEY_BKL_UP);
+            return res_hotkey(mouse_mode ? OS9_HOTKEY_MOUSE_UP : OS9_HOTKEY_BKL_UP);
         case OS9_PCKEY_DOWN:
-            return res_hotkey(OS9_HOTKEY_BKL_DOWN);
+            return res_hotkey(mouse_mode ? OS9_HOTKEY_MOUSE_DOWN : OS9_HOTKEY_BKL_DOWN);
+        case OS9_PCKEY_LEFT:
+            if (mouse_mode) return res_hotkey(OS9_HOTKEY_MOUSE_LEFT);
+            break;
+        case OS9_PCKEY_RIGHT:
+            if (mouse_mode) return res_hotkey(OS9_HOTKEY_MOUSE_RIGHT);
+            break;
+        case OS9_PCKEY_ENTER:
+            if (mouse_mode) {
+                if (down) {
+                    km->ms_btn_a_held = true;
+                    return res_hotkey(OS9_HOTKEY_MOUSE_BTN_A_DN);
+                }
+                return res_none();
+            }
+            break;
+        case OS9_PCKEY_BS:
+            /* M5: Alt+BS is Button B (Alt+Space is consumed by PicoCalc MCU, HW §6.3). */
+            if (mouse_mode) {
+                if (down) {
+                    km->ms_btn_b_held = true;
+                    return res_hotkey(OS9_HOTKEY_MOUSE_BTN_B_DN);
+                }
+                return res_none();
+            }
+            break;
         default:
             break;
         }
@@ -233,4 +291,9 @@ os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
     }
 
     return res_none();
+}
+
+os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
+                                 bool kysns_mode) {
+    return os9_keymap_feed_ex(km, state, code, kysns_mode, false);
 }

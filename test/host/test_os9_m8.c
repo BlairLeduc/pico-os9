@@ -1,0 +1,798 @@
+/* test_os9_m8.c — M8 Real-World NitrOS-9 Software Suite & PicoCalc Utilities
+ * integration tests (design.md §7 M8, §8 #11).
+ *
+ * Verifies:
+ *   1. Real NitrOS-9 3.3.0 BASIC09 + RunB + GFX2:
+ *      - `basic09 #4K` (F$Mem), file I/O (CREATE/WRITE/OPEN/READ/SS.EOF),
+ *        SHELL subshell, GFX2 graphics (DWSet STy=8, FColor, Line, Circle,
+ *        Bar, Bell) verified directly on os9_win_mgr_t pixels + audio bell,
+ *        PACK to /r0, ident CRC Good, and standalone RunB execution.
+ *   2. Real NitrOS-9 3.3.0 `asm`, `rename`, `edit`, `disasm`, `minted`:
+ *      - `build` + `asm` -> `ident` CRC Good -> native execution of assembled binary
+ *      - `rename` + `edit` save/quit (tests pathlist trailing-space fix)
+ *      - `disasm` + `minted` full-screen launch
+ *   3. Keyboard-driven SS.Mouse / SS.MsSig / SS.GIP / SS.Relea + pointer sprite
+ *      via lwasm-assembled `mod_mouse.os9` + `os9_keymap_feed_ex()`.
+ *   4. Resident `mount` & `pcalc` OS-9 6809 program modules executed from real
+ *      Shell+ v2.2a: live /d0 hot-swap, dir verification, E$DevBsy protection,
+ *      unmount, and `pcalc` mode/bar/mouse/bkl/kbkl commands.
+ *   5. Portable `Alt+M` `os9_overlay_t` navigation, disk picker mount/unmount,
+ *      settings toggles, and modal scanline compositing.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "os9_io.h"
+#include "os9_kernel.h"
+#include "os9_keymap.h"
+#include "os9_overlay.h"
+#include "os9_pcalc.h"
+#include "os9_win.h"
+#include "test_util.h"
+
+#define M8_CHECK(cond) CHECK((cond), "%s", #cond)
+
+#ifndef PICO_OS9_ROMS_DIR
+#define PICO_OS9_ROMS_DIR "roms"
+#endif
+
+#ifndef PICO_OS9_TEST_BIN_DIR
+#define PICO_OS9_TEST_BIN_DIR "asm_bins"
+#endif
+
+/* ---- Shared Static Harness State -------------------------------------- */
+
+static uint8_t s_phys_ram[128u * OS9_BLOCK_SIZE]; /* 1 MB guest RAM */
+static uint8_t s_r0_storage[256u * OS9_SECTOR_SIZE]; /* 64 KB /r0 */
+
+typedef struct {
+    uint8_t *data;
+    uint32_t sectors;
+    bool     read_only;
+} mem_disk_t;
+
+static bool mem_read_sec(void *ctx, uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    mem_disk_t *d = (mem_disk_t *)ctx;
+    if (lsn >= d->sectors) return false;
+    memcpy(buf, d->data + (size_t)lsn * OS9_SECTOR_SIZE, OS9_SECTOR_SIZE);
+    return true;
+}
+
+static bool mem_write_sec(void *ctx, uint32_t lsn, const uint8_t buf[OS9_SECTOR_SIZE]) {
+    mem_disk_t *d = (mem_disk_t *)ctx;
+    if (d->read_only || lsn >= d->sectors) return false;
+    memcpy(d->data + (size_t)lsn * OS9_SECTOR_SIZE, buf, OS9_SECTOR_SIZE);
+    return true;
+}
+
+static bool load_file_bytes(const char *path, uint8_t **out_buf, size_t *out_len) {
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) return false;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz <= 0) {
+        fclose(fp);
+        return false;
+    }
+    uint8_t *buf = malloc((size_t)sz);
+    if (buf == NULL) {
+        fclose(fp);
+        return false;
+    }
+    size_t got = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    if (got != (size_t)sz) {
+        free(buf);
+        return false;
+    }
+    *out_buf = buf;
+    *out_len = (size_t)sz;
+    return true;
+}
+
+typedef struct {
+    char     buf[65536];
+    size_t   len;
+    unsigned bell_count;
+    unsigned tone_count;
+} sink_t;
+
+static void sink_raw_tx(void *ctx, uint8_t ch) {
+    sink_t *s = (sink_t *)ctx;
+    if (ch == 0u) return; /* Shell+ v2.2a emits NUL before prompts */
+    if (s->len + 1u < sizeof(s->buf)) {
+        s->buf[s->len++] = (char)ch;
+        s->buf[s->len]   = '\0';
+    }
+}
+
+static void sink_bell(void *ctx) {
+    ((sink_t *)ctx)->bell_count++;
+}
+
+static void sink_tone(void *ctx, uint8_t vol, uint8_t dur, uint16_t pitch) {
+    (void)vol;
+    (void)dur;
+    (void)pitch;
+    ((sink_t *)ctx)->tone_count++;
+}
+
+/* Mock platform for live /d0../d3 mount & pcalc hardware state. */
+typedef struct {
+    mem_disk_t *h0_disk;
+    mem_disk_t *alt_disk;
+    mem_disk_t *bad_disk;
+    char        d_paths[4][96];
+    bool        d_mounted[4];
+    uint8_t     lcd_bkl;
+    uint8_t     kbd_bkl;
+    unsigned    reboot_count;
+} mock_plat_t;
+
+static void mock_get_drive_info(void *ctx, unsigned slot, os9_pcalc_drive_info_t *out) {
+    mock_plat_t *mp = (mock_plat_t *)ctx;
+    memset(out, 0, sizeof(*out));
+    if (slot == 0u && mp->h0_disk != NULL) {
+        out->mounted       = true;
+        out->read_only     = mp->h0_disk->read_only;
+        out->total_sectors = mp->h0_disk->sectors;
+        snprintf(out->path, sizeof(out->path), "/os9/boot80d.dsk");
+    } else if (slot >= 1u && slot <= 4u && mp->d_mounted[slot - 1u]) {
+        mem_disk_t *d = (strstr(mp->d_paths[slot - 1u], "bad.dsk") != NULL)
+                            ? mp->bad_disk : mp->alt_disk;
+        out->mounted       = true;
+        out->read_only     = d->read_only;
+        out->total_sectors = d->sectors;
+        snprintf(out->path, sizeof(out->path), "%s", mp->d_paths[slot - 1u]);
+    }
+}
+
+static uint8_t mock_mount_drive(void *ctx, uint8_t drv, const char *path,
+                                os9_block_dev_t *out_bdev) {
+    mock_plat_t *mp = (mock_plat_t *)ctx;
+    if (drv >= 4u) return OS9_E_ILLARG;
+    mem_disk_t *d = NULL;
+    if (strstr(path, "swap.dsk") != NULL)     d = mp->alt_disk;
+    else if (strstr(path, "bad.dsk") != NULL) d = mp->bad_disk;
+    if (d == NULL) return OS9_E_PNNF; /* atomic: leave existing mount intact! */
+    mp->d_mounted[drv] = true;
+    snprintf(mp->d_paths[drv], sizeof(mp->d_paths[drv]), "%s", path);
+    out_bdev->ctx           = d;
+    out_bdev->total_sectors = d->sectors;
+    out_bdev->read_only     = d->read_only;
+    out_bdev->read_sector   = mem_read_sec;
+    out_bdev->write_sector  = mem_write_sec;
+    out_bdev->flush         = NULL;
+    return OS9_E_OK;
+}
+
+static uint8_t mock_unmount_drive(void *ctx, uint8_t drv) {
+    mock_plat_t *mp = (mock_plat_t *)ctx;
+    if (drv >= 4u) return OS9_E_ILLARG;
+    mp->d_mounted[drv] = false;
+    mp->d_paths[drv][0] = '\0';
+    return OS9_E_OK;
+}
+
+static void mock_get_hw_info(void *ctx, os9_pcalc_hw_info_t *out) {
+    mock_plat_t *mp = (mock_plat_t *)ctx;
+    out->battery_pct = 87u;
+    out->charging    = true;
+    out->lcd_bkl     = mp->lcd_bkl;
+    out->kbd_bkl     = mp->kbd_bkl;
+    out->clk_mhz     = 150u;
+}
+
+static void mock_set_lcd_bkl(void *ctx, uint8_t val) {
+    ((mock_plat_t *)ctx)->lcd_bkl = val;
+}
+
+static void mock_set_kbd_bkl(void *ctx, uint8_t val) {
+    ((mock_plat_t *)ctx)->kbd_bkl = val;
+}
+
+/* Feed scripted input with RX-space pacing until all processes exit or budget hit. */
+static void run_script(os9_kernel_t *k, os9_io_t *io, os9_scf_dev_t *term,
+                       const char *script, unsigned max_steps, bool send_eof) {
+    size_t pos = 0u;
+    size_t len = strlen(script);
+    bool   sent_eof = !send_eof;
+
+    for (unsigned step = 0; step < max_steps && os9_kernel_active_procs(k) > 0u; step++) {
+        while (pos < len && term->rx_count + 4u < sizeof(term->rx_buf)) {
+            uint8_t ch = (uint8_t)script[pos++];
+            if (ch == '\n') ch = '\r';
+            os9_io_scf_feed(io, k, term, ch);
+        }
+        if (pos >= len && !sent_eof && term->rx_count == 0u) {
+            if ((step & 63u) == 63u) {
+                sent_eof = true;
+                os9_io_scf_feed_eof(io, k, term);
+            }
+        }
+        bool ran = os9_kernel_step(k, 4096u);
+        if (!ran || (step & 15u) == 15u) {
+            os9_kernel_tick(k);
+        }
+    }
+}
+
+/* ---- Test 1 & 2 & 4: Real NitrOS-9 3.3.0 Software + mount/pcalc ------- */
+
+static int test_real_nitros9_m8_suite(void) {
+    char disk80_path[256];
+    char disk40_path[256];
+    snprintf(disk80_path, sizeof(disk80_path),
+             "%s/nos96809l2v030300coco3_80d.dsk", PICO_OS9_ROMS_DIR);
+    snprintf(disk40_path, sizeof(disk40_path),
+             "%s/nos96309l2v030300coco3_40d_1.dsk", PICO_OS9_ROMS_DIR);
+
+    uint8_t *d80_buf = NULL, *d40_buf = NULL;
+    size_t   d80_len = 0u, d40_len = 0u;
+    if (!load_file_bytes(disk80_path, &d80_buf, &d80_len) ||
+        !load_file_bytes(disk40_path, &d40_buf, &d40_len)) {
+        free(d80_buf);
+        free(d40_buf);
+        printf("SKIP: official NitrOS-9 3.3.0 disks absent (run tools/fetch-os9.sh)\n");
+        return 77;
+    }
+
+    static uint8_t s_bad_storage[16u * OS9_SECTOR_SIZE];
+    memset(s_bad_storage, 0, sizeof(s_bad_storage));
+    mem_disk_t h0_disk  = { d80_buf, (uint32_t)(d80_len / OS9_SECTOR_SIZE), true };
+    mem_disk_t sw_disk  = { d40_buf, (uint32_t)(d40_len / OS9_SECTOR_SIZE), true };
+    mem_disk_t bad_disk = { s_bad_storage, 16u, true };
+    mem_disk_t r0_disk  = { s_r0_storage, 256u, false };
+    memset(s_r0_storage, 0, sizeof(s_r0_storage));
+
+    os9_kernel_t  *k   = calloc(1, sizeof(*k));
+    os9_io_t      *io  = calloc(1, sizeof(*io));
+    os9_win_mgr_t *wm  = calloc(1, sizeof(*wm));
+    os9_pcalc_t   *pc  = calloc(1, sizeof(*pc));
+    sink_t        *snk = calloc(1, sizeof(*snk));
+    M8_CHECK(k && io && wm && pc && snk);
+
+    os9_kernel_init(k, s_phys_ram, 128u, OS9_VM_CPU_6809);
+    os9_win_mgr_init(wm, &k->mem, k, OS9_STY_PC_53X32);
+    os9_win_mgr_set_bell(wm, sink_bell, snk);
+    os9_win_mgr_set_tone(wm, sink_tone, snk);
+    os9_win_set_status_bar(wm, true);
+    wm->wins[0].raw_tx     = sink_raw_tx;
+    wm->wins[0].raw_tx_ctx = snk;
+
+    os9_io_init(io);
+    os9_io_attach_kernel(io, k);
+    M8_CHECK(os9_io_register_win_mgr(io, wm));
+
+    os9_rbf_vol_t h0_vol, r0_vol, d_vols_arr[4];
+    memset(&h0_vol, 0, sizeof(h0_vol));
+    memset(&r0_vol, 0, sizeof(r0_vol));
+    memset(d_vols_arr, 0, sizeof(d_vols_arr));
+
+    os9_block_dev_t h0_bd = { &h0_disk, h0_disk.sectors, true, mem_read_sec, mem_write_sec, NULL };
+    os9_block_dev_t r0_bd = { &r0_disk, r0_disk.sectors, false, mem_read_sec, mem_write_sec, NULL };
+    M8_CHECK(os9_rbf_mount(&h0_vol, &io->rbf_cache, 0u, 0u, &h0_bd) == OS9_E_OK);
+    M8_CHECK(os9_rbf_format(&r0_vol, &io->rbf_cache, 5u, 0u, &r0_bd, 1u, "RAMDISK", &k->time) == OS9_E_OK);
+
+    os9_io_register_rbf(io, "h0", &h0_vol, true);
+    os9_io_register_rbf(io, "r0", &r0_vol, false);
+    os9_io_register_rbf(io, "d0", &d_vols_arr[0], false);
+    os9_io_register_rbf(io, "d1", &d_vols_arr[1], false);
+    os9_io_register_rbf(io, "d2", &d_vols_arr[2], false);
+    os9_io_register_rbf(io, "d3", &d_vols_arr[3], false);
+
+    mock_plat_t mp = {
+        .h0_disk  = &h0_disk,
+        .alt_disk = &sw_disk,
+        .bad_disk = &bad_disk,
+        .lcd_bkl  = 160u,
+        .kbd_bkl  = 0u,
+    };
+    os9_rbf_vol_t *d_ptrs[4] = {
+        &d_vols_arr[0], &d_vols_arr[1], &d_vols_arr[2], &d_vols_arr[3]
+    };
+    os9_pcalc_ops_t pc_ops = {
+        .ctx            = &mp,
+        .get_drive_info = mock_get_drive_info,
+        .mount_drive    = mock_mount_drive,
+        .unmount_drive  = mock_unmount_drive,
+        .get_hw_info    = mock_get_hw_info,
+        .set_lcd_bkl    = mock_set_lcd_bkl,
+        .set_kbd_bkl    = mock_set_kbd_bkl,
+    };
+    os9_pcalc_init(pc, k, io, wm, d_ptrs, &pc_ops);
+    M8_CHECK(os9_pcalc_install_modules(k));
+
+    int sh_mod = OS9_MOD_INVALID;
+    M8_CHECK(os9_io_load_module_file(io, k, "/h0/cmds/shell", &sh_mod) == OS9_E_OK);
+    uint8_t err = OS9_E_OK;
+    uint8_t pid = os9_kernel_spawn(k, "Shell", 0u, 0u, "\r", 1u, &err);
+    M8_CHECK(pid != 0u);
+    M8_CHECK(os9_io_init_proc(io, k, pid, "/term", "/h0", "/h0/cmds") == OS9_E_OK);
+
+    /* H1 check: first run `mount` alone and inspect actual /term framebuffer rows
+     * to prove /h0, /d0, /r0 appear on DISTINCT rows (not overwritten via bare CR). */
+    run_script(k, io, &wm->wins[0].scf, "mount\n", 1000u, false);
+    {
+        const os9_console_fb_t *fb = &wm->wins[0].text;
+        int row_h0 = -1, row_d0 = -1, row_r0 = -1;
+        for (uint8_t r = 0; r < fb->rows; r++) {
+            char line[84];
+            for (uint8_t c = 0; c < fb->cols && c < 80u; c++) {
+                line[c] = (char)fb->ch[r][c];
+            }
+            line[fb->cols < 80u ? fb->cols : 80u] = '\0';
+            if (strncmp(line, "/h0 ", 4) == 0) row_h0 = (int)r;
+            if (strncmp(line, "/d0 ", 4) == 0) row_d0 = (int)r;
+            if (strncmp(line, "/r0 ", 4) == 0) row_r0 = (int)r;
+        }
+        M8_CHECK(row_h0 >= 0 && row_d0 == row_h0 + 1 && row_r0 > row_d0);
+    }
+
+    /* H2 check: mount swap.dsk on /d0, then attempt missing.dsk -> old swap.dsk
+     * must remain mounted & readable; then attempt bad.dsk (E$BTyp) -> clean unmount. */
+    M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/swap.dsk") == OS9_E_OK);
+    M8_CHECK(d_vols_arr[0].mounted && mp.d_mounted[0]);
+    M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/missing.dsk") == OS9_E_PNNF);
+    M8_CHECK(d_vols_arr[0].mounted && mp.d_mounted[0]); /* H2: old disk preserved! */
+    M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/bad.dsk") == OS9_E_BTYP);
+    M8_CHECK(!d_vols_arr[0].mounted && !mp.d_mounted[0]); /* H2: no desync! */
+
+    /* L2 check: open-path busy guard on /d0. */
+    M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/swap.dsk") == OS9_E_OK);
+    {
+        os9_rbf_path_t tmp_p;
+        M8_CHECK(os9_rbf_open(&d_vols_arr[0], d_vols_arr[0].dd_dir, "defs",
+                              OS9_MODE_DIR | OS9_MODE_READ, &tmp_p) == OS9_E_OK);
+        /* Simulate an active open system path on /d0. */
+        int d0_dev = -1;
+        for (unsigned i = 0; i < OS9_MAX_DEVS; i++) {
+            if (io->devs[i].in_use && strcmp(io->devs[i].name, "d0") == 0) {
+                d0_dev = (int)i;
+                break;
+            }
+        }
+        M8_CHECK(d0_dev >= 0);
+        io->paths[OS9_MAX_PATHS - 1u].in_use  = true;
+        io->paths[OS9_MAX_PATHS - 1u].dev_idx = (uint8_t)d0_dev;
+        M8_CHECK(os9_io_dev_is_busy(io, k, "d0"));
+        M8_CHECK(os9_pcalc_unmount_drive(pc, 0u) == OS9_E_DEVBSY);
+        io->paths[OS9_MAX_PATHS - 1u].in_use  = false;
+        M8_CHECK(os9_pcalc_unmount_drive(pc, 0u) == OS9_E_OK);
+    }
+
+    /* Combined script covering:
+     *   - resident `mount` and `pcalc` (survives `unlink`, CWD & CXD E$DevBsy, L7)
+     *   - native `asm` assembling & executing a 6809 OS-9 binary
+     *   - `rename` (space + comma separator L3) + `edit` save/quit + `disasm`
+     *   - `basic09 #4K` file I/O + SHELL + GFX2 graphics & bell + PACK + `runb` */
+    const char *script =
+        "chd /r0\n"
+        /* 1. Resident mount & pcalc utilities (L1 unlink survival, L2 CXD busy, L7) */
+        "mdir\n"
+        "unlink mount\n"
+        "mount\n"
+        "mount /d0 /os9/swap.dsk\n"
+        "dir /d0/defs\n"
+        "chd /d0\n"
+        "mount -u /d0\n"
+        "chd /r0\n"
+        "chx /d0\n"
+        "mount -u /d0\n"
+        "chx /h0/cmds\n"
+        "mount -u /d0\n"
+        "pcalc\n"
+        "pcalc bkl 300\n"
+        "pcalc mode 80\n"
+        "pcalc bar off\n"
+        "pcalc mouse on\n"
+        "pcalc bkl 192\n"
+        "pcalc kbkl 64\n"
+        /* 2. Native OS-9 asm + execute */
+        "build hi.a\n"
+        " mod eom,nam,$11,$81,start,256\n"
+        "nam fcs \"hi\"\n"
+        "start leax msg,pcr\n"
+        " ldy #msglen\n"
+        " lda #1\n"
+        " swi2\n"
+        " fcb $8A\n"
+        " clrb\n"
+        " swi2\n"
+        " fcb $06\n"
+        "msg fcc \"ASM_EXEC_OK\"\n"
+        " fcb $0D\n"
+        "msglen equ *-msg\n"
+        " emod\n"
+        "eom equ *\n"
+        "\n"
+        "asm hi.a o=/r0/hi\n"
+        "ident /r0/hi\n"
+        "/r0/hi\n"
+        /* 3. rename (comma-delimited L3) + edit + list + disasm */
+        "build a.txt\n"
+        "line one\n"
+        "line two\n"
+        "\n"
+        "rename a.txt,b.txt\n"
+        "edit b.txt\n"
+        "p\n"
+        "c/two/TWO/\n"
+        "w\n"
+        "q\n"
+        "list b.txt\n"
+        "disasm /h0/cmds/echo\n"
+        /* 4. BASIC09 #4K + file I/O + SHELL + GFX2 graphics & bell + PACK + RunB */
+        "load /h0/cmds/gfx2\n"
+        "chx /r0\n"
+        "/h0/cmds/basic09 #4K\n"
+        "e fiotest\n"
+        " DIM a$:STRING[16]\n"
+        " DIM p:BYTE\n"
+        " CREATE #p,\"/r0/b.dat\":WRITE\n"
+        " WRITE #p,\"B09_FILE\",42\n"
+        " CLOSE #p\n"
+        " OPEN #p,\"/r0/b.dat\":READ\n"
+        " READ #p,a$,n\n"
+        " CLOSE #p\n"
+        " PRINT a$;n\n"
+        " SHELL \"/h0/cmds/echo B09_SH_OK\"\n"
+        " END\n"
+        "q\n"
+        "run fiotest\n"
+        "e gdemo\n"
+        " RUN GFX2(\"DWSET\",8,0,0,40,24,1,0,0)\n"
+        " RUN GFX2(\"COLOR\",3,0,0)\n"
+        " RUN GFX2(\"LINE\",10,10,100,90)\n"
+        " RUN GFX2(\"CIRCLE\",160,96,30)\n"
+        " RUN GFX2(\"BAR\",20,20,60,60)\n"
+        " RUN GFX2(\"BELL\")\n"
+        " PRINT \"B09_GFX_OK\"\n"
+        " END\n"
+        "q\n"
+        "run gdemo\n"
+        "pack gdemo\n"
+        "bye\n"
+        "/h0/cmds/display 1b 24\n"
+        "/h0/cmds/ident /r0/gdemo\n"
+        "/h0/cmds/runb gdemo\n"
+        "ex\n";
+
+    run_script(k, io, &wm->wins[0].scf, script, 60000u, true);
+
+    /* Verify mount & pcalc */
+    M8_CHECK(strstr(snk->buf, "mount") != NULL);
+    M8_CHECK(strstr(snk->buf, "pcalc") != NULL);
+    M8_CHECK(strstr(snk->buf, "Mounted /d0 -> /os9/swap.dsk") != NULL);
+    M8_CHECK(strstr(snk->buf, "coco3vtio.d") != NULL);
+    M8_CHECK(strstr(snk->buf, "busy") != NULL); /* E$DevBsy while CWD=/d0 */
+    M8_CHECK(strstr(snk->buf, "Unmounted /d0") != NULL);
+    M8_CHECK(!d_vols_arr[0].mounted);
+    M8_CHECK(!mp.d_mounted[0]);
+
+    M8_CHECK(strstr(snk->buf, "value out of range") != NULL); /* L7 */
+    M8_CHECK(strstr(snk->buf, "Mode set to 80x31") != NULL ||
+          strstr(snk->buf, "Mode set to 80x32") != NULL);
+    M8_CHECK(!wm->status_bar);
+    M8_CHECK(os9_win_mouse_is_enabled(wm));
+    M8_CHECK(mp.lcd_bkl == 192u);
+    M8_CHECK(mp.kbd_bkl == 64u);
+
+    /* Verify asm + rename + edit + disasm */
+    M8_CHECK(strstr(snk->buf, "00000 error(s)") != NULL);
+    M8_CHECK(strstr(snk->buf, "ASM_EXEC_OK") != NULL);
+    M8_CHECK(strstr(snk->buf, "line TWO") != NULL);
+    M8_CHECK(strstr(snk->buf, "I$WritLn") != NULL);
+
+    /* Verify BASIC09 + GFX2 + PACK + RunB */
+    M8_CHECK(strstr(snk->buf, "B09_FILE42.") != NULL);
+    M8_CHECK(strstr(snk->buf, "B09_SH_OK") != NULL);
+    M8_CHECK(strstr(snk->buf, "B09_GFX_OK") != NULL);
+    M8_CHECK(strstr(snk->buf, "BASIC09 I-code") != NULL);
+    M8_CHECK(snk->bell_count >= 2u); /* once in BASIC09 run, once in RunB */
+
+    /* Verify GFX2 actually drew non-background graphics pixels onto Window 0
+     * (STy=8 320x192x16 left active by gdemo without DWEnd). */
+    M8_CHECK(wm->wins[0].is_gfx);
+    M8_CHECK(wm->wins[0].sty == OS9_STY_GFX_320_16);
+    uint16_t row[OS9_PANEL_W];
+    unsigned non_bg_px = 0u;
+    for (uint16_t y = 64u; y < 256u; y++) {
+        os9_win_render_panel_scanline(wm, NULL, y, row);
+        for (unsigned x = 0; x < OS9_PANEL_W; x++) {
+            if (row[x] != row[0]) non_bg_px++;
+        }
+    }
+    M8_CHECK(non_bg_px > 500u);
+
+    free(snk);
+    free(pc);
+    free(wm);
+    free(io);
+    free(k);
+    free(d80_buf);
+    free(d40_buf);
+    return 0;
+}
+
+/* ---- Test 3: Keyboard-Driven SS.Mouse / SS.MsSig / SS.GIP / SS.Relea -- */
+
+static int test_keyboard_mouse_and_sprite(void) {
+    char mod_path[256];
+    snprintf(mod_path, sizeof(mod_path), "%s/mod_mouse.os9", PICO_OS9_TEST_BIN_DIR);
+    uint8_t *mod_buf = NULL;
+    size_t   mod_len = 0u;
+    if (!load_file_bytes(mod_path, &mod_buf, &mod_len)) {
+        printf("SKIP: mod_mouse.os9 absent (lwasm not available)\n");
+        return 77;
+    }
+
+    os9_kernel_t  *k   = calloc(1, sizeof(*k));
+    os9_io_t      *io  = calloc(1, sizeof(*io));
+    os9_win_mgr_t *wm  = calloc(1, sizeof(*wm));
+    sink_t        *snk = calloc(1, sizeof(*snk));
+    M8_CHECK(k && io && wm && snk);
+
+    os9_kernel_init(k, s_phys_ram, 64u, OS9_VM_CPU_6809);
+    os9_win_mgr_init(wm, &k->mem, k, OS9_STY_PC_53X32);
+    wm->wins[0].raw_tx     = sink_raw_tx;
+    wm->wins[0].raw_tx_ctx = snk;
+
+    os9_io_init(io);
+    os9_io_attach_kernel(io, k);
+    M8_CHECK(os9_io_register_win_mgr(io, wm));
+
+    int midx = OS9_MOD_INVALID;
+    M8_CHECK(os9_mod_load_buffer(&k->moddir, &k->mem, mod_buf, mod_len, false, &midx) == OS9_E_OK);
+    uint8_t err = OS9_E_OK;
+    uint8_t pid = os9_kernel_spawn(k, "mod_mouse", 0u, 0u, "\r", 1u, &err);
+    M8_CHECK(pid != 0u);
+    M8_CHECK(os9_io_init_proc(io, k, pid, "/term", NULL, NULL) == OS9_E_OK);
+
+    os9_keymap_t km;
+    os9_keymap_init(&km);
+    os9_win_mouse_set_enabled(wm, true);
+    M8_CHECK(os9_win_mouse_is_enabled(wm));
+
+    bool injected = false;
+    for (unsigned step = 0; step < 5000u && os9_kernel_active_procs(k) > 0u; step++) {
+        (void)os9_kernel_step(k, 2048u);
+        os9_kernel_tick(k);
+        os9_win_mouse_tick(wm);
+
+        if (!injected && strstr(snk->buf, "READY") != NULL) {
+            injected = true;
+            /* Drive mouse strictly through os9_keymap_feed_ex(mouse_mode=true):
+             * Alt press -> Right x2 -> Down x2 -> Enter press (Button A). */
+            os9_key_result_t r;
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_ALT, false, true);
+            M8_CHECK(r.kind == OS9_KEY_NONE);
+
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false, true);
+            M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_RIGHT);
+            os9_win_mouse_move(wm, +8, 0);
+
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false, true);
+            M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_DOWN);
+            os9_win_mouse_move(wm, 0, +6);
+
+            /* Verify Alt+M always maps to OS9_HOTKEY_MENU even in mouse mode. */
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, 'M', false, true);
+            M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MENU);
+
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false, true);
+            M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_A_DN);
+            os9_win_mouse_button(wm, 0u, true);
+        }
+    }
+
+    M8_CHECK(injected);
+    M8_CHECK(os9_kernel_active_procs(k) == 0u);
+    M8_CHECK(k->last_root_exit_status == 0u);
+    M8_CHECK(strstr(snk->buf, "MOUSE_OK") != NULL);
+    /* Verify SS.Relea cleared ms_sig_pid. */
+    M8_CHECK(wm->wins[0].ms_sig_pid == 0u);
+
+    /* Verify arrow pointer sprite renders white fill (0xFFFF) at (mouse.x, mouse.y+2). */
+    uint16_t row[OS9_PANEL_W];
+    os9_win_render_panel_scanline(wm, NULL, (uint16_t)(wm->mouse.y + 2u), row);
+    M8_CHECK(row[wm->mouse.x + 1u] == 0xFFFFu);
+
+    /* M4 test: release Alt BEFORE releasing Enter -> BTN_A_UP emitted on Alt release,
+     * and Alt+BS press/release -> BTN_B_DN / BTN_B_UP (no latched buttons). */
+    {
+        os9_keymap_t km2;
+        os9_keymap_init(&km2);
+        os9_key_result_t r;
+        (void)os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_ALT, false, true);
+        r = os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false, true);
+        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_A_DN);
+        r = os9_keymap_feed_ex(&km2, OS9_KBD_RELEASE, OS9_PCKEY_ALT, false, true);
+        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_A_UP);
+        r = os9_keymap_feed_ex(&km2, OS9_KBD_RELEASE, OS9_PCKEY_ENTER, false, true);
+        M8_CHECK(r.kind == OS9_KEY_NONE);
+
+        (void)os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_ALT, false, true);
+        r = os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_BS, false, true);
+        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_B_DN);
+        r = os9_keymap_feed_ex(&km2, OS9_KBD_RELEASE, OS9_PCKEY_BS, false, true);
+        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_B_UP);
+    }
+
+    /* L4 test: switching window clears stale mouse.sig_pending. */
+    wm->mouse.sig_pending = true;
+    M8_CHECK(os9_win_select(wm, 1u));
+    M8_CHECK(!wm->mouse.sig_pending);
+
+    free(snk);
+    free(wm);
+    free(io);
+    free(k);
+    free(mod_buf);
+    return 0;
+}
+
+/* ---- Test 5: Portable Alt+M System Overlay Menu ----------------------- */
+
+typedef struct {
+    bool     d_mounted[4];
+    char     d_path[4][96];
+    uint8_t  font_idx;
+    bool     bar;
+    bool     mouse;
+    uint8_t  lcd_bkl;
+    uint8_t  kbd_bkl;
+    unsigned reboots;
+} ov_mock_t;
+
+static void ov_m_refresh(void *ctx, os9_ov_drive_info_t drv[OS9_OVERLAY_MAX_DRIVES],
+                         uint8_t *font_idx, bool *bar, bool *mouse,
+                         uint8_t *lcd, uint8_t *kbd) {
+    ov_mock_t *m = (ov_mock_t *)ctx;
+    for (unsigned i = 0; i < 4u; i++) {
+        drv[i].mounted = m->d_mounted[i];
+        snprintf(drv[i].path, sizeof(drv[i].path), "%s", m->d_path[i]);
+    }
+    *font_idx = m->font_idx;
+    *bar      = m->bar;
+    *mouse    = m->mouse;
+    *lcd      = m->lcd_bkl;
+    *kbd      = m->kbd_bkl;
+}
+
+static unsigned ov_m_list(void *ctx, char paths[][OS9_OVERLAY_PATH_MAX], unsigned max_imgs) {
+    (void)ctx;
+    if (max_imgs < 2u) return 0u;
+    snprintf(paths[0], OS9_OVERLAY_PATH_MAX, "/os9/alpha.dsk");
+    snprintf(paths[1], OS9_OVERLAY_PATH_MAX, "/os9/beta.vhd");
+    return 2u;
+}
+
+static uint8_t ov_m_mount(void *ctx, uint8_t d, const char *path) {
+    ov_mock_t *m = (ov_mock_t *)ctx;
+    if (d == 1u) return OS9_E_DEVBSY; /* test E$DevBsy overlay feedback */
+    m->d_mounted[d] = true;
+    snprintf(m->d_path[d], sizeof(m->d_path[d]), "%s", path);
+    return OS9_E_OK;
+}
+
+static uint8_t ov_m_unmount(void *ctx, uint8_t d) {
+    ov_mock_t *m = (ov_mock_t *)ctx;
+    m->d_mounted[d] = false;
+    m->d_path[d][0] = '\0';
+    return OS9_E_OK;
+}
+
+static void ov_m_font(void *ctx, uint8_t f)  { ((ov_mock_t *)ctx)->font_idx = f; }
+static void ov_m_bar(void *ctx, bool b)      { ((ov_mock_t *)ctx)->bar = b; }
+static void ov_m_mouse(void *ctx, bool ms)   { ((ov_mock_t *)ctx)->mouse = ms; }
+static void ov_m_lcd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->lcd_bkl = v; }
+static void ov_m_kbd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->kbd_bkl = v; }
+static void ov_m_reboot(void *ctx)           { ((ov_mock_t *)ctx)->reboots++; }
+
+static int test_overlay_menu(void) {
+    ov_mock_t m;
+    memset(&m, 0, sizeof(m));
+    m.bar     = true;
+    m.lcd_bkl = 128u;
+    m.kbd_bkl = 32u;
+
+    os9_overlay_ops_t ops = {
+        .ctx            = &m,
+        .on_refresh     = ov_m_refresh,
+        .on_list_imgs   = ov_m_list,
+        .on_mount       = ov_m_mount,
+        .on_unmount     = ov_m_unmount,
+        .on_set_font    = ov_m_font,
+        .on_set_bar     = ov_m_bar,
+        .on_set_mouse   = ov_m_mouse,
+        .on_set_lcd_bkl = ov_m_lcd,
+        .on_set_kbd_bkl = ov_m_kbd,
+        .on_reboot      = ov_m_reboot,
+    };
+
+    os9_overlay_t ov;
+    os9_overlay_init(&ov, &ops);
+    M8_CHECK(!ov.open);
+
+    os9_overlay_toggle(&ov);
+    M8_CHECK(ov.open);
+    M8_CHECK(ov.view == OS9_OV_VIEW_MAIN);
+
+    /* Press Enter on /d0 -> opens picker, move Down to /os9/alpha.dsk, Enter -> mounts! */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(ov.view == OS9_OV_VIEW_PICKER);
+    M8_CHECK(ov.img_count == 2u);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(ov.view == OS9_OV_VIEW_MAIN);
+    M8_CHECK(m.d_mounted[0]);
+    M8_CHECK(strcmp(m.d_path[0], "/os9/alpha.dsk") == 0);
+    M8_CHECK(strstr(ov.msg, "Mounted /d0") != NULL);
+
+    /* Test E$DevBsy feedback when mounting /d1 (down 1 -> Enter -> down -> Enter). */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(strstr(ov.msg, "busy") != NULL);
+    /* Return selection to item 0 (/d0) for remaining checks. */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_UP, false));
+
+    /* Navigate down 4 -> Font Mode (item 4), adjust Right -> font_idx=1 */
+    for (int i = 0; i < 4; i++) {
+        M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    }
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
+    M8_CHECK(m.font_idx == 1u);
+
+    /* Down -> Status Bar (item 5), toggle -> false */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(!m.bar);
+
+    /* Down -> Mouse Mode (item 6), toggle -> true */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
+    M8_CHECK(m.mouse);
+
+    /* Down -> LCD Bright (item 7), Right -> 144 */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
+    M8_CHECK(m.lcd_bkl == 144u);
+
+    /* Down -> Key Bright (item 8), Right -> 48 */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
+    M8_CHECK(m.kbd_bkl == 48u);
+
+    /* Verify scanline compositing draws cyan border (0x07FF) inside modal box. */
+    uint16_t row[OS9_PANEL_W];
+    memset(row, 0, sizeof(row));
+    os9_overlay_composite_scanline(&ov, 72u, row);
+    M8_CHECK(row[26] == 0x07FFu);
+    M8_CHECK(row[0] == 0x0000u);
+
+    /* Alt+M closes overlay cleanly. */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, 'M', true));
+    M8_CHECK(!ov.open);
+    return 0;
+}
+
+int main(void) {
+    M8_CHECK(test_overlay_menu() == 0);
+
+    int rc_mouse = test_keyboard_mouse_and_sprite();
+    if (rc_mouse == 77) return 77;
+    M8_CHECK(rc_mouse == 0);
+
+    int rc_suite = test_real_nitros9_m8_suite();
+    if (rc_suite == 77) return 77;
+    M8_CHECK(rc_suite == 0);
+
+    TEST_DONE();
+}

@@ -1,0 +1,441 @@
+/* os9_pcalc.c — PicoCalc-aware OS-9 utilities (`mount`, `pcalc`) & control
+ * dispatcher (OS9_SS_PCALC $C0; design.md §7 M8).
+ */
+#include "os9_pcalc.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- Embedded 6809 OS-9 Program Modules (src/core/mods) --------------- */
+
+/* Concatenated mount (149 B) + pcalc (149 B) assembled with `lwasm --format=os9`
+ * from src/core/mods/mount.asm and src/core/mods/pcalc.asm. Loaded in one
+ * os9_mod_load_buffer(..., resident=true) call sharing a single 8 KB block. */
+static const uint8_t s_pcalc_bundle[298] = {
+    0x87u, 0xCDu, 0x00u, 0x95u, 0x00u, 0x0Du, 0x11u, 0x81u, 0xBDu, 0x00u, 0x19u, 0x06u,
+    0x00u, 0x6Du, 0x6Fu, 0x75u, 0x6Eu, 0xF4u, 0x01u, 0x6Du, 0x6Fu, 0x75u, 0x6Eu, 0x74u,
+    0x20u, 0x31u, 0xC4u, 0x34u, 0x16u, 0x30u, 0x8Cu, 0xF3u, 0xC6u, 0x06u, 0xA6u, 0x80u,
+    0xA7u, 0xA0u, 0x5Au, 0x26u, 0xF9u, 0x35u, 0x16u, 0x10u, 0x83u, 0x00u, 0x96u, 0x23u,
+    0x03u, 0xCCu, 0x00u, 0x96u, 0x4Du, 0x26u, 0x03u, 0x5Du, 0x27u, 0x0Du, 0xA6u, 0x80u,
+    0x81u, 0x0Du, 0x27u, 0x07u, 0xA7u, 0xA0u, 0x83u, 0x00u, 0x01u, 0x26u, 0xF3u, 0x86u,
+    0x0Du, 0xA7u, 0xA4u, 0x30u, 0xC4u, 0x33u, 0xC9u, 0x00u, 0xA0u, 0x10u, 0x8Eu, 0x02u,
+    0x00u, 0x86u, 0x01u, 0xC6u, 0xC0u, 0x10u, 0x3Fu, 0x8Du, 0x34u, 0x05u, 0x10u, 0x8Cu,
+    0x00u, 0x00u, 0x27u, 0x23u, 0x34u, 0x20u, 0x30u, 0xC4u, 0x86u, 0x01u, 0x10u, 0x3Fu,
+    0x8Cu, 0x25u, 0x16u, 0x10u, 0x8Cu, 0x00u, 0x00u, 0x27u, 0x10u, 0x1Fu, 0x20u, 0x33u,
+    0xCBu, 0x35u, 0x06u, 0x34u, 0x20u, 0xA3u, 0xE1u, 0x23u, 0x06u, 0x1Fu, 0x02u, 0x20u,
+    0xD9u, 0x32u, 0x62u, 0x35u, 0x05u, 0x24u, 0x03u, 0x10u, 0x3Fu, 0x06u, 0x5Fu, 0x10u,
+    0x3Fu, 0x06u, 0xD4u, 0xE1u, 0x47u, 0x87u, 0xCDu, 0x00u, 0x95u, 0x00u, 0x0Du, 0x11u,
+    0x81u, 0xBDu, 0x00u, 0x19u, 0x06u, 0x00u, 0x70u, 0x63u, 0x61u, 0x6Cu, 0xE3u, 0x01u,
+    0x70u, 0x63u, 0x61u, 0x6Cu, 0x63u, 0x20u, 0x31u, 0xC4u, 0x34u, 0x16u, 0x30u, 0x8Cu,
+    0xF3u, 0xC6u, 0x06u, 0xA6u, 0x80u, 0xA7u, 0xA0u, 0x5Au, 0x26u, 0xF9u, 0x35u, 0x16u,
+    0x10u, 0x83u, 0x00u, 0x96u, 0x23u, 0x03u, 0xCCu, 0x00u, 0x96u, 0x4Du, 0x26u, 0x03u,
+    0x5Du, 0x27u, 0x0Du, 0xA6u, 0x80u, 0x81u, 0x0Du, 0x27u, 0x07u, 0xA7u, 0xA0u, 0x83u,
+    0x00u, 0x01u, 0x26u, 0xF3u, 0x86u, 0x0Du, 0xA7u, 0xA4u, 0x30u, 0xC4u, 0x33u, 0xC9u,
+    0x00u, 0xA0u, 0x10u, 0x8Eu, 0x02u, 0x00u, 0x86u, 0x01u, 0xC6u, 0xC0u, 0x10u, 0x3Fu,
+    0x8Du, 0x34u, 0x05u, 0x10u, 0x8Cu, 0x00u, 0x00u, 0x27u, 0x23u, 0x34u, 0x20u, 0x30u,
+    0xC4u, 0x86u, 0x01u, 0x10u, 0x3Fu, 0x8Cu, 0x25u, 0x16u, 0x10u, 0x8Cu, 0x00u, 0x00u,
+    0x27u, 0x10u, 0x1Fu, 0x20u, 0x33u, 0xCBu, 0x35u, 0x06u, 0x34u, 0x20u, 0xA3u, 0xE1u,
+    0x23u, 0x06u, 0x1Fu, 0x02u, 0x20u, 0xD9u, 0x32u, 0x62u, 0x35u, 0x05u, 0x24u, 0x03u,
+    0x10u, 0x3Fu, 0x06u, 0x5Fu, 0x10u, 0x3Fu, 0x06u, 0x4Eu, 0xF9u, 0x63u,
+};
+
+/* ---- String & Output Helpers ------------------------------------------ */
+
+static bool streq_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static void out_append(char *out, size_t cap, size_t *len, const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+static void out_append(char *out, size_t cap, size_t *len, const char *fmt, ...) {
+    if (*len >= cap) return;
+    char tmp[160];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    for (int i = 0; i < n && tmp[i] != '\0' && *len < cap; i++) {
+        char c = (tmp[i] == '\n') ? '\r' : tmp[i];
+        out[(*len)++] = c;
+    }
+}
+
+static const char *next_tok(const char *s, char *tok, size_t cap) {
+    while (*s == ' ' || *s == '\t') s++;
+    size_t n = 0u;
+    while (*s != '\0' && *s != ' ' && *s != '\t') {
+        if (n + 1u < cap) tok[n++] = *s;
+        s++;
+    }
+    tok[n] = '\0';
+    while (*s == ' ' || *s == '\t') s++;
+    return s;
+}
+
+static int parse_drive_arg(const char *tok) {
+    if (tok == NULL || tok[0] == '\0') return -1;
+    if (tok[0] == '/') tok++;
+    if ((tok[0] == 'd' || tok[0] == 'D') &&
+        tok[1] >= '0' && tok[1] <= '3' && tok[2] == '\0') {
+        return (int)(tok[1] - '0');
+    }
+    return -1;
+}
+
+/* ---- Safe Live Mount / Unmount ---------------------------------------- */
+
+uint8_t os9_pcalc_unmount_drive(os9_pcalc_t *pc, uint8_t drive_idx) {
+    if (pc == NULL || pc->io == NULL || drive_idx >= OS9_PCALC_DRIVES) {
+        return OS9_E_ILLARG;
+    }
+    os9_rbf_vol_t *vol = pc->d_vols[drive_idx];
+    if (vol == NULL || pc->ops.unmount_drive == NULL) {
+        return OS9_E_NOTRDY;
+    }
+
+    char dname[4] = { 'd', (char)('0' + drive_idx), '\0', '\0' };
+    if (os9_io_dev_is_busy(pc->io, pc->kernel, dname)) {
+        return OS9_E_DEVBSY;
+    }
+
+    if (vol->mounted) {
+        (void)os9_rbf_cache_flush_vol(vol);
+        os9_rbf_unmount(vol);
+    }
+    return pc->ops.unmount_drive(pc->ops.ctx, drive_idx);
+}
+
+uint8_t os9_pcalc_mount_drive(os9_pcalc_t *pc, uint8_t drive_idx, const char *path) {
+    if (pc == NULL || pc->io == NULL || drive_idx >= OS9_PCALC_DRIVES ||
+        path == NULL || path[0] == '\0') {
+        return OS9_E_ILLARG;
+    }
+    os9_rbf_vol_t *vol = pc->d_vols[drive_idx];
+    if (vol == NULL || pc->ops.mount_drive == NULL) {
+        return OS9_E_NOTRDY;
+    }
+
+    char dname[4] = { 'd', (char)('0' + drive_idx), '\0', '\0' };
+    if (os9_io_dev_is_busy(pc->io, pc->kernel, dname)) {
+        return OS9_E_DEVBSY;
+    }
+
+    /* Flush old volume before swapping, but keep it mounted until the platform
+     * atomically opens the new image (H2: failed mount leaves old drive intact). */
+    if (vol->mounted) {
+        (void)os9_rbf_cache_flush_vol(vol);
+    }
+
+    os9_block_dev_t bdev;
+    memset(&bdev, 0, sizeof(bdev));
+    uint8_t err = pc->ops.mount_drive(pc->ops.ctx, drive_idx, path, &bdev);
+    if (err != OS9_E_OK) {
+        return err;
+    }
+
+    if (vol->mounted) {
+        os9_rbf_unmount(vol);
+    }
+
+    uint8_t vol_id = (uint8_t)(drive_idx + 1u); /* slot 0=/h0, 1..4=/d0../d3 */
+    err = os9_rbf_mount(vol, &pc->io->rbf_cache, vol_id, drive_idx, &bdev);
+    if (err != OS9_E_OK) {
+        /* os9_rbf_mount leaves vol->mounted=true on E$BTyp for raw formatting;
+         * clear it before closing the backing file so Core 0/1 stay in sync. */
+        os9_rbf_unmount(vol);
+        if (pc->ops.unmount_drive != NULL) {
+            (void)pc->ops.unmount_drive(pc->ops.ctx, drive_idx);
+        }
+        return err;
+    }
+    return OS9_E_OK;
+}
+
+/* ---- `mount` Command Handler ------------------------------------------ */
+
+static uint8_t exec_mount(os9_pcalc_t *pc, const char *args,
+                          char *out, size_t cap, size_t *len) {
+    char tok1[96], tok2[96];
+    const char *rest = next_tok(args, tok1, sizeof(tok1));
+    (void)next_tok(rest, tok2, sizeof(tok2));
+
+    if (tok1[0] == '\0') {
+        /* List /h0, /d0../d3, plus /r0 and /sd if registered (L6). */
+        static const char *const k_names[5] = { "/h0", "/d0", "/d1", "/d2", "/d3" };
+        for (unsigned slot = 0; slot < 5u; slot++) {
+            os9_pcalc_drive_info_t info;
+            memset(&info, 0, sizeof(info));
+            if (pc->ops.get_drive_info != NULL) {
+                pc->ops.get_drive_info(pc->ops.ctx, slot, &info);
+            }
+            if (info.mounted) {
+                out_append(out, cap, len, "%-4s %-32s %luKB%s\n",
+                           k_names[slot], info.path,
+                           (unsigned long)(info.total_sectors / 4u),
+                           info.read_only ? " [RO]" : "");
+            } else {
+                out_append(out, cap, len, "%-4s (empty)\n", k_names[slot]);
+            }
+        }
+        if (pc->io != NULL) {
+            for (unsigned i = 0; i < OS9_MAX_DEVS; i++) {
+                const os9_dev_entry_t *d = &pc->io->devs[i];
+                if (!d->in_use) continue;
+                if (d->dt_type == OS9_DT_RBF && streq_ci(d->name, "r0") &&
+                    d->fm.rbf != NULL && d->fm.rbf->mounted) {
+                    out_append(out, cap, len, "/r0  RAMDISK (carrier PSRAM)          %luKB\n",
+                               (unsigned long)(d->fm.rbf->dev.total_sectors / 4u));
+                } else if (d->dt_type == OS9_DT_PCF && streq_ci(d->name, "sd") &&
+                           d->fm.pcf != NULL && d->fm.pcf->mounted) {
+                    out_append(out, cap, len, "/sd  FAT32 (native SD card)\n");
+                }
+            }
+        }
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "-?") || streq_ci(tok1, "help")) {
+        out_append(out, cap, len,
+                   "Usage: mount                  list drives\n"
+                   "       mount /d0..3 <path>    mount/swap image\n"
+                   "       mount -u /d0..3        unmount drive\n");
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "-u")) {
+        int drv = parse_drive_arg(tok2);
+        if (drv < 0) {
+            out_append(out, cap, len, "mount: specify /d0../d3\n");
+            return OS9_E_ILLARG;
+        }
+        uint8_t err = os9_pcalc_unmount_drive(pc, (uint8_t)drv);
+        if (err == OS9_E_OK) {
+            out_append(out, cap, len, "Unmounted /d%d\n", drv);
+        } else if (err == OS9_E_DEVBSY) {
+            out_append(out, cap, len, "mount: /d%d busy (open files or CWD)\n", drv);
+        }
+        return err;
+    }
+
+    int drv = parse_drive_arg(tok1);
+    if (drv < 0 || tok2[0] == '\0') {
+        out_append(out, cap, len, "Usage: mount /d0..3 <path> | mount -u /d0..3\n");
+        return OS9_E_ILLARG;
+    }
+    if (streq_ci(tok2, "-u")) {
+        uint8_t err = os9_pcalc_unmount_drive(pc, (uint8_t)drv);
+        if (err == OS9_E_OK) {
+            out_append(out, cap, len, "Unmounted /d%d\n", drv);
+        } else if (err == OS9_E_DEVBSY) {
+            out_append(out, cap, len, "mount: /d%d busy (open files or CWD)\n", drv);
+        }
+        return err;
+    }
+
+    uint8_t err = os9_pcalc_mount_drive(pc, (uint8_t)drv, tok2);
+    if (err == OS9_E_OK) {
+        os9_pcalc_drive_info_t info;
+        memset(&info, 0, sizeof(info));
+        if (pc->ops.get_drive_info != NULL) {
+            pc->ops.get_drive_info(pc->ops.ctx, (unsigned)(drv + 1), &info);
+        }
+        out_append(out, cap, len, "Mounted /d%d -> %s (%luKB%s)\n",
+                   drv, info.path[0] ? info.path : tok2,
+                   (unsigned long)(info.total_sectors / 4u),
+                   info.read_only ? ", RO" : "");
+    } else if (err == OS9_E_DEVBSY) {
+        out_append(out, cap, len, "mount: /d%d busy (open files or CWD)\n", drv);
+    } else {
+        out_append(out, cap, len, "mount: failed to open %s\n", tok2);
+    }
+    return err;
+}
+
+/* ---- `pcalc` Command Handler ------------------------------------------ */
+
+static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
+                          char *out, size_t cap, size_t *len) {
+    char tok1[32], tok2[32];
+    const char *rest = next_tok(args, tok1, sizeof(tok1));
+    (void)next_tok(rest, tok2, sizeof(tok2));
+
+    os9_pcalc_hw_info_t hw;
+    memset(&hw, 0, sizeof(hw));
+    hw.battery_pct = 0xFFu;
+    if (pc->ops.get_hw_info != NULL) {
+        pc->ops.get_hw_info(pc->ops.ctx, &hw);
+    }
+
+    if (tok1[0] == '\0') {
+        os9_win_t *aw = pc->win_mgr ? os9_win_active(pc->win_mgr) : NULL;
+        uint32_t free_kb = pc->kernel
+                               ? (uint32_t)pc->kernel->mem.free_blocks * (OS9_BLOCK_SIZE / 1024u)
+                               : 0u;
+        if (aw != NULL) {
+            char wname[8];
+            if (aw->win_id == 0u) snprintf(wname, sizeof(wname), "/term");
+            else                  snprintf(wname, sizeof(wname), "/w%u", (unsigned)aw->win_id);
+            out_append(out, cap, len, "Win: %s STy=%u (%ux%u) Bar=%s Mouse=%s\n",
+                       wname,
+                       (unsigned)aw->sty, (unsigned)aw->cw_w, (unsigned)aw->cw_h,
+                       pc->win_mgr->status_bar ? "ON" : "OFF",
+                       os9_win_mouse_is_enabled(pc->win_mgr) ? "ON" : "OFF");
+        }
+        out_append(out, cap, len, "RAM: %luKB free  BKL:%u  KBKL:%u",
+                   (unsigned long)free_kb,
+                   (unsigned)hw.lcd_bkl, (unsigned)hw.kbd_bkl);
+        if (hw.battery_pct <= 100u) {
+            out_append(out, cap, len, "  Bat:%u%%%s",
+                       (unsigned)hw.battery_pct, hw.charging ? "+" : "");
+        }
+        if (hw.clk_mhz > 0u) {
+            out_append(out, cap, len, "  CPU:%uMHz", (unsigned)hw.clk_mhz);
+        }
+        out_append(out, cap, len, "\n");
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "-?") || streq_ci(tok1, "help")) {
+        out_append(out, cap, len,
+                   "Usage: pcalc                  status\n"
+                   "       pcalc mode 40|53|64|80 font mode\n"
+                   "       pcalc bar on|off       status bar\n"
+                   "       pcalc mouse on|off     mouse mode\n"
+                   "       pcalc bkl <16..240>    LCD light\n"
+                   "       pcalc kbkl <0..240>    key light\n");
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "mode")) {
+        if (pc->win_mgr == NULL) return OS9_E_NOTRDY;
+        os9_win_t *aw = os9_win_active(pc->win_mgr);
+        os9_cfb_mode_t m;
+        if (strcmp(tok2, "40") == 0)      m = OS9_CFB_40X32;
+        else if (strcmp(tok2, "53") == 0) m = OS9_CFB_53X32;
+        else if (strcmp(tok2, "64") == 0) m = OS9_CFB_64X32;
+        else if (strcmp(tok2, "80") == 0) m = OS9_CFB_80X32;
+        else {
+            out_append(out, cap, len, "pcalc mode: use 40, 53, 64, or 80\n");
+            return OS9_E_ILLARG;
+        }
+        os9_win_set_native_text_mode(aw, m);
+        out_append(out, cap, len, "Mode set to %ux%u\n",
+                   (unsigned)aw->cw_w, (unsigned)aw->cw_h);
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "bar")) {
+        if (pc->win_mgr == NULL) return OS9_E_NOTRDY;
+        bool on;
+        if (streq_ci(tok2, "on") || strcmp(tok2, "1") == 0)       on = true;
+        else if (streq_ci(tok2, "off") || strcmp(tok2, "0") == 0) on = false;
+        else {
+            out_append(out, cap, len, "pcalc bar: use on or off\n");
+            return OS9_E_ILLARG;
+        }
+        os9_win_set_status_bar(pc->win_mgr, on);
+        out_append(out, cap, len, "Status bar %s\n", on ? "ON" : "OFF");
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "mouse")) {
+        if (pc->win_mgr == NULL) return OS9_E_NOTRDY;
+        bool on;
+        if (streq_ci(tok2, "on") || strcmp(tok2, "1") == 0)       on = true;
+        else if (streq_ci(tok2, "off") || strcmp(tok2, "0") == 0) on = false;
+        else {
+            out_append(out, cap, len, "pcalc mouse: use on or off\n");
+            return OS9_E_ILLARG;
+        }
+        os9_win_mouse_set_enabled(pc->win_mgr, on);
+        out_append(out, cap, len, "Mouse mode %s\n", on ? "ON" : "OFF");
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "bkl") || streq_ci(tok1, "kbkl")) {
+        if (tok2[0] == '\0') {
+            out_append(out, cap, len, "pcalc %s: missing value\n", tok1);
+            return OS9_E_ILLARG;
+        }
+        char *endp = NULL;
+        long  val  = strtol(tok2, &endp, 10);
+        if (endp == tok2 || *endp != '\0' || val < 0 || val > 255) {
+            out_append(out, cap, len, "pcalc %s: value out of range (0..240)\n", tok1);
+            return OS9_E_ILLARG;
+        }
+        if (streq_ci(tok1, "bkl")) {
+            if (val < 16) val = 16;
+            if (val > 240) val = 240;
+            if (pc->ops.set_lcd_bkl != NULL) {
+                pc->ops.set_lcd_bkl(pc->ops.ctx, (uint8_t)val);
+            }
+            out_append(out, cap, len, "LCD backlight=%ld\n", val);
+        } else {
+            if (val > 240) val = 240;
+            if (pc->ops.set_kbd_bkl != NULL) {
+                pc->ops.set_kbd_bkl(pc->ops.ctx, (uint8_t)val);
+            }
+            out_append(out, cap, len, "Key backlight=%ld\n", val);
+        }
+        return OS9_E_OK;
+    }
+
+    out_append(out, cap, len, "pcalc: unknown subcommand '%s' (try pcalc -?)\n", tok1);
+    return OS9_E_ILLARG;
+}
+
+static uint8_t pcalc_ctl_exec(void *ctx, const char *cmd, const char *args,
+                              char *out, size_t out_cap, size_t *out_len) {
+    os9_pcalc_t *pc = (os9_pcalc_t *)ctx;
+    *out_len = 0u;
+    if (streq_ci(cmd, "mount")) {
+        return exec_mount(pc, args, out, out_cap, out_len);
+    }
+    if (streq_ci(cmd, "pcalc")) {
+        return exec_pcalc(pc, args, out, out_cap, out_len);
+    }
+    return OS9_E_UNKSVC;
+}
+
+void os9_pcalc_init(os9_pcalc_t *pc, os9_kernel_t *k, os9_io_t *io,
+                    os9_win_mgr_t *wm, os9_rbf_vol_t *d_vols[OS9_PCALC_DRIVES],
+                    const os9_pcalc_ops_t *ops) {
+    if (pc == NULL) return;
+    memset(pc, 0, sizeof(*pc));
+    pc->kernel  = k;
+    pc->io      = io;
+    pc->win_mgr = wm;
+    if (d_vols != NULL) {
+        for (unsigned i = 0; i < OS9_PCALC_DRIVES; i++) {
+            pc->d_vols[i] = d_vols[i];
+        }
+    }
+    if (ops != NULL) {
+        pc->ops = *ops;
+    }
+    if (io != NULL) {
+        os9_pcalc_ctl_t ctl = { pc, pcalc_ctl_exec };
+        os9_io_set_pcalc_ctl(io, &ctl);
+    }
+}
+
+bool os9_pcalc_install_modules(os9_kernel_t *k) {
+    if (k == NULL) return false;
+    int primary = OS9_MOD_INVALID;
+    /* Load concatenated mount + pcalc into one shared 8 KB block as resident
+     * modules (L1: survives `unlink`, shows normal link_cnt in `mdir`). */
+    uint8_t err = os9_mod_load_buffer(&k->moddir, &k->mem, s_pcalc_bundle,
+                                      sizeof(s_pcalc_bundle), true, &primary);
+    return (err == OS9_E_OK && primary != OS9_MOD_INVALID);
+}

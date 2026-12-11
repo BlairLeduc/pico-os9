@@ -1228,11 +1228,76 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         return OS9_E_OK;
 
     case OS9_SS_MOUSE: {
-        /* 32-byte Pt.* packet (cocovtio.d lines 246-269). */
+        /* Exact 32-byte Pt.* packet (cocovtio.d:246-269, vtio.asm:1330-1378). */
+        uint8_t pkt[32];
+        memset(pkt, 0, sizeof(pkt));
+        if (w->win_id == w->mgr->active_win) {
+            const os9_mouse_state_t *m = &w->mgr->mouse;
+            auto_define_if_needed(w);
+            const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+            bool is_native = (info != NULL && info->is_native);
+            uint16_t max_x = is_native ? (OS9_PANEL_W - 1u) : 639u;
+            uint16_t max_y = is_native ? (OS9_PANEL_H - 1u) : 191u;
+            uint16_t acx   = (m->x > max_x) ? max_x : m->x;
+            uint16_t acy   = (m->y > max_y) ? max_y : m->y;
+
+            /* Compute working-area relative coordinates and region (WR.Cntnt/OfWin).
+             * M7: CoCo 3 pointer X spans 0..639, so 40-col modes (STy 1/6/8) use
+             * 16 mouse units/col and 80-col modes (STy 2/5/7) use 8 units/col. */
+            uint16_t col_u = is_native
+                                 ? (uint16_t)(w->text.font ? w->text.font->width : 6u)
+                                 : ((w->full_cols > 0u) ? (uint16_t)(640u / w->full_cols) : 8u);
+            uint16_t row_u = is_native
+                                 ? (uint16_t)(w->text.font ? w->text.font->height : 10u)
+                                 : 8u;
+            uint16_t cw_px_x = (uint16_t)w->cw_x * col_u;
+            uint16_t cw_px_y = (uint16_t)w->cw_y * row_u;
+            uint16_t cw_px_w = (uint16_t)w->cw_w * col_u;
+            uint16_t cw_px_h = (uint16_t)w->cw_h * row_u;
+            uint8_t  stat    = 0u; /* WR.Cntnt */
+            uint16_t wrx     = 0u;
+            uint16_t wry     = 0u;
+            if (acx >= cw_px_x && acx < (uint16_t)(cw_px_x + cw_px_w) &&
+                acy >= cw_px_y && acy < (uint16_t)(cw_px_y + cw_px_h)) {
+                wrx  = (uint16_t)(acx - cw_px_x);
+                wry  = (uint16_t)(acy - cw_px_y);
+                stat = 0u; /* WR.Cntnt */
+            } else {
+                stat = 2u; /* WR.OfWin */
+            }
+
+            pkt[0]  = 1u;                              /* Pt.Valid */
+            pkt[1]  = m->actv;                         /* Pt.Actv  */
+            pkt[2]  = m->to_tm;                        /* Pt.ToTm  */
+            pkt[5]  = m->tt_to;                        /* Pt.TTTo  */
+            pkt[6]  = (uint8_t)(m->ts_st >> 8);        /* Pt.TSSt  */
+            pkt[7]  = (uint8_t)(m->ts_st & 0xFFu);
+            pkt[8]  = m->btn_a;                        /* Pt.CBSA  */
+            pkt[9]  = m->btn_b;                        /* Pt.CBSB  */
+            pkt[10] = m->ccta;                         /* Pt.CCtA  */
+            pkt[11] = m->cctb;                         /* Pt.CCtB  */
+            pkt[12] = m->ttsa;                         /* Pt.TTSA  */
+            pkt[13] = m->ttsb;                         /* Pt.TTSB  */
+            pkt[14] = m->tlsa;                         /* Pt.TLSA  */
+            pkt[15] = m->tlsb;                         /* Pt.TLSB  */
+            pkt[18] = (uint8_t)(m->bdx >> 8);          /* Pt.BDX   */
+            pkt[19] = (uint8_t)(m->bdx & 0xFFu);
+            pkt[20] = (uint8_t)(m->bdy >> 8);          /* Pt.BDY   */
+            pkt[21] = (uint8_t)(m->bdy & 0xFFu);
+            pkt[22] = stat;                            /* Pt.Stat  */
+            pkt[23] = m->res;                          /* Pt.Res   */
+            pkt[24] = (uint8_t)(acx >> 8);             /* Pt.AcX   */
+            pkt[25] = (uint8_t)(acx & 0xFFu);
+            pkt[26] = (uint8_t)(acy >> 8);             /* Pt.AcY   */
+            pkt[27] = (uint8_t)(acy & 0xFFu);
+            pkt[28] = (uint8_t)(wrx >> 8);             /* Pt.WRX   */
+            pkt[29] = (uint8_t)(wrx & 0xFFu);
+            pkt[30] = (uint8_t)(wry >> 8);             /* Pt.WRY   */
+            pkt[31] = (uint8_t)(wry & 0xFFu);
+        }
         uint16_t dst = proc->vm.cpu.x;
         for (uint16_t i = 0; i < 32u; i++) {
-            uint8_t v = (i == 0u) ? 1u : 0u; /* Pt.Valid = 1 */
-            if (!os9_vm_write8(&proc->vm, (uint16_t)(dst + i), v)) {
+            if (!os9_vm_write8(&proc->vm, (uint16_t)(dst + i), pkt[i])) {
                 return OS9_E_WRITE;
             }
         }
@@ -1343,10 +1408,63 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
     case OS9_SS_MPGPB:
         return handle_mpgpb(w, proc);
 
-    case OS9_SS_MSSIG:
+    case OS9_SS_MSSIG: {
+        /* Exact vtio.asm:1470-1490: if active and button already pending, fire
+         * immediately and clear pending; otherwise arm (PID, sig). */
+        uint8_t sig = (uint8_t)(proc->vm.cpu.x & 0xFFu);
+        if (w->win_id == w->mgr->active_win && w->mgr->mouse.sig_pending) {
+            w->mgr->mouse.sig_pending = false;
+            if (k != NULL) {
+                (void)os9_kernel_send_signal(k, proc->pid, sig);
+            }
+            return OS9_E_OK;
+        }
         w->ms_sig_pid  = proc->pid;
-        w->ms_sig_code = (uint8_t)(proc->vm.cpu.x & 0xFFu);
+        w->ms_sig_code = sig;
         return OS9_E_OK;
+    }
+
+    case OS9_SS_RELEA:
+        if (w->ms_sig_pid == proc->pid) {
+            w->ms_sig_pid  = 0u;
+            w->ms_sig_code = 0u;
+        }
+        return OS9_E_OK;
+
+    case OS9_SS_MOUSE: {
+        /* Exact vtio.asm:1514-1532:
+         *   R$X MSB = sample rate ($FF = leave unchanged)
+         *   R$X LSB = button timeout ($FF = leave unchanged)
+         *   R$Y LSB = auto-follow flag (0 = OFF, else = ON) */
+        uint8_t smpl = (uint8_t)(proc->vm.cpu.x >> 8);
+        uint8_t to   = (uint8_t)(proc->vm.cpu.x & 0xFFu);
+        uint8_t af   = (uint8_t)(proc->vm.cpu.y & 0xFFu);
+        if (smpl != 0xFFu) w->ms_sample_rate = smpl;
+        if (to != 0xFFu)   w->ms_timeout     = to;
+        w->ms_auto_follow = (af != 0u);
+        if (w->win_id == w->mgr->active_win) {
+            if (to != 0xFFu) w->mgr->mouse.to_tm = to;
+            w->mgr->panel_dirty = true;
+        }
+        return OS9_E_OK;
+    }
+
+    case OS9_SS_GIP:
+    case OS9_SS_GIP2: {
+        /* vtio.asm:1540-1565 + M6: R$X MSB = Pt.Res (0/1, $FF unchanged),
+         * R$X LSB = Pt.Actv (0/1/2, $FF unchanged). Apply to global mouse state. */
+        uint8_t res  = (uint8_t)(proc->vm.cpu.x >> 8);
+        uint8_t port = (uint8_t)(proc->vm.cpu.x & 0xFFu);
+        if (res != 0xFFu) {
+            if (res > 1u) return OS9_E_ILLARG;
+            w->mgr->mouse.res = res;
+        }
+        if (port != 0xFFu) {
+            if (port > 2u) return OS9_E_ILLARG;
+            w->mgr->mouse.actv = port;
+        }
+        return OS9_E_OK;
+    }
 
     case OS9_SS_TONE: {
         /* Exact CoCo 3 snddrv_cc3.asm:68-83:
@@ -1379,8 +1497,6 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
     case OS9_SS_WNSET:
     case OS9_SS_SBAR:
     case OS9_SS_UMBAR:
-    case OS9_SS_GIP:
-    case OS9_SS_GIP2:
         return OS9_E_OK;
 
     default:
@@ -1421,6 +1537,11 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
     mgr->status_dirty = true;
     mgr->monitor_type = 1u; /* RGB */
     memcpy(mgr->default_pal, os9_coco3_default_pal, 16u);
+    mgr->mouse.actv   = 1u;   /* Right mouse port active by default (vtio.asm) */
+    mgr->mouse.res    = 1u;   /* Hi-res 1-pixel steps                          */
+    mgr->mouse.to_tm  = 120u; /* Default 2-second button timeout               */
+    mgr->mouse.x      = 160u;
+    mgr->mouse.y      = 96u;
     os9_gp_init(&mgr->gp);
 
     const os9_sty_info_t *def_info = os9_sty_lookup(mgr->default_sty);
@@ -1495,6 +1616,13 @@ bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
     target->has_unread = false;
     mgr->panel_dirty  = true;
     mgr->status_dirty = true;
+    if (changed) {
+        /* L4/M6: clear stale pending mouse click and sync window timeout. */
+        mgr->mouse.sig_pending = false;
+        if (target->ms_timeout != 0u) {
+            mgr->mouse.to_tm = target->ms_timeout;
+        }
+    }
 
     if (changed && mgr->kernel != NULL && target->win_sig_pid != 0u) {
         (void)os9_kernel_send_signal(mgr->kernel, target->win_sig_pid, OS9_S_WINDOW);
@@ -1624,6 +1752,166 @@ void os9_win_on_close(os9_win_t *w) {
     }
 }
 
+void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
+    if (mgr == NULL || pid == 0u) return;
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        os9_win_t *w = &mgr->wins[i];
+        if (w->ms_sig_pid == pid) {
+            w->ms_sig_pid  = 0u;
+            w->ms_sig_code = 0u;
+        }
+        if (w->win_sig_pid == pid) {
+            w->win_sig_pid = 0u;
+        }
+    }
+}
+
+    /* Map mouse (x, y) into panel coordinates (0..319, 0..319) matching the
+     * exact renderer Y offset (M7: w->gfx.y_offset / centered text y_off). */
+static void mouse_to_panel(const os9_win_mgr_t *mgr, const os9_win_t *w,
+                           uint16_t *out_px, uint16_t *out_py) {
+    const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+    bool is_native = (info != NULL && info->is_native);
+    uint16_t px, py;
+    if (is_native) {
+        px = (mgr->mouse.x < OS9_PANEL_W) ? mgr->mouse.x : (OS9_PANEL_W - 1u);
+        py = (mgr->mouse.y < OS9_PANEL_H) ? mgr->mouse.y : (OS9_PANEL_H - 1u);
+    } else {
+        px = (uint16_t)(mgr->mouse.x >> 1);
+        if (px >= OS9_PANEL_W) px = OS9_PANEL_W - 1u;
+        uint16_t y_off = 0u;
+        if (w->is_gfx) {
+            y_off = w->gfx.y_offset;
+        } else {
+            uint16_t gh      = w->text.font ? w->text.font->height : 10u;
+            uint16_t text_h  = (uint16_t)w->text.rows * gh;
+            uint16_t avail_h = mgr->status_bar
+                                   ? (uint16_t)(OS9_PANEL_H - OS9_STATUS_BAR_H)
+                                   : (uint16_t)OS9_PANEL_H;
+            y_off = (text_h < avail_h) ? (uint16_t)((avail_h - text_h) / 2u) : 0u;
+        }
+        py = (uint16_t)(y_off + mgr->mouse.y);
+        if (py >= OS9_PANEL_H) py = OS9_PANEL_H - 1u;
+    }
+    *out_px = px;
+    *out_py = py;
+}
+
+void os9_win_mouse_set_enabled(os9_win_mgr_t *mgr, bool enabled) {
+    if (mgr == NULL) return;
+    mgr_lock(mgr);
+    if (mgr->mouse.enabled != enabled) {
+        mgr->mouse.enabled = enabled;
+        if (!enabled) {
+            mgr->mouse.btn_a = 0u;
+            mgr->mouse.btn_b = 0u;
+        }
+        mgr->panel_dirty  = true;
+        mgr->status_dirty = true;
+    }
+    mgr_unlock(mgr);
+}
+
+bool os9_win_mouse_is_enabled(const os9_win_mgr_t *mgr) {
+    return (mgr != NULL) && mgr->mouse.enabled;
+}
+
+void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy) {
+    if (mgr == NULL) return;
+    mgr_lock(mgr);
+    const os9_win_t *aw = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
+    const os9_sty_info_t *info = os9_sty_lookup(aw->sty);
+    bool is_native = (info != NULL && info->is_native);
+    int32_t max_x  = is_native ? (int32_t)(OS9_PANEL_W - 1u) : 639;
+    int32_t max_y  = is_native ? (int32_t)(OS9_PANEL_H - 1u) : 191;
+
+    int32_t nx = (int32_t)mgr->mouse.x + (int32_t)dx;
+    int32_t ny = (int32_t)mgr->mouse.y + (int32_t)dy;
+    if (nx < 0) nx = 0;
+    if (nx > max_x) nx = max_x;
+    if (ny < 0) ny = 0;
+    if (ny > max_y) ny = max_y;
+
+    if ((uint16_t)nx != mgr->mouse.x || (uint16_t)ny != mgr->mouse.y) {
+        mgr->mouse.x    = (uint16_t)nx;
+        mgr->mouse.y    = (uint16_t)ny;
+        mgr->panel_dirty = true;
+    }
+    mgr_unlock(mgr);
+}
+
+void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down) {
+    if (mgr == NULL || btn_idx > 1u) return;
+    uint8_t sig_pid  = 0u;
+    uint8_t sig_code = 0u;
+
+    mgr_lock(mgr);
+    os9_mouse_state_t *m = &mgr->mouse;
+    uint8_t val = down ? 1u : 0u;
+    bool pressed_edge = false;
+
+    if (btn_idx == 0u) {
+        if (m->btn_a != val) {
+            m->tlsa  = m->ttsa;
+            m->ttsa  = 0u;
+            m->btn_a = val;
+            if (down) {
+                pressed_edge = true;
+                m->ccta = (uint8_t)(m->ccta + 1u);
+                m->bdx  = m->x;
+                m->bdy  = m->y;
+                m->tt_to = m->to_tm;
+            }
+        }
+    } else {
+        if (m->btn_b != val) {
+            m->tlsb  = m->ttsb;
+            m->ttsb  = 0u;
+            m->btn_b = val;
+            if (down) {
+                pressed_edge = true;
+                m->cctb = (uint8_t)(m->cctb + 1u);
+                m->bdx  = m->x;
+                m->bdy  = m->y;
+                m->tt_to = m->to_tm;
+            }
+        }
+    }
+
+    if (pressed_edge) {
+        os9_win_t *aw = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
+        if (aw->ms_sig_pid != 0u) {
+            sig_pid         = aw->ms_sig_pid;
+            sig_code        = aw->ms_sig_code;
+            aw->ms_sig_pid  = 0u;
+            aw->ms_sig_code = 0u;
+            m->sig_pending  = false;
+        } else {
+            m->sig_pending = true;
+        }
+    }
+    mgr_unlock(mgr);
+
+    if (sig_pid != 0u && mgr->kernel != NULL) {
+        (void)os9_kernel_send_signal(mgr->kernel, sig_pid, sig_code);
+    }
+}
+
+void os9_win_mouse_tick(os9_win_mgr_t *mgr) {
+    if (mgr == NULL) return;
+    os9_mouse_state_t *m = &mgr->mouse;
+    m->ts_st++;
+    if (m->ttsa < 0xFFu) m->ttsa++;
+    if (m->ttsb < 0xFFu) m->ttsb++;
+    if (m->tt_to > 0u) {
+        m->tt_to--;
+        if (m->tt_to == 0u) {
+            m->ccta = 0u;
+            m->cctb = 0u;
+        }
+    }
+}
+
 /* ---- Panel + Status Bar Scanline Renderer ----------------------------- */
 
 static void render_status_bar_line(const os9_win_mgr_t *mgr,
@@ -1689,6 +1977,12 @@ static void render_status_bar_line(const os9_win_mgr_t *mgr,
 
     for (unsigned i = 0; left[i] != '\0' && i < 20u; i++) {
         chars[i] = left[i];
+    }
+
+    /* Mouse-mode indicator ('M') at column 20 when keyboard mouse active. */
+    if (mgr->mouse.enabled) {
+        chars[20] = 'M';
+        fgs[20]   = 0x07E0u; /* bright green */
     }
 
     /* Window indicators 0..7 at columns 22..37. */
@@ -1770,6 +2064,32 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
             uint8_t  row = (uint8_t)(ty / gh);
             uint8_t  yin = (uint8_t)(ty % gh);
             os9_cfb_render_scanline(&w->text, row, yin, out);
+        }
+    }
+    /* Composite crisp 8x10 arrow pointer sprite when mouse mode is active. */
+    if (mgr->mouse.enabled || w->ms_auto_follow) {
+        static const uint8_t s_ptr_border[10] = {
+            0x80u, 0xC0u, 0xA0u, 0x90u, 0x88u, 0x84u, 0x8Eu, 0xB8u, 0x14u, 0x0Cu
+        };
+        static const uint8_t s_ptr_fill[10] = {
+            0x00u, 0x00u, 0x40u, 0x60u, 0x70u, 0x78u, 0x70u, 0x40u, 0x08u, 0x00u
+        };
+        uint16_t px = 0u, py = 0u;
+        mouse_to_panel(mgr, w, &px, &py);
+        if (panel_y >= py && panel_y < (uint16_t)(py + 10u)) {
+            uint8_t row = (uint8_t)(panel_y - py);
+            uint8_t bm  = s_ptr_border[row];
+            uint8_t fm  = s_ptr_fill[row];
+            for (unsigned c = 0; c < 8u; c++) {
+                uint16_t x = (uint16_t)(px + c);
+                if (x >= OS9_PANEL_W) break;
+                uint8_t bit = (uint8_t)(0x80u >> c);
+                if (fm & bit) {
+                    out[x] = 0xFFFFu; /* white fill */
+                } else if (bm & bit) {
+                    out[x] = 0x0000u; /* black outline */
+                }
+            }
         }
     }
     mgr_unlock(mgr);

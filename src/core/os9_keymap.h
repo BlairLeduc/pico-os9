@@ -84,6 +84,15 @@ typedef enum {
     OS9_HOTKEY_BKL_UP,         /* Alt+Up: increase LCD backlight              */
     OS9_HOTKEY_BKL_DOWN,       /* Alt+Down: decrease LCD backlight            */
     OS9_HOTKEY_REBOOT,         /* Ctrl+Alt+Del: clean soft reboot             */
+    OS9_HOTKEY_MENU,           /* Alt+M: toggle PicoCalc system overlay menu  */
+    OS9_HOTKEY_MOUSE_UP,       /* Alt+Up (mouse mode): move pointer up        */
+    OS9_HOTKEY_MOUSE_DOWN,     /* Alt+Down (mouse mode): move pointer down    */
+    OS9_HOTKEY_MOUSE_LEFT,     /* Alt+Left (mouse mode): move pointer left    */
+    OS9_HOTKEY_MOUSE_RIGHT,    /* Alt+Right (mouse mode): move pointer right  */
+    OS9_HOTKEY_MOUSE_BTN_A_DN, /* Alt+Enter press (mouse mode): button A down */
+    OS9_HOTKEY_MOUSE_BTN_A_UP, /* Alt+Enter rel (mouse mode): button A up     */
+    OS9_HOTKEY_MOUSE_BTN_B_DN, /* Alt+BS press (mouse mode): button B down    */
+    OS9_HOTKEY_MOUSE_BTN_B_UP, /* Alt+BS rel (mouse mode): button B up        */
 } os9_hotkey_t;
 
 typedef struct {
@@ -97,14 +106,24 @@ typedef struct {
     bool    shift_r;
     bool    ctrl;
     bool    alt;
+    bool    ms_btn_a_held;     /* M4: prevents latched button on Alt release  */
+    bool    ms_btn_b_held;
     uint8_t kysns;             /* live SS.KySns bitmask                       */
 } os9_keymap_t;
 
 void os9_keymap_init(os9_keymap_t *km);
+/* Clear transient held non-modifier bits (e.g. when Alt+M overlay opens). */
+void os9_keymap_clear_transient(os9_keymap_t *km);
 
 /* Process one southbridge `[state, code]` event.
  * If `kysns_mode` is true (SS.KySns SetStat X!=0), arrows and Space update
- * `km->kysns` without emitting an OS-9 SCF character. */
+ * `km->kysns` without emitting an OS-9 SCF character.
+ * If `mouse_mode` is true, Alt+Arrows move the emulated OS-9 mouse pointer and
+ * Alt+Enter / Alt+Space act as mouse buttons A / B (design.md §6.2). */
+os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
+                                    uint8_t code, bool kysns_mode,
+                                    bool mouse_mode);
+
 os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
                                  bool kysns_mode);
 

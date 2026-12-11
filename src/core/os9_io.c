@@ -49,6 +49,7 @@ static bool read_guest_pathlist(const os9_vm_t *vm, uint16_t addr,
     }
 
     size_t len = 0u;
+    bool   ended_hi = false;
     for (;;) {
         if (!os9_vm_read8(vm, cur, &b)) {
             return false;
@@ -64,10 +65,19 @@ static bool read_guest_pathlist(const os9_vm_t *vm, uint16_t addr,
         out[len++] = (char)ch;
         cur++;
         if (hi) {
+            ended_hi = true;
             break;
         }
     }
     out[len] = '\0';
+    if (!ended_hi) {
+        /* Match upstream rbf.asm + fprsnam.asm:97-103: I$Open/I$Create/etc.
+         * advance R$X past trailing spaces and commas so callers like `rename`
+         * and `edit` see the next operand directly at X. */
+        while (os9_vm_read8(vm, cur, &b) && (b == OS9_C_SPAC || b == ',')) {
+            cur++;
+        }
+    }
     if (out_next != NULL) {
         *out_next = cur;
     }
@@ -964,6 +974,63 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
         return;
     }
 
+    if (code == OS9_SS_PCALC) {
+        if (io->pcalc_ctl.exec == NULL) {
+            os9_sys_err(p, OS9_E_UNKSVC);
+            return;
+        }
+        char     line[160];
+        uint16_t src = p->vm.cpu.x;
+        size_t   n   = 0u;
+        while (n + 1u < sizeof(line)) {
+            uint8_t b = 0u;
+            if (!os9_vm_read8(&p->vm, (uint16_t)(src + n), &b)) {
+                os9_sys_err(p, OS9_E_READ);
+                return;
+            }
+            if (b == 0u || b == OS9_C_CR || b == OS9_C_LF) {
+                break;
+            }
+            line[n++] = (char)(b & 0x7Fu);
+        }
+        line[n] = '\0';
+
+        /* Split leading command token and trimmed args. */
+        char *cmd = line;
+        while (*cmd == ' ' || *cmd == '\t') cmd++;
+        char *sp = cmd;
+        while (*sp != '\0' && *sp != ' ' && *sp != '\t') sp++;
+        char *args = sp;
+        if (*sp != '\0') {
+            *sp = '\0';
+            args = sp + 1;
+            while (*args == ' ' || *args == '\t') args++;
+        }
+
+        char   resp[512];
+        size_t resp_cap = (p->vm.cpu.y < sizeof(resp)) ? (size_t)p->vm.cpu.y : sizeof(resp);
+        size_t resp_len = 0u;
+        uint8_t err = io->pcalc_ctl.exec(io->pcalc_ctl.ctx, cmd, args,
+                                         resp, resp_cap, &resp_len);
+        if (resp_len > resp_cap) {
+            resp_len = resp_cap;
+        }
+        uint16_t dst = p->vm.cpu.u;
+        for (size_t i = 0; i < resp_len; i++) {
+            if (!os9_vm_write8(&p->vm, (uint16_t)(dst + i), (uint8_t)resp[i])) {
+                os9_sys_err(p, OS9_E_WRITE);
+                return;
+            }
+        }
+        p->vm.cpu.y = (uint16_t)resp_len;
+        if (err == OS9_E_OK) {
+            os9_sys_ok(p);
+        } else {
+            os9_sys_err(p, err);
+        }
+        return;
+    }
+
     uint8_t err = OS9_E_UNKSVC;
     switch (pd->dt_type) {
     case OS9_DT_RBF:
@@ -1238,6 +1305,9 @@ static void hook_on_exit_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
             os9_path_t *pd = get_sys_path(io, sys_id);
             close_sys_path(io, k, pd, p->pid);
         }
+    }
+    if (io->win_mgr != NULL) {
+        os9_win_on_proc_exit(io->win_mgr, p->pid);
     }
 }
 
@@ -1599,6 +1669,41 @@ bool os9_io_scf_has_waiter(const os9_io_t *io, const os9_scf_dev_t *dev) {
         if (sid > 0u && sid <= OS9_MAX_PATHS) {
             const os9_path_t *pd = &io->paths[sid - 1u];
             if (pd->in_use && pd->dt_type == OS9_DT_SCF && pd->u.scf.dev == dev) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void os9_io_set_pcalc_ctl(os9_io_t *io, const os9_pcalc_ctl_t *ctl) {
+    if (io == NULL) return;
+    if (ctl != NULL) {
+        io->pcalc_ctl = *ctl;
+    } else {
+        memset(&io->pcalc_ctl, 0, sizeof(io->pcalc_ctl));
+    }
+}
+
+bool os9_io_dev_is_busy(const os9_io_t *io, const os9_kernel_t *k,
+                        const char *dev_name) {
+    if (io == NULL || dev_name == NULL) return false;
+    int idx = find_dev_by_name(io, dev_name, strlen(dev_name));
+    if (idx < 0) return false;
+
+    for (unsigned i = 0; i < OS9_MAX_PATHS; i++) {
+        if (io->paths[i].in_use && io->paths[i].dev_idx == (uint8_t)idx) {
+            return true;
+        }
+    }
+    if (k != NULL) {
+        uint8_t enc = (uint8_t)(idx + 1);
+        for (unsigned i = 0; i < OS9_MAX_PROCS; i++) {
+            const os9_proc_t *p = &k->procs[i];
+            if (p->state == OS9_PROC_FREE || p->state == OS9_PROC_ZOMBIE) {
+                continue;
+            }
+            if (p->dio[0] == enc || p->dio[6] == enc) {
                 return true;
             }
         }

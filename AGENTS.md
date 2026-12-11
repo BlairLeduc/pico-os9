@@ -13,16 +13,16 @@ kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
 **MC6809 or HD6309 NitrOS-9 Level 2 binaries** inside a lightweight
 per-process VM whose `SWI2` system calls trap directly into ARM.
 
-**Status: M0–M7 complete, ready for M8 (2026-12-11)** (`docs/design.md` §7,
-`docs/milestones.md`). Host CTest (17/17, including real NitrOS-9 3.3.0
-6809 & 6309 `Shell+ v2.2a`, `/r0`, `/sd`, `wcreate`, `display`, `setime`,
-`date`, concurrent multi-window + `/t1` shells, `F$Alarm`/`F$TimAlm`/`F$VIRQ`,
-and `SS.Tone`) and PicoCalc M7 bring-up (boot in 952 ms, 8,168 KB free,
-8 windows `/term` + `/w` + `/w1`–`/w7`, CoCo 3 `STy 1–8` + PicoCalc native
-`STy 16–22` graphics, PWM5 GP26/GP27 DMA audio 36.6 kHz `$07` BEL + `SS.Tone`,
-USB-C UART0 `/t1` concurrent shell, DS3231 RTC read/write-back + FatFs
-timestamps, `/r0` 8 MB carrier PSRAM @ 75 MHz fudge, `/sd` FAT32 `DT.PCF`)
-verified.
+**Status: M0–M8 complete, ready for M9 (2026-12-11)** (`docs/design.md` §7,
+`docs/milestones.md`). Host CTest (18/18, including real NitrOS-9 3.3.0
+6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`,
+`edit`, `disasm`, `/r0`, `/sd`, `wcreate`, `display`, `setime`, `date`,
+concurrent multi-window + `/t1` shells, `F$Alarm`/`F$TimAlm`/`F$VIRQ`,
+`SS.Tone`, keyboard `SS.Mouse`/`SS.MsSig`, resident `mount`/`pcalc`, and
+`Alt+M` overlay) and PicoCalc M8 bring-up (boot in 959 ms, 8,160 KB free,
+8 windows `/term` + `/w` + `/w1`–`/w7`, `Alt+M` System Menu, live `/d0`–`/d3`
+image hot-swap with `FF_FS_LOCK`, PWM5 audio, `/t1`, DS3231 RTC, `/r0`, `/sd`,
+native `asm`, and 6309 `BASIC09` + `GFX2` + `RunB`) verified.
 
 ## The documents
 

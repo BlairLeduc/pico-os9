@@ -17,6 +17,7 @@ if (LWASM)
         "mod_worker6309:--6309:os9:os9"
         "mod_parent:--6809:os9:os9"
         "mod_m7:--6809:os9:os9"
+        "mod_mouse:--6809:os9:os9"
     )
         string(REPLACE ":" ";" parts "${spec}")
         list(GET parts 0 name)
@@ -55,6 +56,7 @@ set(PICO_OS9_HOST_TESTS
     test_fm_pipe
     test_os9_win
     test_os9_m7
+    test_os9_m8
     test_nitros9_shell
 )
 

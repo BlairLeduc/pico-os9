@@ -106,14 +106,40 @@ typedef struct {
     volatile bool       has_unread;
     uint8_t             win_sig_pid;
 
-    /* Mouse signal hook (M8 Multi-Vue readiness). */
+    /* Mouse signal & per-window SS.Mouse SetStat state (vtio.asm, M8). */
     uint8_t             ms_sig_pid;
     uint8_t             ms_sig_code;
+    uint8_t             ms_sample_rate;
+    uint8_t             ms_timeout;
+    bool                ms_auto_follow;
 
     /* Optional raw byte tee (e.g. host CLI stdout mirror for /term). */
     void              (*raw_tx)(void *ctx, uint8_t ch);
     void               *raw_tx_ctx;
 } os9_win_t;
+
+/* Emulated keyboard mouse state (cocovtio.d Pt.* 32-byte packet, M8). */
+typedef struct {
+    bool     enabled;        /* keyboard mouse mode (Alt+Arrows + Alt+Enter) */
+    uint8_t  actv;           /* Pt.Actv: 0=off, 1=right, 2=left (default 1)  */
+    uint8_t  res;            /* Pt.Res:  0=lo-res, 1=hi-res (default 1)      */
+    uint8_t  to_tm;          /* Pt.ToTm: button timeout init (default 120)   */
+    uint8_t  tt_to;          /* Pt.TTTo: time till timeout                   */
+    uint16_t ts_st;          /* Pt.TSSt: 60 Hz tick counter                  */
+    uint8_t  btn_a;          /* Pt.CBSA: button A state (0/1)                */
+    uint8_t  btn_b;          /* Pt.CBSB: button B state (0/1)                */
+    uint8_t  ccta;           /* Pt.CCtA: click count A                       */
+    uint8_t  cctb;           /* Pt.CCtB: click count B                       */
+    uint8_t  ttsa;           /* Pt.TTSA: time this state A                   */
+    uint8_t  ttsb;           /* Pt.TTSB: time this state B                   */
+    uint8_t  tlsa;           /* Pt.TLSA: time last state A                   */
+    uint8_t  tlsb;           /* Pt.TLSB: time last state B                   */
+    uint16_t bdx;            /* Pt.BDX:  button down X                       */
+    uint16_t bdy;            /* Pt.BDY:  button down Y                       */
+    uint16_t x;              /* Pt.AcX:  0..639 (CoCo) or 0..319 (native)    */
+    uint16_t y;              /* Pt.AcY:  0..191 (CoCo) or 0..319 (native)    */
+    bool     sig_pending;    /* G.MsSig: button pressed since last SS.MsSig  */
+} os9_mouse_state_t;
 
 /* Live status bar telemetry supplied by platform (PicoCalc / host). */
 typedef struct {
@@ -135,6 +161,8 @@ typedef struct os9_win_mgr {
 
     uint8_t             monitor_type;    /* SS.Montr: 0=CMP, 1=RGB, 2=Mono      */
     uint8_t             default_pal[16]; /* SS.DfPal 16-byte CoCo 3 defaults    */
+
+    os9_mouse_state_t   mouse;           /* M8 keyboard-driven mouse state      */
 
     os9_win_t           wins[OS9_MAX_WINDOWS];
     os9_gp_mgr_t        gp;
@@ -193,6 +221,16 @@ uint8_t os9_win_alloc_dynamic(os9_win_mgr_t *mgr);
 /* Track path open/close refcounts on a window. */
 void os9_win_on_open(os9_win_t *w);
 void os9_win_on_close(os9_win_t *w);
+
+/* Clear per-window signal registrations held by an exiting process. */
+void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid);
+
+/* Keyboard-driven OS-9 mouse helpers (M8 Multi-Vue / SS.Mouse / SS.MsSig). */
+void os9_win_mouse_set_enabled(os9_win_mgr_t *mgr, bool enabled);
+bool os9_win_mouse_is_enabled(const os9_win_mgr_t *mgr);
+void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy);
+void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down);
+void os9_win_mouse_tick(os9_win_mgr_t *mgr);
 
 /* Feed one OS-9 byte into window `w` (returns OS9_E_OK or OS-9 error code). */
 uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch);

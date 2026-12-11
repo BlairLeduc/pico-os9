@@ -611,6 +611,9 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
             dev->ssig_pid  = 0u;
             dev->ssig_code = 0u;
         }
+        if (dev->on_setstt != NULL) {
+            (void)dev->on_setstt(dev->drv_ctx, proc, code, k);
+        }
         return OS9_E_OK;
 
     case OS9_SS_COMST:

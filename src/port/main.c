@@ -44,6 +44,8 @@
 #include "os9_io.h"
 #include "os9_kernel.h"
 #include "os9_keymap.h"
+#include "os9_overlay.h"
+#include "os9_pcalc.h"
 #include "os9_win.h"
 #include "pico_os9_version.h"
 #include "rtc.h"
@@ -61,10 +63,14 @@ static bool                 g_clocks_ok;
 static bool                 g_soft_reboot;
 static sd_blk_boot_t        g_sd_boot;
 
-static volatile bool   g_core1_ready;
-static volatile int8_t g_req_bkl_delta = 0;    /* -1 / +1 backlight step    */
-static volatile bool   g_req_reboot    = false;
-static volatile bool   g_core1_halted  = false;
+static volatile bool     g_core1_ready;
+static volatile int8_t   g_req_bkl_delta = 0;    /* -1 / +1 backlight step    */
+static volatile uint32_t g_req_lcd_seq   = 0u;
+static volatile uint8_t  g_req_lcd_val   = 160u;
+static volatile uint32_t g_req_kbd_seq   = 0u;
+static volatile uint8_t  g_req_kbd_val   = 0u;
+static volatile bool     g_req_reboot    = false;
+static volatile bool     g_core1_halted  = false;
 
 static volatile uint16_t g_free_kb = 0u;
 
@@ -73,6 +79,9 @@ static volatile uint16_t g_free_kb = 0u;
 static os9_kernel_t  s_kernel;
 static os9_io_t      s_io;
 static os9_win_mgr_t s_win_mgr;
+static os9_overlay_t s_overlay;
+static bool          s_overlay_ready;
+static os9_pcalc_t   s_pcalc;
 static os9_rbf_vol_t s_rbf_vols[SD_BLK_MAX_SLOTS];
 static os9_rbf_vol_t s_r0_vol;
 static os9_pcf_vol_t s_sd_vol;
@@ -139,9 +148,10 @@ static void win_puts_os9(os9_win_t *w, const char *s) {
 /* ---- Core 1: LCD multi-window presenter & peripheral owner ------------ */
 
 static uint16_t s_line_buf[2][OS9_PANEL_W];
-static uint8_t  s_backlight  = 160u;
-static uint8_t  s_bat_pct    = 0xFFu;
-static bool     s_bat_chg    = false;
+static volatile uint8_t s_backlight = 160u;
+static volatile uint8_t s_kbd_bkl   = 0u;
+static volatile uint8_t s_bat_pct   = 0xFFu;
+static volatile bool    s_bat_chg   = false;
 
 static void build_status_info(os9_win_status_info_t *st) {
     os9_calendar_t cal;
@@ -158,8 +168,11 @@ static void lcd_blit_span(const os9_win_status_info_t *st, uint16_t y0, uint16_t
     if (y0 + h > OS9_PANEL_H) h = (uint16_t)(OS9_PANEL_H - y0);
     lcd_blit_begin(0u, y0, OS9_PANEL_W, h);
     for (uint16_t dy = 0; dy < h; dy++) {
+        uint16_t  y   = (uint16_t)(y0 + dy);
         uint16_t *buf = s_line_buf[dy & 1u];
-        os9_win_render_panel_scanline(&s_win_mgr, st, (uint16_t)(y0 + dy), buf);
+        os9_win_render_panel_scanline(&s_win_mgr, st, y, buf);
+        /* M1/L10: composites from pre-formatted snapshot under internal lock. */
+        os9_overlay_composite_scanline(&s_overlay, y, buf);
         lcd_blit_row(buf, OS9_PANEL_W);
     }
     lcd_blit_end();
@@ -256,14 +269,28 @@ static void boot_banner_printf(os9_console_fb_t *fb, uint8_t fg, const char *fmt
     os9_cfb_puts(fb, buf);
 }
 
+static void apply_backlight_set(uint8_t val) {
+    if (val < 16u)  val = 16u;
+    if (val > 240u) val = 240u;
+    uint8_t reply[2];
+    if (sb_write(SB_REG_BKL, val, reply) == SB_OK) {
+        s_backlight = val;
+    }
+}
+
+static void apply_kbd_bkl_set(uint8_t val) {
+    if (val > 240u) val = 240u;
+    uint8_t reply[2];
+    if (sb_write(SB_REG_BK2, val, reply) == SB_OK) {
+        s_kbd_bkl = val;
+    }
+}
+
 static void apply_backlight_delta(int8_t delta) {
     int val = (int)s_backlight + (int)delta * 16;
     if (val < 16)  val = 16;
     if (val > 240) val = 240;
-    uint8_t reply[2];
-    if (sb_write(SB_REG_BKL, (uint8_t)val, reply) == SB_OK) {
-        s_backlight = (uint8_t)val;
-    }
+    apply_backlight_set((uint8_t)val);
 }
 
 static void core1_main(void) {
@@ -284,6 +311,10 @@ static void core1_main(void) {
     }
     if (sb_read(SB_REG_BKL, sb_bkl) == SB_OK && sb_bkl[1] >= 16u && sb_bkl[1] <= 240u) {
         s_backlight = sb_bkl[1];
+    }
+    uint8_t sb_bk2[2] = { 0, 0 };
+    if (sb_read(SB_REG_BK2, sb_bk2) == SB_OK && sb_bk2[1] <= 240u) {
+        s_kbd_bkl = sb_bk2[1];
     }
 
     rtc_source_t rtc_src = rtc_init();
@@ -341,7 +372,7 @@ static void core1_main(void) {
         boot_banner_printf(fb0, 12u, "/h0: NOT FOUND (SD det=%d fat=%d)\n",
                            (int)g_sd_boot.card_present, g_sd_boot.fat_rc);
     }
-    boot_banner_printf(fb0, 8u, "Alt+1..8/Tab:Win  Alt+F1..4:Font  Alt+S:Bar\n");
+    boot_banner_printf(fb0, 8u, "Alt+1..8/Tab:Win  Alt+F1..4:Font  Alt+M:Menu\n");
     os9_cfb_set_color(fb0, 15u, 0u);
     s_win_mgr.panel_dirty = true;
     (void)lcd_flush_active_window();
@@ -355,6 +386,9 @@ static void core1_main(void) {
     uint64_t last_flush_us = time_us_64();
     uint8_t  last_minute   = now_cal.minute;
     uint16_t last_free_kb  = g_free_kb;
+    uint32_t seen_lcd_seq  = 0u;
+    uint32_t seen_kbd_seq  = 0u;
+    uint32_t seen_ov_seq   = 0u;
 
     for (;;) {
         /* 1. Clean reboot gate: stop all SD/I2C activity before watchdog reset (HW §6.1). */
@@ -388,15 +422,36 @@ static void core1_main(void) {
         }
         log_pump();
 
-        /* 4. Handle backlight requests from Core 0 hotkeys. */
+        /* 4. Handle backlight requests from Core 0 hotkeys, pcalc, or Alt+M menu. */
         int8_t bkl_delta = g_req_bkl_delta;
         if (bkl_delta != 0) {
             g_req_bkl_delta = 0;
             apply_backlight_delta(bkl_delta);
             busy = true;
         }
+        uint32_t lcd_seq = g_req_lcd_seq;
+        if (lcd_seq != seen_lcd_seq) {
+            __dmb();
+            uint8_t v = g_req_lcd_val;
+            seen_lcd_seq = lcd_seq;
+            apply_backlight_set(v);
+            busy = true;
+        }
+        uint32_t kbd_seq = g_req_kbd_seq;
+        if (kbd_seq != seen_kbd_seq) {
+            __dmb();
+            uint8_t v = g_req_kbd_val;
+            seen_kbd_seq = kbd_seq;
+            apply_kbd_bkl_set(v);
+            busy = true;
+        }
 
-        /* 5. Coalesced ~60 Hz LCD flush of active window & status bar. */
+        /* 5. Coalesced ~60 Hz LCD flush of active window, overlay & status bar. */
+        uint32_t ov_seq = s_overlay.dirty_seq;
+        if (ov_seq != seen_ov_seq) {
+            seen_ov_seq           = ov_seq;
+            s_win_mgr.panel_dirty = true;
+        }
         uint64_t now = time_us_64();
         if ((now - last_flush_us) >= 16000u || s_win_mgr.panel_dirty) {
             if (lcd_flush_active_window()) {
@@ -435,6 +490,14 @@ static void core1_main(void) {
                     s_bat_chg = chg;
                     s_win_mgr.status_dirty = true;
                 }
+            }
+            /* M5: re-sync BKL/BK2 in case user adjusted them via MCU shortcuts. */
+            uint8_t breg[2] = { 0, 0 };
+            if (sb_read(SB_REG_BKL, breg) == SB_OK && breg[1] >= 16u && breg[1] <= 240u) {
+                s_backlight = breg[1];
+            }
+            if (sb_read(SB_REG_BK2, breg) == SB_OK && breg[1] <= 240u) {
+                s_kbd_bkl = breg[1];
             }
         }
 
@@ -541,18 +604,193 @@ static void handle_hotkey(os9_hotkey_t hk) {
     case OS9_HOTKEY_REBOOT:
         trigger_clean_reboot();
         break;
+    case OS9_HOTKEY_MENU:
+        if (!s_overlay_ready) break; /* L5: never open before init / during early halt */
+        /* M4: release any held mouse buttons and transient kysns before overlay. */
+        os9_win_mouse_button(&s_win_mgr, 0u, false);
+        os9_win_mouse_button(&s_win_mgr, 1u, false);
+        os9_keymap_clear_transient(&s_keymap);
+        os9_overlay_toggle(&s_overlay);
+        break;
+    case OS9_HOTKEY_MOUSE_UP:
+        os9_win_mouse_move(&s_win_mgr, 0, -6);
+        break;
+    case OS9_HOTKEY_MOUSE_DOWN:
+        os9_win_mouse_move(&s_win_mgr, 0, +6);
+        break;
+    case OS9_HOTKEY_MOUSE_LEFT:
+        os9_win_mouse_move(&s_win_mgr, -8, 0);
+        break;
+    case OS9_HOTKEY_MOUSE_RIGHT:
+        os9_win_mouse_move(&s_win_mgr, +8, 0);
+        break;
+    case OS9_HOTKEY_MOUSE_BTN_A_DN:
+        os9_win_mouse_button(&s_win_mgr, 0u, true);
+        break;
+    case OS9_HOTKEY_MOUSE_BTN_A_UP:
+        os9_win_mouse_button(&s_win_mgr, 0u, false);
+        break;
+    case OS9_HOTKEY_MOUSE_BTN_B_DN:
+        os9_win_mouse_button(&s_win_mgr, 1u, true);
+        break;
+    case OS9_HOTKEY_MOUSE_BTN_B_UP:
+        os9_win_mouse_button(&s_win_mgr, 1u, false);
+        break;
     case OS9_HOTKEY_NONE:
     default:
         break;
     }
 }
 
+/* ---- Core 0: PicoCalc `mount`/`pcalc` & Alt+M Overlay Callbacks ------- */
+
+static void req_set_lcd_bkl(void *ctx, uint8_t val) {
+    (void)ctx;
+    g_req_lcd_val = val;
+    __dmb();
+    g_req_lcd_seq++;
+}
+
+static void req_set_kbd_bkl(void *ctx, uint8_t val) {
+    (void)ctx;
+    g_req_kbd_val = val;
+    __dmb();
+    g_req_kbd_seq++;
+}
+
+static void pcalc_get_drive_info(void *ctx, unsigned slot, os9_pcalc_drive_info_t *out) {
+    (void)ctx;
+    sd_blk_slot_info_t si;
+    sd_blk_get_slot_info(slot, &si);
+    out->mounted       = si.mounted && (slot < SD_BLK_MAX_SLOTS && s_rbf_vols[slot].mounted);
+    out->read_only     = si.read_only;
+    out->total_sectors = si.total_sectors;
+    snprintf(out->path, sizeof(out->path), "%s", si.path);
+}
+
+static uint8_t pcalc_mount_drive(void *ctx, uint8_t drive_idx, const char *path,
+                                 os9_block_dev_t *out_bdev) {
+    (void)ctx;
+    unsigned slot = (unsigned)drive_idx + 1u;
+    if (!sd_blk_mount_slot(slot, path, out_bdev)) {
+        return OS9_E_PNNF;
+    }
+    log_printf("mount: /d%u <- %s (%lu sectors)\n",
+               (unsigned)drive_idx, path, (unsigned long)out_bdev->total_sectors);
+    return OS9_E_OK;
+}
+
+static uint8_t pcalc_unmount_drive(void *ctx, uint8_t drive_idx) {
+    (void)ctx;
+    unsigned slot = (unsigned)drive_idx + 1u;
+    (void)sd_blk_unmount_slot(slot);
+    log_printf("mount: unmounted /d%u\n", (unsigned)drive_idx);
+    return OS9_E_OK;
+}
+
+static void pcalc_get_hw_info(void *ctx, os9_pcalc_hw_info_t *out) {
+    (void)ctx;
+    out->battery_pct = s_bat_pct;
+    out->charging    = s_bat_chg;
+    out->lcd_bkl     = s_backlight;
+    out->kbd_bkl     = s_kbd_bkl;
+    out->clk_mhz     = (uint16_t)(g_board.clk_sys_hz / 1000000u);
+}
+
+static uint8_t active_font_idx(void) {
+    const os9_win_t *aw = os9_win_active(&s_win_mgr);
+    if (aw == NULL) return 0u;
+    switch (aw->sty) {
+    case OS9_STY_PC_40X32: return 1u;
+    case OS9_STY_PC_64X32: return 2u;
+    case OS9_STY_PC_80X32: return 3u;
+    default:               return 0u;
+    }
+}
+
+static void ov_on_refresh(void *ctx, os9_ov_drive_info_t drives[OS9_OVERLAY_MAX_DRIVES],
+                          uint8_t *font_idx, bool *status_bar, bool *mouse_mode,
+                          uint8_t *lcd_bkl, uint8_t *kbd_bkl) {
+    (void)ctx;
+    for (unsigned d = 0; d < OS9_OVERLAY_MAX_DRIVES; d++) {
+        os9_pcalc_drive_info_t di;
+        pcalc_get_drive_info(NULL, d + 1u, &di);
+        drives[d].mounted       = di.mounted;
+        drives[d].read_only     = di.read_only;
+        drives[d].total_sectors = di.total_sectors;
+        snprintf(drives[d].path, sizeof(drives[d].path), "%s", di.path);
+    }
+    *font_idx   = active_font_idx();
+    *status_bar = s_win_mgr.status_bar;
+    *mouse_mode = os9_win_mouse_is_enabled(&s_win_mgr);
+    *lcd_bkl    = s_backlight;
+    *kbd_bkl    = s_kbd_bkl;
+}
+
+static unsigned ov_on_list_imgs(void *ctx, char paths[][OS9_OVERLAY_PATH_MAX],
+                                unsigned max_imgs) {
+    (void)ctx;
+    return sd_blk_list_images(paths, max_imgs);
+}
+
+static uint8_t ov_on_mount(void *ctx, uint8_t drive_idx, const char *path) {
+    (void)ctx;
+    return os9_pcalc_mount_drive(&s_pcalc, drive_idx, path);
+}
+
+static uint8_t ov_on_unmount(void *ctx, uint8_t drive_idx) {
+    (void)ctx;
+    return os9_pcalc_unmount_drive(&s_pcalc, drive_idx);
+}
+
+static void ov_on_set_font(void *ctx, uint8_t font_idx) {
+    (void)ctx;
+    static const os9_cfb_mode_t k_modes[4] = {
+        OS9_CFB_53X32, OS9_CFB_40X32, OS9_CFB_64X32, OS9_CFB_80X32
+    };
+    os9_win_set_native_text_mode(os9_win_active(&s_win_mgr), k_modes[font_idx & 3u]);
+}
+
+static void ov_on_set_bar(void *ctx, bool on) {
+    (void)ctx;
+    os9_win_set_status_bar(&s_win_mgr, on);
+}
+
+static void ov_on_set_mouse(void *ctx, bool on) {
+    (void)ctx;
+    os9_win_mouse_set_enabled(&s_win_mgr, on);
+}
+
+static void ov_on_reboot(void *ctx) {
+    (void)ctx;
+    trigger_clean_reboot();
+}
+
 static void pump_keyboard(bool feed_os9) {
     uint8_t state, code;
     while (kbd_pop(&state, &code)) {
+        if (s_overlay.open) {
+            /* Keep Alt/Ctrl/Shift state synced even while overlay is open. */
+            if (code == OS9_PCKEY_ALT || code == OS9_PCKEY_CTRL ||
+                code == OS9_PCKEY_SHL || code == OS9_PCKEY_SHR) {
+                (void)os9_keymap_feed_ex(&s_keymap, state, code, false, false);
+                continue;
+            }
+            /* L9: Ctrl+Alt+Del still works cleanly while overlay is open. */
+            if (state == OS9_KBD_PRESS && s_keymap.ctrl && s_keymap.alt &&
+                code == OS9_PCKEY_DEL) {
+                trigger_clean_reboot();
+                continue;
+            }
+            /* on_mount / on_list_imgs run Core 1 RPCs; snapshot publish takes lock. */
+            (void)os9_overlay_handle_key(&s_overlay, state, code, s_keymap.alt);
+            continue;
+        }
         os9_win_t *aw = os9_win_active(&s_win_mgr);
-        os9_key_result_t res = os9_keymap_feed(&s_keymap, state, code,
-                                               feed_os9 ? aw->scf.kysns_mode : false);
+        os9_key_result_t res = os9_keymap_feed_ex(
+            &s_keymap, state, code,
+            feed_os9 ? aw->scf.kysns_mode : false,
+            os9_win_mouse_is_enabled(&s_win_mgr));
         if (feed_os9) {
             os9_scf_set_kysns(&aw->scf, s_keymap.kysns);
         }
@@ -706,28 +944,66 @@ int main(void) {
     serial_t1_init(&s_t1_dev);
     (void)os9_io_register_scf(&s_io, "t1", &s_t1_dev);
 
-    /* 5. Mount /h0 (default /dd) and optional /d0../d3 RBF images via Core 1 RPC. */
+    /* 5. Mount /h0 (default /dd) and pre-register /d0../d3 for live hot-swap (M8). */
     static const char *const k_dev_names[SD_BLK_MAX_SLOTS] = {
         "h0", "d0", "d1", "d2", "d3"
     };
     for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
         os9_block_dev_t bdev;
-        if (!sd_blk_make_bdev(i, &bdev)) continue;
-        uint8_t err = os9_rbf_mount(&s_rbf_vols[i], &s_io.rbf_cache,
-                                    (uint8_t)i, (uint8_t)i, &bdev);
-        if (err != OS9_E_OK) {
-            log_printf("os9: rbf_mount /%s (%s) failed: err #%u\n",
-                       k_dev_names[i], g_sd_boot.slots[i].path, (unsigned)err);
-            if (i == 0u) {
-                halt_with_message("ERROR: /h0 image is not a valid OS-9 RBF disk.");
+        if (sd_blk_make_bdev(i, &bdev)) {
+            /* M3: consistent drive_num with live mount (/h0=0, /d0=0../d3=3). */
+            uint8_t drv_num = (i == 0u) ? 0u : (uint8_t)(i - 1u);
+            uint8_t err = os9_rbf_mount(&s_rbf_vols[i], &s_io.rbf_cache,
+                                        (uint8_t)i, drv_num, &bdev);
+            if (err != OS9_E_OK) {
+                log_printf("os9: rbf_mount /%s (%s) failed: err #%u\n",
+                           k_dev_names[i], g_sd_boot.slots[i].path, (unsigned)err);
+                if (i == 0u) {
+                    halt_with_message("ERROR: /h0 image is not a valid OS-9 RBF disk.");
+                }
+            } else {
+                log_printf("os9: mounted /%s <- %s (%lu sectors)\n",
+                           k_dev_names[i], g_sd_boot.slots[i].path,
+                           (unsigned long)bdev.total_sectors);
             }
-            continue;
         }
+        /* Always register /h0 and /d0../d3 so `mount /dN <img.dsk>` works live. */
         os9_io_register_rbf(&s_io, k_dev_names[i], &s_rbf_vols[i], (i == 0u));
-        log_printf("os9: mounted /%s <- %s (%lu sectors)\n",
-                   k_dev_names[i], g_sd_boot.slots[i].path,
-                   (unsigned long)bdev.total_sectors);
     }
+
+    /* 5a. Initialize PicoCalc `mount`/`pcalc` controller, resident OS-9 modules,
+     *     and the Alt+M System Overlay Menu (design.md §6.2, §7 M8). */
+    os9_rbf_vol_t *d_vols[OS9_PCALC_DRIVES] = {
+        &s_rbf_vols[1], &s_rbf_vols[2], &s_rbf_vols[3], &s_rbf_vols[4]
+    };
+    os9_pcalc_ops_t pc_ops = {
+        .ctx            = NULL,
+        .get_drive_info = pcalc_get_drive_info,
+        .mount_drive    = pcalc_mount_drive,
+        .unmount_drive  = pcalc_unmount_drive,
+        .get_hw_info    = pcalc_get_hw_info,
+        .set_lcd_bkl    = req_set_lcd_bkl,
+        .set_kbd_bkl    = req_set_kbd_bkl,
+    };
+    os9_pcalc_init(&s_pcalc, &s_kernel, &s_io, &s_win_mgr, d_vols, &pc_ops);
+    (void)os9_pcalc_install_modules(&s_kernel);
+
+    os9_overlay_ops_t ov_ops = {
+        .ctx            = NULL,
+        .on_refresh     = ov_on_refresh,
+        .on_list_imgs   = ov_on_list_imgs,
+        .on_mount       = ov_on_mount,
+        .on_unmount     = ov_on_unmount,
+        .on_set_font    = ov_on_set_font,
+        .on_set_bar     = ov_on_set_bar,
+        .on_set_mouse   = ov_on_set_mouse,
+        .on_set_lcd_bkl = req_set_lcd_bkl,
+        .on_set_kbd_bkl = req_set_kbd_bkl,
+        .on_reboot      = ov_on_reboot,
+    };
+    os9_overlay_init(&s_overlay, &ov_ops);
+    os9_overlay_set_lock(&s_overlay, win_lock_cb, win_unlock_cb, NULL);
+    s_overlay_ready = true;
 
     /* 5b. Mount 8 MB carrier PSRAM RAM disk as /r0 (design.md §5.3, §7 M5). */
     if (g_carrier.ok && g_carrier.bytes >= (64u * 1024u)) {
@@ -820,6 +1096,7 @@ int main(void) {
         unsigned catchup = 0u;
         while (now >= next_tick_us && catchup < 4u) {
             os9_kernel_tick(&s_kernel);
+            os9_win_mouse_tick(&s_win_mgr);
             tick_rem     += 1000000u;
             next_tick_us += (tick_rem / OS9_TPS);
             tick_rem     %= OS9_TPS;

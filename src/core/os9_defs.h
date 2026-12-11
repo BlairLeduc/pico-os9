@@ -353,6 +353,7 @@
 #define OS9_SS_FNDBF    0x9Bu   /* Find named buffer                       */
 #define OS9_SS_FILL     0xA0u   /* Pre-load SCF input buffer               */
 #define OS9_SS_HIST     0xA1u   /* History control                         */
+#define OS9_SS_PCALC    0xC0u   /* pico-os9 extension: mount/pcalc control */
 
 /* ---- Screen Types (STy, cowin.asm L07F9 + design.md §6.1) ------------- */
 

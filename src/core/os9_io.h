@@ -60,6 +60,13 @@ typedef struct {
     uint16_t done;
 } os9_io_wait_t;
 
+/* Optional pico-os9 control hook (OS9_SS_PCALC $C0, M8 mount/pcalc utils). */
+typedef struct {
+    void *ctx;
+    uint8_t (*exec)(void *ctx, const char *cmd, const char *args,
+                    char *out, size_t out_cap, size_t *out_len);
+} os9_pcalc_ctl_t;
+
 typedef struct {
     os9_dev_entry_t devs[OS9_MAX_DEVS];
     int             dd_dev_idx;            /* target device for /dd alias    */
@@ -75,6 +82,9 @@ typedef struct {
     os9_win_mgr_t  *win_mgr;
     int             win_dev_idx[OS9_MAX_WINDOWS];
     int             dyn_w_dev_idx;         /* /w wildcard allocator slot     */
+
+    /* Optional pico-os9 control handler (mount / pcalc utilities). */
+    os9_pcalc_ctl_t pcalc_ctl;
 } os9_io_t;
 
 /* Initialize I/O manager (auto-registers /pipe and /nil). */
@@ -113,5 +123,12 @@ void os9_io_scf_pump_tx(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
 
 /* Check whether any process is currently blocked waiting on `dev`. */
 bool os9_io_scf_has_waiter(const os9_io_t *io, const os9_scf_dev_t *dev);
+
+/* Register pico-os9 control callback (OS9_SS_PCALC $C0 for mount/pcalc). */
+void os9_io_set_pcalc_ctl(os9_io_t *io, const os9_pcalc_ctl_t *ctl);
+
+/* Return true if any open path or active process CWD/CXD references `dev_name`. */
+bool os9_io_dev_is_busy(const os9_io_t *io, const os9_kernel_t *k,
+                        const char *dev_name);
 
 #endif /* PICO_OS9_IO_H */

@@ -16,6 +16,8 @@ set(PICO_OS9_CORE_SOURCES
     src/core/console_fb.c
     src/core/os9_gfx.c
     src/core/os9_win.c
+    src/core/os9_overlay.c
+    src/core/os9_pcalc.c
     src/core/os9_audio.c
     src/core/os9_keymap.c
     src/core/mc6809.c

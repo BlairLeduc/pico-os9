@@ -50,4 +50,19 @@ bool sd_blk_is_fat_mounted(void);
  * Returns false if `slot` is not mounted. */
 bool sd_blk_make_bdev(unsigned slot, os9_block_dev_t *out);
 
+/* Core 0: query current live metadata for `slot` (0=/h0, 1..4=/d0../d3). */
+void sd_blk_get_slot_info(unsigned slot, sd_blk_slot_info_t *out);
+
+/* Core 0: live mount/swap `.dsk`/`.vhd` image `path` into slot `slot` (1..4).
+ * Accepts `/os9/...`, `/sd/os9/...`, or bare filename (resolved under `/os9/`).
+ * Populates `out_bdev` on success. */
+bool sd_blk_mount_slot(unsigned slot, const char *path, os9_block_dev_t *out_bdev);
+
+/* Core 0: sync & close image file in slot `slot` (1..4). */
+bool sd_blk_unmount_slot(unsigned slot);
+
+/* Core 0: enumerate candidate `.dsk`/`.vhd` images from `/os9` and `/` on SD.
+ * Returns count written to `paths[0..max_imgs-1]`. */
+unsigned sd_blk_list_images(char paths[][96], unsigned max_imgs);
+
 #endif /* PICO_OS9_SD_BLK_H */
