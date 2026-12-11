@@ -1348,6 +1348,32 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
         w->ms_sig_code = (uint8_t)(proc->vm.cpu.x & 0xFFu);
         return OS9_E_OK;
 
+    case OS9_SS_TONE: {
+        /* Exact CoCo 3 snddrv_cc3.asm:68-83:
+         *   Y = pitch (1..4095, else E$IllArg)
+         *   X MSB = volume (0..63, masked & 0x3F; 0 = silent immediate OK)
+         *   X LSB = duration in 1/60 s ticks (0 = silent immediate OK) */
+        uint16_t pitch = proc->vm.cpu.y;
+        if (pitch == 0u || pitch >= 0x1000u) {
+            return OS9_E_ILLARG;
+        }
+        uint8_t vol = (uint8_t)((proc->vm.cpu.x >> 8) & 0x3Fu);
+        uint8_t dur = (uint8_t)(proc->vm.cpu.x & 0xFFu);
+        if (vol > 0u && dur > 0u) {
+            if (w->mgr->on_tone != NULL) {
+                w->mgr->on_tone(w->mgr->tone_ctx, vol, dur, pitch);
+            }
+            if (k != NULL) {
+                proc->sleep_timed      = true;
+                proc->sleep_preserve_x = true;
+                proc->sleep_ticks      = dur;
+                proc->p_state_flags   |= OS9_PS_TIMSLEEP;
+                proc->state            = OS9_PROC_SLEEP;
+            }
+        }
+        return OS9_E_OK;
+    }
+
     case OS9_SS_OPEN:
     case OS9_SS_CLOSE:
     case OS9_SS_WNSET:
@@ -1436,6 +1462,15 @@ void os9_win_mgr_set_bell(os9_win_mgr_t *mgr, void (*on_bell)(void *ctx), void *
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
         os9_cfb_set_bell(&mgr->wins[i].text, on_bell, ctx);
     }
+}
+
+void os9_win_mgr_set_tone(os9_win_mgr_t *mgr,
+                          void (*on_tone)(void *ctx, uint8_t vol,
+                                          uint8_t dur_ticks, uint16_t pitch),
+                          void *ctx) {
+    if (mgr == NULL) return;
+    mgr->on_tone  = on_tone;
+    mgr->tone_ctx = ctx;
 }
 
 os9_win_t *os9_win_get(os9_win_mgr_t *mgr, uint8_t win_id) {

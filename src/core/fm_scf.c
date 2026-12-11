@@ -525,6 +525,7 @@ uint8_t os9_scf_getstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code) {
         return OS9_E_OK;
 
     case OS9_SS_COMST:
+        proc->vm.cpu.b = 0u; /* DCD/DSR present (sc6551.asm:642-650) */
         proc->vm.cpu.y = (uint16_t)(((uint16_t)p->opts[OS9_SCF_PAR] << 8) |
                                     p->opts[OS9_SCF_BAU]);
         return OS9_E_OK;
@@ -553,6 +554,8 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         uint16_t src = proc->vm.cpu.x;
         uint8_t  old_pau = p->opts[OS9_SCF_PAU];
         uint8_t  old_pag = p->opts[OS9_SCF_PAG];
+        uint8_t  old_par = p->opts[OS9_SCF_PAR];
+        uint8_t  old_bau = p->opts[OS9_SCF_BAU];
         for (uint16_t i = 0; i < OS9_SCF_OPTCNT; i++) {
             uint8_t b = 0u;
             if (!os9_vm_read8(&proc->vm, (uint16_t)(src + i), &b)) {
@@ -565,6 +568,12 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         }
         if (p->opts[OS9_SCF_PAU] != old_pau || p->opts[OS9_SCF_PAG] != old_pag) {
             p->lines_left = p->opts[OS9_SCF_PAG];
+        }
+        if ((p->opts[OS9_SCF_PAR] != old_par || p->opts[OS9_SCF_BAU] != old_bau) &&
+            dev->on_comst != NULL) {
+            dev->default_opts[OS9_SCF_PAR] = p->opts[OS9_SCF_PAR];
+            dev->default_opts[OS9_SCF_BAU] = p->opts[OS9_SCF_BAU];
+            dev->on_comst(dev->drv_ctx, p->opts[OS9_SCF_PAR], p->opts[OS9_SCF_BAU]);
         }
         sync_dev_sig_chars(p, proc->pid);
         return OS9_E_OK;
@@ -594,8 +603,13 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         return OS9_E_OK;
 
     case OS9_SS_COMST:
-        p->opts[OS9_SCF_PAR] = (uint8_t)(proc->vm.cpu.y >> 8);
-        p->opts[OS9_SCF_BAU] = (uint8_t)(proc->vm.cpu.y & 0xFFu);
+        p->opts[OS9_SCF_PAR]           = (uint8_t)(proc->vm.cpu.y >> 8);
+        p->opts[OS9_SCF_BAU]           = (uint8_t)(proc->vm.cpu.y & 0xFFu);
+        dev->default_opts[OS9_SCF_PAR] = p->opts[OS9_SCF_PAR];
+        dev->default_opts[OS9_SCF_BAU] = p->opts[OS9_SCF_BAU];
+        if (dev->on_comst != NULL) {
+            dev->on_comst(dev->drv_ctx, p->opts[OS9_SCF_PAR], p->opts[OS9_SCF_BAU]);
+        }
         return OS9_E_OK;
 
     case OS9_SS_KYSNS:
@@ -630,5 +644,27 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
             return dev->on_setstt(dev->drv_ctx, proc, code, k);
         }
         return OS9_E_UNKSVC;
+    }
+}
+
+uint32_t os9_scf_baud_hz(uint8_t bau_byte) {
+    static const uint32_t k_baud[11] = {
+        110u, 300u, 600u, 1200u, 2400u, 4800u, 9600u, 19200u, 38400u, 57600u, 115200u
+    };
+    uint8_t idx = bau_byte & OS9_BAU_MASK;
+    return (idx < 11u) ? k_baud[idx] : 115200u;
+}
+
+void os9_scf_decode_format(uint8_t par_byte, uint8_t bau_byte,
+                           uint8_t *data_bits, uint8_t *stop_bits,
+                           uint8_t *parity) {
+    if (data_bits) *data_bits = ((bau_byte & OS9_BAU_WORD7) != 0u) ? 7u : 8u;
+    if (stop_bits) *stop_bits = ((bau_byte & OS9_BAU_STOP2) != 0u) ? 2u : 1u;
+    if (parity) {
+        switch (par_byte & OS9_PAR_MASK) {
+        case OS9_PAR_ODD:  *parity = 1u; break;
+        case OS9_PAR_EVEN: *parity = 2u; break;
+        default:           *parity = 0u; break;
+        }
     }
 }

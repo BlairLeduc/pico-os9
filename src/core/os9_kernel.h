@@ -62,6 +62,7 @@ typedef struct {
     uint16_t         sig_dat;             /* P$SigDat                      */
 
     bool             sleep_timed;
+    bool             sleep_preserve_x;    /* true for SS.Tone (don't clobber X) */
     uint16_t         sleep_ticks;
 
     /* Per-process I/O paths (populated by M3 file managers). */
@@ -137,6 +138,35 @@ typedef struct os9_kernel_s {
     uint8_t           last_root_exit_status;
 
     os9_io_hooks_t    io;
+
+    /* Dedicated platform callbacks (preserved across os9_kernel_set_io_hooks). */
+    void (*on_stime_cb)(struct os9_kernel_s *k, const os9_time_t *t, void *ctx);
+    void  *on_stime_ctx;
+    void (*on_bell_cb)(void *ctx);
+    void  *on_bell_ctx;
+
+    /* F$Alarm ($1E) CoCo 3 system alarm (level2/modules/clock.asm). */
+    uint16_t          alarm_pid_sig;      /* 0=off, 1=bell, 0xFFFF=fired, else (pid<<8)|sig */
+    uint8_t           alarm_pkt[6];       /* [year, month, day, hour, min, sec]             */
+
+    /* F$TimAlm ($26) per-process tick alarms. */
+    struct {
+        bool     active;
+        bool     cyclic;
+        uint8_t  pid;
+        uint8_t  sig;
+        uint16_t id;
+        uint16_t ticks_left;
+        uint16_t reload_ticks;
+    } timalms[OS9_MAX_TIMALMS];
+    uint16_t          next_timalm_id;
+
+    /* F$VIRQ ($27) virtual IRQ polling table (level2/modules/clock.asm). */
+    struct {
+        bool     active;
+        uint8_t  pid;
+        uint16_t pkt_addr;
+    } virqs[OS9_MAX_VIRQS];
 } os9_kernel_t;
 
 /* Initialize kernel with physical RAM backing (`num_blocks * OS9_BLOCK_SIZE`). */
@@ -145,6 +175,14 @@ void os9_kernel_init(os9_kernel_t *k, uint8_t *ram_base, uint16_t num_blocks,
 
 /* Attach optional M3 I/O hooks. */
 void os9_kernel_set_io_hooks(os9_kernel_t *k, const os9_io_hooks_t *hooks);
+
+/* Set platform F$STime write-back callback (e.g. DS3231 RTC on PicoCalc). */
+void os9_kernel_set_stime_cb(os9_kernel_t *k,
+                             void (*cb)(os9_kernel_t *k, const os9_time_t *t, void *ctx),
+                             void *ctx);
+
+/* Set platform bell callback for F$Alarm (D=1) bell alarms. */
+void os9_kernel_set_bell_cb(os9_kernel_t *k, void (*cb)(void *ctx), void *ctx);
 
 /* Set wall-clock time (year = year - 1900, month 1..12, day 1..31, etc.). */
 void os9_kernel_set_time(os9_kernel_t *k, const os9_time_t *t);

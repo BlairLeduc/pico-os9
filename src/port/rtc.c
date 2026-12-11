@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 
+#include "hardware/sync.h"
 #include "pico/stdlib.h"
 #include "calendar.h"
 #include "ff.h"
@@ -24,14 +25,58 @@
 
 host_clock_t g_clock;
 
-static uint32_t s_base;
-static uint64_t s_base_us;
+static uint32_t          s_base;
+static uint64_t          s_base_us;
+static volatile bool     s_set_pending;
+static volatile uint32_t s_set_secs;
 
 #if PICO_OS9_DS3231
 static uint64_t s_next_us;
 
 static unsigned unbcd(uint8_t b) {
     return (unsigned)((b >> 4) * 10u + (b & 0x0Fu));
+}
+
+static uint8_t to_bcd(unsigned v) {
+    return (uint8_t)(((v / 10u) << 4) | (v % 10u));
+}
+
+static bool write_ds3231(uint32_t secs) {
+    os9_calendar_t t;
+    os9_calendar_from_secs((int64_t)secs, &t);
+    if (t.year < 2000u || t.year > 2199u || !os9_calendar_valid(&t)) {
+        return false;
+    }
+    /* Day-of-week: 2000-01-01 was Saturday (6); DS3231 uses 1..7. */
+    unsigned days = (unsigned)(secs / 86400u);
+    uint8_t  dow  = (uint8_t)(((days + 6u) % 7u) + 1u);
+    uint8_t  cent = (t.year >= 2100u) ? 0x80u : 0x00u;
+    uint8_t  yr   = (uint8_t)(t.year % 100u);
+
+    uint8_t buf[8] = {
+        0x00u,
+        to_bcd(t.second),
+        to_bcd(t.minute),
+        to_bcd(t.hour), /* 24-hour mode (bit 6 = 0) */
+        dow,
+        to_bcd(t.day),
+        (uint8_t)(to_bcd(t.month) | cent),
+        to_bcd(yr),
+    };
+    if (i2c_write_timeout_us(RTC_I2C, RTC_ADDR, buf, sizeof(buf), false, RTC_TIMEOUT_US) != (int)sizeof(buf)) {
+        g_clock.errors++;
+        return false;
+    }
+    /* Clear Oscillator Stop Flag (OSF, reg 0x0F bit 7) if set. */
+    uint8_t sreg = 0x0Fu, sval = 0u;
+    if (i2c_write_timeout_us(RTC_I2C, RTC_ADDR, &sreg, 1, true, RTC_TIMEOUT_US) == 1 &&
+        i2c_read_timeout_us(RTC_I2C, RTC_ADDR, &sval, 1, false, RTC_TIMEOUT_US) == 1 &&
+        (sval & 0x80u) != 0u) {
+        uint8_t clr[2] = { 0x0Fu, (uint8_t)(sval & 0x7Fu) };
+        (void)i2c_write_timeout_us(RTC_I2C, RTC_ADDR, clr, 2, false, RTC_TIMEOUT_US);
+    }
+    g_clock.writes++;
+    return true;
 }
 
 static bool read_ds3231(uint32_t *secs) {
@@ -107,8 +152,40 @@ void rtc_poll(void) {
     publish(now);
 }
 
+void rtc_request_set_secs(uint32_t secs) {
+    s_set_secs = secs;
+    __dmb();
+    s_set_pending = true;
+}
+
+bool rtc_core1_service_set(void) {
+    if (!s_set_pending) {
+        return false;
+    }
+    __dmb();
+    uint32_t secs = s_set_secs;
+    s_set_pending = false;
+
+    uint64_t now = time_us_64();
+    s_base       = secs;
+    s_base_us    = now;
+    publish(now);
+
+#if PICO_OS9_DS3231
+    if (write_ds3231(secs)) {
+        g_clock.source = RTC_DS3231;
+        s_next_us = now + RTC_EVERY_US;
+        return true;
+    }
+#endif
+    if (g_clock.source == RTC_NONE) {
+        g_clock.source = RTC_SOFT;
+    }
+    return true;
+}
+
 DWORD get_fattime(void) {
-    if (g_clock.source != RTC_DS3231) return RTC_FAT_UNSET;
+    if (g_clock.source == RTC_NONE) return RTC_FAT_UNSET;
     uint32_t secs = s_base + (uint32_t)((time_us_64() - s_base_us) / 1000000u);
     os9_calendar_t t;
     os9_calendar_from_secs((int64_t)secs, &t);

@@ -36,6 +36,7 @@ typedef struct {
                          os9_kernel_t *k);
     void   (*on_open)(void *ctx);
     void   (*on_close)(void *ctx);
+    void   (*on_comst)(void *ctx, uint8_t par, uint8_t bau);
 
     uint16_t cols;             /* SS.ScSiz width (default 80 host, 53 board) */
     uint16_t rows;             /* SS.ScSiz height (default 24 host, 32 board)*/
@@ -87,6 +88,15 @@ void os9_scf_set_size(os9_scf_dev_t *dev, uint16_t cols, uint16_t rows);
 
 /* Update live SS.KySns bitmask from keyboard state. */
 void os9_scf_set_kysns(os9_scf_dev_t *dev, uint8_t bits);
+
+/* Decode OS-9 PD.BAU low nibble (0..10) to baud rate in Hz (defs/scf.d). */
+uint32_t os9_scf_baud_hz(uint8_t bau_byte);
+
+/* Decode OS-9 PD.PAR / PD.BAU into data bits (7/8), stop bits (1/2), and
+ * parity (0=none, 1=odd, 2=even). */
+void os9_scf_decode_format(uint8_t par_byte, uint8_t bau_byte,
+                           uint8_t *data_bits, uint8_t *stop_bits,
+                           uint8_t *parity);
 
 /* Push one received byte into `dev`.
  * If the byte matches V.INTR or V.QUIT, it is NOT queued and `*out_sig` is set

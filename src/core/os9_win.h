@@ -139,9 +139,12 @@ typedef struct os9_win_mgr {
     os9_win_t           wins[OS9_MAX_WINDOWS];
     os9_gp_mgr_t        gp;
 
-    /* Optional bell callback. */
+    /* Optional bell & SS.Tone ($98) audio callbacks. */
     void              (*on_bell)(void *ctx);
     void               *bell_ctx;
+    void              (*on_tone)(void *ctx, uint8_t vol, uint8_t dur_ticks,
+                                 uint16_t pitch);
+    void               *tone_ctx;
 
     /* Optional structural lock for dual-core (Core 0 writer vs Core 1 LCD). */
     void              (*lock)(void *ctx);
@@ -160,6 +163,12 @@ void os9_win_mgr_set_lock(os9_win_mgr_t *mgr,
 
 /* Set optional bell callback for all windows. */
 void os9_win_mgr_set_bell(os9_win_mgr_t *mgr, void (*on_bell)(void *ctx), void *ctx);
+
+/* Set optional SS.Tone ($98) callback for all windows. */
+void os9_win_mgr_set_tone(os9_win_mgr_t *mgr,
+                          void (*on_tone)(void *ctx, uint8_t vol,
+                                          uint8_t dur_ticks, uint16_t pitch),
+                          void *ctx);
 
 /* Access window by ID (0=/term, 1..7=/w1../w7). */
 os9_win_t *os9_win_get(os9_win_mgr_t *mgr, uint8_t win_id);

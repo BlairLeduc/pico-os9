@@ -32,6 +32,7 @@
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 
+#include "audio.h"
 #include "board.h"
 #include "calendar.h"
 #include "carrier_psram.h"
@@ -48,6 +49,7 @@
 #include "rtc.h"
 #include "sd_blk.h"
 #include "sd_pcf.h"
+#include "serial_t1.h"
 #include "southbridge.h"
 
 /* ---- Shared boot telemetry & inter-core state ------------------------- */
@@ -74,7 +76,35 @@ static os9_win_mgr_t s_win_mgr;
 static os9_rbf_vol_t s_rbf_vols[SD_BLK_MAX_SLOTS];
 static os9_rbf_vol_t s_r0_vol;
 static os9_pcf_vol_t s_sd_vol;
+static os9_scf_dev_t s_t1_dev;
 static os9_keymap_t  s_keymap;
+
+static void on_audio_bell(void *ctx) {
+    (void)ctx;
+    audio_bell();
+}
+
+static void on_audio_tone(void *ctx, uint8_t vol, uint8_t dur_ticks, uint16_t pitch) {
+    (void)ctx;
+    audio_tone(vol, dur_ticks, pitch);
+}
+
+static void on_kernel_stime(os9_kernel_t *k, const os9_time_t *t, void *ctx) {
+    (void)k;
+    (void)ctx;
+    if (t == NULL) return;
+    os9_calendar_t cal = {
+        .year   = (uint16_t)(1900u + (uint16_t)t->year),
+        .month  = t->month,
+        .day    = t->day,
+        .hour   = t->hour,
+        .minute = t->min,
+        .second = t->sec,
+    };
+    if (os9_calendar_valid(&cal) && cal.year >= 2000u) {
+        rtc_request_set_secs((uint32_t)os9_calendar_to_secs(&cal));
+    }
+}
 
 /* Hardware spinlock protecting structural window surface alloc/free vs Core 1
  * scanline rendering (never disables IRQs; never held across SPI DMA!). */
@@ -329,6 +359,8 @@ static void core1_main(void) {
     for (;;) {
         /* 1. Clean reboot gate: stop all SD/I2C activity before watchdog reset (HW §6.1). */
         if (g_req_reboot) {
+            (void)rtc_core1_service_set();
+            while (serial_t1_core1_poll()) {}
             sd_pcf_core1_shutdown();
             sd_blk_core1_shutdown();
             log_pump();
@@ -339,13 +371,20 @@ static void core1_main(void) {
             }
         }
 
-        /* 2. Lowest-latency service for Core 0 SD block & FAT32 /sd RPCs. */
+        /* 2. Lowest-latency service for Core 0 SD block, FAT32 /sd, and RTC write RPCs. */
         bool busy = false;
         while (sd_blk_core1_poll() || sd_pcf_core1_poll()) {
             busy = true;
         }
+        if (rtc_core1_service_set()) {
+            s_win_mgr.status_dirty = true;
+            busy = true;
+        }
 
-        /* 3. Drain UART debug log ring. */
+        /* 3. Drain /t1 serial TX & UART debug log ring. */
+        if (serial_t1_core1_poll()) {
+            busy = true;
+        }
         log_pump();
 
         /* 4. Handle backlight requests from Core 0 hotkeys. */
@@ -431,6 +470,7 @@ static void flush_all_rbf_vols(void) {
 
 static void trigger_clean_reboot(void) {
     log_printf("os9: clean reboot requested (Ctrl+Alt+Del)\n");
+    audio_shutdown();
     flush_all_rbf_vols();
     __dmb();
     g_req_reboot = true;
@@ -523,6 +563,13 @@ static void pump_keyboard(bool feed_os9) {
     }
 }
 
+static void pump_serial_t1(void) {
+    uint8_t ch;
+    while (serial_t1_pop_rx(&ch)) {
+        os9_io_scf_feed(&s_io, &s_kernel, &s_t1_dev, ch);
+    }
+}
+
 static uint8_t spawn_root_shell(const char *shell_mod_name) {
     uint8_t err = OS9_E_OK;
     const char *init_param = "\r";
@@ -594,6 +641,12 @@ int main(void) {
            (unsigned long)g_carrier.read_kbps,
            (unsigned long)g_carrier.bad);
 
+    /* 2b. Initialize chained PWM5 DMA stereo audio (GP26/27, DMA ch 1-2, HW §5). */
+    audio_init();
+    printf("  audio        : PWM5 GP26/27 rate=%lu Hz top=%lu (DMA ch 1-2, prio 0x40)\n",
+           (unsigned long)audio_sample_rate(),
+           (unsigned long)audio_pwm_top());
+
     /* 3. Initialize kernel memory & multi-window manager BEFORE launching Core 1
      *    so Core 1 can render /term immediately from boot! */
     int lock_num = spin_lock_claim_unused(true);
@@ -611,7 +664,12 @@ int main(void) {
 
     os9_win_mgr_init(&s_win_mgr, &s_kernel.mem, &s_kernel, OS9_STY_PC_53X32);
     os9_win_mgr_set_lock(&s_win_mgr, win_lock_cb, win_unlock_cb, NULL);
+    os9_win_mgr_set_bell(&s_win_mgr, on_audio_bell, NULL);
+    os9_win_mgr_set_tone(&s_win_mgr, on_audio_tone, NULL);
     os9_win_set_status_bar(&s_win_mgr, true);
+
+    os9_kernel_set_bell_cb(&s_kernel, on_audio_bell, NULL);
+    os9_kernel_set_stime_cb(&s_kernel, on_kernel_stime, NULL);
 
     /* 4. Launch Core 1 (LCD presenter, southbridge, SD/FatFs, RTC, UART log pump). */
     multicore_launch_core1(core1_main);
@@ -643,6 +701,8 @@ int main(void) {
     os9_io_init(&s_io);
     os9_io_attach_kernel(&s_io, &s_kernel);
     (void)os9_io_register_win_mgr(&s_io, &s_win_mgr);
+    serial_t1_init(&s_t1_dev);
+    (void)os9_io_register_scf(&s_io, "t1", &s_t1_dev);
 
     /* 5. Mount /h0 (default /dd) and optional /d0../d3 RBF images via Core 1 RPC. */
     static const char *const k_dev_names[SD_BLK_MAX_SLOTS] = {
@@ -734,11 +794,14 @@ int main(void) {
 
     g_free_kb = (uint16_t)(s_kernel.mem.free_blocks * (OS9_BLOCK_SIZE / 1024u));
     uint64_t boot_ms = (time_us_64() - boot_t0_us) / 1000u;
-    log_printf("os9: booted '%s' in %lu ms (free=%u KB, %u blocks, 8 windows)\n",
+    log_printf("os9: booted '%s' in %lu ms (free=%u KB, %u blocks, 8 windows, /t1, audio)\n",
                shell_name, (unsigned long)boot_ms,
                (unsigned)g_free_kb, (unsigned)num_blocks);
 
-    /* 7. Main OS-9 scheduler + 60 Hz tick + keyboard loop. */
+    /* Enable UART0 RX interrupt now that boot is complete. */
+    serial_t1_enable_rx_irq();
+
+    /* 7. Main OS-9 scheduler + 60 Hz tick + keyboard + /t1 loop. */
     uint64_t next_tick_us = time_us_64() + 16667u;
     uint32_t tick_rem     = 0u;
     uint64_t next_hb_us   = time_us_64() + 10000000u;
@@ -748,6 +811,7 @@ int main(void) {
 
     for (;;) {
         pump_keyboard(true);
+        pump_serial_t1();
 
         /* Exact 60 Hz OS-9 tick (1,000,000 / 60 us). */
         uint64_t now = time_us_64();
@@ -804,7 +868,7 @@ int main(void) {
                 ? (unsigned)((hb_cycles * 1000u) / hb_busy_us)
                 : 0u;
             log_printf("hb: up=%lus win=%u procs=%u free=%uKB cyc=%lu busy=%luus eff=%u.%02uMHz "
-                       "sb_err=%lu kbd_ovf=%lu log_drop=%u stack=[%lu/%lu,%lu/%lu]\n",
+                       "sb_err=%lu kbd_ovf=%lu aud_late=%lu t1_ovf=%lu rtc_w=%lu log_drop=%u stack=[%lu/%lu,%lu/%lu]\n",
                        (unsigned long)(t1 / 1000000u),
                        (unsigned)s_win_mgr.active_win,
                        os9_kernel_active_procs(&s_kernel),
@@ -814,6 +878,9 @@ int main(void) {
                        eff_khz / 1000u, (eff_khz % 1000u) / 10u,
                        (unsigned long)sb_error_count(),
                        (unsigned long)kbd_overflows(),
+                       (unsigned long)audio_late_refills(),
+                       (unsigned long)serial_t1_rx_overflow(),
+                       (unsigned long)g_clock.writes,
                        log_dropped(),
                        (unsigned long)st.used[0], (unsigned long)st.size[0],
                        (unsigned long)st.used[1], (unsigned long)st.size[1]);

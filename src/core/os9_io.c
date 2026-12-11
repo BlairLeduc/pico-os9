@@ -971,11 +971,11 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
     }
 }
 
-static void io_setstt(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
+static bool io_setstt(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
     os9_path_t *pd = get_proc_path(io, p, p->vm.cpu.a);
     if (pd == NULL) {
         os9_sys_err(p, OS9_E_BPNUM);
-        return;
+        return true;
     }
 
     uint8_t code = p->vm.cpu.b;
@@ -1003,6 +1003,7 @@ static void io_setstt(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
     } else {
         os9_sys_err(p, err);
     }
+    return (p->state == OS9_PROC_READY);
 }
 
 static void io_attach(os9_io_t *io, os9_proc_t *p) {
@@ -1071,8 +1072,7 @@ static bool hook_on_io_call(os9_kernel_t *k, os9_proc_t *p, uint8_t func,
         io_getstt(io, p);
         return true;
     case OS9_I_SETSTT:
-        io_setstt(io, k, p);
-        return true;
+        return io_setstt(io, k, p);
     case OS9_I_CLOSE:
         io_close(io, k, p);
         return true;

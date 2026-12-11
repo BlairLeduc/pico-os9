@@ -540,6 +540,18 @@ static void detach_child_from_parent(os9_kernel_t *k, os9_proc_t *parent,
 }
 
 static void proc_exit(os9_kernel_t *k, os9_proc_t *p, uint8_t exit_status) {
+    /* 0. Clean up any per-process F$TimAlm and F$VIRQ entries owned by this PID. */
+    for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
+        if (k->timalms[i].active && k->timalms[i].pid == p->pid) {
+            k->timalms[i].active = false;
+        }
+    }
+    for (unsigned i = 0; i < OS9_MAX_VIRQS; i++) {
+        if (k->virqs[i].active && k->virqs[i].pid == p->pid) {
+            k->virqs[i].active = false;
+        }
+    }
+
     /* 1. Close all open paths via M3 I/O hook. */
     if (k->io.on_exit_io != NULL) {
         k->io.on_exit_io(k, p, k->io.ctx);
@@ -638,9 +650,12 @@ static uint8_t send_signal_internal(os9_proc_t *target, uint8_t sig) {
         }
         if (target->state == OS9_PROC_SLEEP) {
             if (target->sleep_timed) {
-                target->vm.cpu.x = target->sleep_ticks;
-                target->sleep_timed = false;
-                target->p_state_flags &= (uint8_t)~OS9_PS_TIMSLEEP;
+                if (!target->sleep_preserve_x) {
+                    target->vm.cpu.x = target->sleep_ticks;
+                }
+                target->sleep_timed      = false;
+                target->sleep_preserve_x = false;
+                target->p_state_flags   &= (uint8_t)~OS9_PS_TIMSLEEP;
             }
             target->state = OS9_PROC_READY;
         }
@@ -655,9 +670,12 @@ static uint8_t send_signal_internal(os9_proc_t *target, uint8_t sig) {
 
     if (target->state == OS9_PROC_SLEEP) {
         if (target->sleep_timed) {
-            target->vm.cpu.x = target->sleep_ticks;
-            target->sleep_timed = false;
-            target->p_state_flags &= (uint8_t)~OS9_PS_TIMSLEEP;
+            if (!target->sleep_preserve_x) {
+                target->vm.cpu.x = target->sleep_ticks;
+            }
+            target->sleep_timed      = false;
+            target->sleep_preserve_x = false;
+            target->p_state_flags   &= (uint8_t)~OS9_PS_TIMSLEEP;
         }
         target->state = OS9_PROC_READY;
     } else if (target->state == OS9_PROC_WAIT_CHILD ||
@@ -1167,8 +1185,9 @@ static bool sys_sleep(os9_proc_t *p) {
         /* X == 1: yield time slice, remain READY with X = 0. */
         return false;
     }
-    p->sleep_timed    = true;
-    p->sleep_ticks    = ticks;
+    p->sleep_timed      = true;
+    p->sleep_preserve_x = false;
+    p->sleep_ticks      = ticks;
     p->p_state_flags |= OS9_PS_TIMSLEEP;
     p->state          = OS9_PROC_SLEEP;
     return false;
@@ -1381,6 +1400,9 @@ static void sys_stime(os9_kernel_t *k, os9_proc_t *p) {
     if (k->io.on_stime != NULL) {
         k->io.on_stime(k, &k->time, k->io.ctx);
     }
+    if (k->on_stime_cb != NULL) {
+        k->on_stime_cb(k, &k->time, k->on_stime_ctx);
+    }
     os9_sys_ok(p);
 }
 
@@ -1588,6 +1610,154 @@ static void sys_tps(os9_proc_t *p) {
     os9_sys_ok(p);
 }
 
+static void sys_alarm(os9_kernel_t *k, os9_proc_t *p) {
+    /* Exact CoCo 3 NitrOS-9 Level 2 F$Alarm ($1E) (level2/modules/clock.asm:720-746):
+     *   D = $0000: clear alarm
+     *   D = $0001: set system bell alarm (X -> 5-byte [Y,M,D,H,Min])
+     *   D = $0002: get alarm -> D = alarm_pid_sig, [X] <- 6-byte alarm_pkt
+     *   A != 0:    set process alarm (A = PID, B = sig, X -> 5-byte [Y,M,D,H,Min])
+     *   else:      E$IllArg */
+    uint16_t d = (uint16_t)(((uint16_t)p->vm.cpu.a << 8) | p->vm.cpu.b);
+    if (d == 0u) {
+        k->alarm_pid_sig = 0u;
+        os9_sys_ok(p);
+        return;
+    }
+    if (p->vm.cpu.a != 0u || d == 1u) {
+        uint8_t pkt[5];
+        if (!os9_vm_copy_from_guest(&p->vm, p->vm.cpu.x, pkt, sizeof(pkt))) {
+            os9_sys_err(p, OS9_E_BPADDR);
+            return;
+        }
+        memcpy(k->alarm_pkt, pkt, sizeof(pkt));
+        k->alarm_pkt[5]  = 0u;
+        k->alarm_pid_sig = d;
+        os9_sys_ok(p);
+        return;
+    }
+    if (d == 2u) {
+        p->vm.cpu.a = (uint8_t)(k->alarm_pid_sig >> 8);
+        p->vm.cpu.b = (uint8_t)(k->alarm_pid_sig & 0xFFu);
+        if (!os9_vm_copy_to_guest(&p->vm, p->vm.cpu.x, k->alarm_pkt, sizeof(k->alarm_pkt))) {
+            os9_sys_err(p, OS9_E_BPADDR);
+            return;
+        }
+        os9_sys_ok(p);
+        return;
+    }
+    os9_sys_err(p, OS9_E_ILLARG);
+}
+
+static void sys_timalm(os9_kernel_t *k, os9_proc_t *p) {
+    /* Individual per-process tick alarm call F$TimAlm ($26):
+     *   A = 0: delete alarm ID X (or all caller's alarms if X == 0)
+     *   A = 1: set one-shot alarm (B = sig, X = ticks >= 1) -> X = alarm ID
+     *   A = 2: set cyclic alarm   (B = sig, X = period >= 1) -> X = alarm ID
+     *   A = 3: query alarm ID X   -> Y = remaining ticks (or E$IllArg) */
+    uint8_t  op = p->vm.cpu.a;
+    uint16_t xv = p->vm.cpu.x;
+
+    if (op == 0u) {
+        for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
+            if (k->timalms[i].active && k->timalms[i].pid == p->pid &&
+                (xv == 0u || k->timalms[i].id == xv)) {
+                k->timalms[i].active = false;
+            }
+        }
+        os9_sys_ok(p);
+        return;
+    }
+
+    if (op == 1u || op == 2u) {
+        if (xv == 0u) {
+            os9_sys_err(p, OS9_E_ILLARG);
+            return;
+        }
+        int free_idx = -1;
+        for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
+            if (!k->timalms[i].active) {
+                free_idx = (int)i;
+                break;
+            }
+        }
+        if (free_idx < 0) {
+            os9_sys_err(p, OS9_E_TBLFUL);
+            return;
+        }
+        k->next_timalm_id++;
+        if (k->next_timalm_id == 0u) {
+            k->next_timalm_id = 1u;
+        }
+        k->timalms[free_idx].active       = true;
+        k->timalms[free_idx].cyclic       = (op == 2u);
+        k->timalms[free_idx].pid          = p->pid;
+        k->timalms[free_idx].sig          = p->vm.cpu.b;
+        k->timalms[free_idx].id           = k->next_timalm_id;
+        k->timalms[free_idx].ticks_left   = xv;
+        k->timalms[free_idx].reload_ticks = xv;
+        p->vm.cpu.x = k->timalms[free_idx].id;
+        os9_sys_ok(p);
+        return;
+    }
+
+    if (op == 3u) {
+        for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
+            if (k->timalms[i].active && k->timalms[i].pid == p->pid &&
+                k->timalms[i].id == xv) {
+                p->vm.cpu.y = k->timalms[i].ticks_left;
+                os9_sys_ok(p);
+                return;
+            }
+        }
+        os9_sys_err(p, OS9_E_ILLARG);
+        return;
+    }
+
+    os9_sys_err(p, OS9_E_ILLARG);
+}
+
+static void sys_virq(os9_kernel_t *k, os9_proc_t *p) {
+    /* Exact NitrOS-9 F$VIRQ ($27) (level2/modules/clock.asm:648-715):
+     *   X == 0: remove VIRQ entry for packet at Y (always OK)
+     *   X != 0: install VIRQ packet at Y (5 B: Vi.Cnt, Vi.Rst, Vi.Stat),
+     *           initializing Vi.Cnt = D (BE16). E$Poll if table full. */
+    uint16_t pkt_addr = p->vm.cpu.y;
+    if (p->vm.cpu.x == 0u) {
+        for (unsigned i = 0; i < OS9_MAX_VIRQS; i++) {
+            if (k->virqs[i].active && k->virqs[i].pid == p->pid &&
+                k->virqs[i].pkt_addr == pkt_addr) {
+                k->virqs[i].active = false;
+                break;
+            }
+        }
+        os9_sys_ok(p);
+        return;
+    }
+
+    int free_idx = -1;
+    for (unsigned i = 0; i < OS9_MAX_VIRQS; i++) {
+        if (!k->virqs[i].active) {
+            free_idx = (int)i;
+            break;
+        }
+    }
+    if (free_idx < 0) {
+        os9_sys_err(p, OS9_E_POLL);
+        return;
+    }
+
+    uint8_t cnt[2] = { p->vm.cpu.a, p->vm.cpu.b };
+    if (!os9_vm_copy_to_guest(&p->vm, (uint16_t)(pkt_addr + OS9_VI_CNT), cnt, 2u)) {
+        os9_sys_err(p, OS9_E_BPADDR);
+        return;
+    }
+
+    k->virqs[free_idx].active   = true;
+    k->virqs[free_idx].pid      = p->pid;
+    k->virqs[free_idx].pkt_addr = pkt_addr;
+    os9_sys_ok(p);
+}
+
 static void sys_vmodul(os9_kernel_t *k, os9_proc_t *p) {
     uint16_t dat_ptr = (uint16_t)(((uint16_t)p->vm.cpu.a << 8) | p->vm.cpu.b);
     uint16_t mod_off = p->vm.cpu.x;
@@ -1695,9 +1865,12 @@ static bool swi2_dispatch(os9_vm_t *vm, uint8_t func, void *ctx) {
     case OS9_F_CPYMEM: sys_cpymem(k, p);             return true;
     case OS9_F_SUSER:  sys_suser(p);                 return true;
     case OS9_F_UNLOAD: sys_unload(k, p);             return true;
+    case OS9_F_ALARM:  sys_alarm(k, p);              return true;
     case OS9_F_NMLINK: sys_link_common(k, p, true);  return true;
     case OS9_F_NMLOAD: sys_load_common(k, p, true);  return true;
     case OS9_F_TPS:    sys_tps(p);                   return true;
+    case OS9_F_TIMALM: sys_timalm(k, p);             return true;
+    case OS9_F_VIRQ:   sys_virq(k, p);               return true;
     case OS9_F_VMODUL: sys_vmodul(k, p);             return true;
     case OS9_F_CRCMOD: sys_crcmod(k, p);             return true;
     default:
@@ -1736,6 +1909,18 @@ void os9_kernel_set_io_hooks(os9_kernel_t *k, const os9_io_hooks_t *hooks) {
     }
 }
 
+void os9_kernel_set_stime_cb(os9_kernel_t *k,
+                             void (*cb)(os9_kernel_t *k, const os9_time_t *t, void *ctx),
+                             void *ctx) {
+    k->on_stime_cb  = cb;
+    k->on_stime_ctx = ctx;
+}
+
+void os9_kernel_set_bell_cb(os9_kernel_t *k, void (*cb)(void *ctx), void *ctx) {
+    k->on_bell_cb  = cb;
+    k->on_bell_ctx = ctx;
+}
+
 void os9_kernel_set_time(os9_kernel_t *k, const os9_time_t *t) {
     if (t != NULL) {
         k->time = *t;
@@ -1761,12 +1946,14 @@ void os9_kernel_tick(os9_kernel_t *k) {
     k->total_ticks++;
 
     /* Advance 60 Hz wall clock. */
+    bool minute_rolled = false;
     k->time.tick++;
     if (k->time.tick >= OS9_TPS) {
         k->time.tick = 0u;
         k->time.sec++;
         if (k->time.sec >= 60u) {
             k->time.sec = 0u;
+            minute_rolled = true;
             k->time.min++;
             if (k->time.min >= 60u) {
                 k->time.min = 0u;
@@ -1788,6 +1975,79 @@ void os9_kernel_tick(os9_kernel_t *k) {
         }
     }
 
+    /* 1. Service F$VIRQ ($27) countdowns (level2/modules/clock.asm:481-498). */
+    for (unsigned i = 0; i < OS9_MAX_VIRQS; i++) {
+        if (!k->virqs[i].active) continue;
+        os9_proc_t *owner = os9_kernel_find_proc(k, k->virqs[i].pid);
+        if (owner == NULL || owner->state == OS9_PROC_FREE ||
+            owner->state == OS9_PROC_ZOMBIE) {
+            k->virqs[i].active = false;
+            continue;
+        }
+        uint16_t addr = k->virqs[i].pkt_addr;
+        uint8_t  pkt[OS9_VI_PKSZ];
+        if (!os9_vm_copy_from_guest(&owner->vm, addr, pkt, sizeof(pkt))) {
+            k->virqs[i].active = false;
+            continue;
+        }
+        uint16_t cnt = os9_be16(&pkt[OS9_VI_CNT]);
+        cnt = (uint16_t)(cnt - 1u);
+        if (cnt == 0u) {
+            uint8_t st = (uint8_t)(pkt[OS9_VI_STAT] | OS9_VI_IFLAG);
+            pkt[OS9_VI_STAT] = st;
+            if ((st & OS9_VI_RESET) != 0u) {
+                uint16_t rst = os9_be16(&pkt[OS9_VI_RST]);
+                os9_put_be16(&pkt[OS9_VI_CNT], rst);
+            } else {
+                os9_put_be16(&pkt[OS9_VI_CNT], 0u);
+                k->virqs[i].active = false;
+            }
+            (void)os9_vm_copy_to_guest(&owner->vm, addr, pkt, sizeof(pkt));
+        } else {
+            os9_put_be16(&pkt[OS9_VI_CNT], cnt);
+            (void)os9_vm_copy_to_guest(&owner->vm, (uint16_t)(addr + OS9_VI_CNT),
+                                       &pkt[OS9_VI_CNT], 2u);
+        }
+    }
+
+    /* 2. Service F$TimAlm ($26) per-process tick alarms. */
+    for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
+        if (!k->timalms[i].active) continue;
+        if (k->timalms[i].ticks_left > 0u) {
+            k->timalms[i].ticks_left--;
+        }
+        if (k->timalms[i].ticks_left == 0u) {
+            uint8_t pid = k->timalms[i].pid;
+            uint8_t sig = k->timalms[i].sig;
+            if (k->timalms[i].cyclic) {
+                k->timalms[i].ticks_left = k->timalms[i].reload_ticks;
+            } else {
+                k->timalms[i].active = false;
+            }
+            (void)os9_kernel_send_signal(k, pid, sig);
+        }
+    }
+
+    /* 3. Service F$Alarm ($1E) minute match (level2/modules/clock.asm:572-597). */
+    if (minute_rolled && k->alarm_pid_sig != 0u && k->alarm_pid_sig != 0xFFFFu) {
+        if (k->time.year  == k->alarm_pkt[0] &&
+            k->time.month == k->alarm_pkt[1] &&
+            k->time.day   == k->alarm_pkt[2] &&
+            k->time.hour  == k->alarm_pkt[3] &&
+            k->time.min   == k->alarm_pkt[4]) {
+            uint16_t ps = k->alarm_pid_sig;
+            k->alarm_pid_sig = 0xFFFFu;
+            if (ps == 1u) {
+                if (k->on_bell_cb != NULL) {
+                    k->on_bell_cb(k->on_bell_ctx);
+                }
+            } else {
+                (void)os9_kernel_send_signal(k, (uint8_t)(ps >> 8),
+                                             (uint8_t)(ps & 0xFFu));
+            }
+        }
+    }
+
     /* Account user tick to currently active process if any. */
     if (k->current_slot >= 0 && k->current_slot < (int)OS9_MAX_PROCS &&
         k->procs[k->current_slot].state == OS9_PROC_READY) {
@@ -1802,10 +2062,13 @@ void os9_kernel_tick(os9_kernel_t *k) {
                 p->sleep_ticks--;
             }
             if (p->sleep_ticks == 0u) {
-                p->vm.cpu.x       = 0u;
-                p->sleep_timed    = false;
-                p->p_state_flags &= (uint8_t)~OS9_PS_TIMSLEEP;
-                p->state          = OS9_PROC_READY;
+                if (!p->sleep_preserve_x) {
+                    p->vm.cpu.x = 0u;
+                }
+                p->sleep_timed      = false;
+                p->sleep_preserve_x = false;
+                p->p_state_flags   &= (uint8_t)~OS9_PS_TIMSLEEP;
+                p->state            = OS9_PROC_READY;
             }
         }
     }

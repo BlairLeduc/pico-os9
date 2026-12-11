@@ -22,6 +22,16 @@ static volatile uint32_t s_tail;     /* Core 1 only */
 static bool              s_mid_line; /* Core 1 only */
 #endif
 static volatile unsigned s_dropped;
+static volatile bool     s_paused;
+
+void log_set_paused(bool paused) {
+    s_paused = paused;
+    __dmb();
+}
+
+bool log_is_paused(void) {
+    return s_paused;
+}
 
 void log_printf(const char *fmt, ...) {
 #if !PICO_OS9_UART
@@ -57,6 +67,12 @@ void log_pump(void) {
 #if !PICO_OS9_UART
     return;
 #else
+    if (s_paused) {
+        /* /t1 owns UART0: discard debug lines cleanly so ring never stalls. */
+        s_tail = s_head;
+        s_mid_line = false;
+        return;
+    }
     uint32_t tail = s_tail;
     uint32_t head = s_head;
     if (tail == head) return;

@@ -6,14 +6,16 @@
 #ifndef PICO_OS9_RTC_H
 #define PICO_OS9_RTC_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { RTC_NONE = 0, RTC_DS3231 = 1 } rtc_source_t;
+typedef enum { RTC_NONE = 0, RTC_DS3231 = 1, RTC_SOFT = 2 } rtc_source_t;
 
 typedef struct {
     volatile uint32_t     secs;     /* seconds since 2000-01-01 00:00:00 UTC */
     volatile rtc_source_t source;
     volatile uint32_t     reads;
+    volatile uint32_t     writes;
     volatile uint32_t     errors;
 } host_clock_t;
 
@@ -23,5 +25,9 @@ extern host_clock_t g_clock;
 
 rtc_source_t rtc_init(void);
 void         rtc_poll(void);
+
+/* Request DS3231/clock write from Core 0 (F$STime); serviced by Core 1. */
+void         rtc_request_set_secs(uint32_t secs);
+bool         rtc_core1_service_set(void);
 
 #endif /* PICO_OS9_RTC_H */

@@ -9,10 +9,9 @@ process executes unmodified **MC6809 or HD6309 NitrOS-9 Level 2
 binaries** inside a lightweight per-process virtual machine whose
 `SWI2` system calls trap directly into the ARM kernel.
 
-**Status: M2 complete (ready for M3)**, 2026-12-10. Core scoping
-decisions (§1, §5) are approved; M0 passed PicoCalc hardware bring-up,
-M1 passed host 6809/6309 VM & trap verification, and M2 passed host
-native ARM OS-9 kernel core verification (`docs/milestones.md`).
+**Status: M0–M7 complete (ready for M8)**, 2026-12-11. Core scoping
+decisions (§1, §5) are approved; M0–M7 passed both host CTest (17/17)
+and real PicoCalc hardware verification (`docs/milestones.md`).
 Guest ABI facts taken from memory rather than verified directly against
 NitrOS-9 sources or executed binaries are tracked in §8 and must be
 settled before becoming constants.

@@ -497,6 +497,37 @@
 #define OS9_C_EOF         0x1Bu /* ESC (classic OS-9 default IT.EOF)       */
 #define OS9_C_SPAC        0x20u
 
+/* SCF PD.PAR / PD.BAU definitions (defs/scf.d lines 212-241) */
+#define OS9_PAR_NONE      0x00u
+#define OS9_PAR_ODD       0x20u
+#define OS9_PAR_EVEN      0x60u
+#define OS9_PAR_MARK      0xA0u
+#define OS9_PAR_SPACE     0xE0u
+#define OS9_PAR_MASK      0xE0u
+
+#define OS9_BAU_110       0x00u
+#define OS9_BAU_300       0x01u
+#define OS9_BAU_600       0x02u
+#define OS9_BAU_1200      0x03u
+#define OS9_BAU_2400      0x04u
+#define OS9_BAU_4800      0x05u
+#define OS9_BAU_9600      0x06u
+#define OS9_BAU_19200     0x07u
+#define OS9_BAU_38400     0x08u
+#define OS9_BAU_57600     0x09u
+#define OS9_BAU_115200    0x0Au
+#define OS9_BAU_MASK      0x0Fu
+#define OS9_BAU_STOP2     0x10u
+#define OS9_BAU_WORD7     0x20u
+
+/* VIRQ packet offsets (defs/os9.d lines 1114-1120) */
+#define OS9_VI_CNT        0u    /* 2 B BE: countdown tick counter          */
+#define OS9_VI_RST        2u    /* 2 B BE: reset value for cyclic VIRQ     */
+#define OS9_VI_STAT       4u    /* 1 B: bit 7 = auto-reset, bit 0 = IFlag  */
+#define OS9_VI_PKSZ       5u
+#define OS9_VI_IFLAG      0x01u /* VIRQ triggered flag                     */
+#define OS9_VI_RESET      0x80u /* VIRQ auto-reset (cyclic) flag           */
+
 /* ---- Big-endian helpers ----------------------------------------------- */
 
 static inline uint16_t os9_be16(const uint8_t *p) {

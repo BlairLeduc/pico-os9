@@ -16,6 +16,7 @@ set(PICO_OS9_CORE_SOURCES
     src/core/console_fb.c
     src/core/os9_gfx.c
     src/core/os9_win.c
+    src/core/os9_audio.c
     src/core/os9_keymap.c
     src/core/mc6809.c
     src/core/hd6309.c
@@ -157,6 +158,8 @@ else()
         src/port/rtc.c
         src/port/log.c
         src/port/carrier_psram.c
+        src/port/audio.c
+        src/port/serial_t1.c
     )
 
     pico_generate_pio_header(pico-os9 ${CMAKE_CURRENT_SOURCE_DIR}/src/port/carrier_psram.pio)
@@ -190,6 +193,7 @@ else()
         hardware_i2c
         hardware_pio
         hardware_psram
+        hardware_pwm
         hardware_spi
         hardware_uart
         hardware_vreg

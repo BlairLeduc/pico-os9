@@ -4,6 +4,79 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M7: Audio, Serial `/t1`, RTC & Timers/Alarms
+
+2026-12-11. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico
+Plus 2 W, RP2350B rev 2, `150 MHz`, `1100 mV`, 8 MB QSPI PSRAM, 8 MB carrier
+SPI PSRAM `APS6404L`, ST7365P LCD, STM32 southbridge, SDHC card, DS3231 RTC,
+GP26/GP27 PWM5 speaker, USB-C CH340C UART0) + host CTest (17/17).
+
+- **Verified upstream NitrOS-9 specs from primary sources:**
+  - `level2/coco3/modules/snddrv_cc3.asm`: `SS.Tone` (`$98`) register ABI
+    (`Y` pitch `1..4095` else `E$IllArg`, `X` MSB 6-bit volume `& $3F`, `X`
+    LSB duration in 1/60 s ticks, `X` preserved on return, `1789773 /
+    (16*(4096 - pitch) + 50)` Hz formula, `NormBell` `pitch=4000` ~1,128 Hz).
+  - `level2/modules/clock.asm`: exact `F$Alarm` (`$1E`: `D=0` clear, `D=1`
+    bell alarm, `D=2` get alarm, `A!=0` process `(PID, sig)` on 5-byte
+    `[Y,M,D,H,Min]`, `$FFFF` fired) and `F$VIRQ` (`$27`: `X=0` delete `Y`,
+    `X!=0` install 5-byte `Vi.Cnt`/`Vi.Rst`/`Vi.Stat` packet with `Vi.Cnt=D`,
+    `Vi.IFlag` bit 0, `Vi.Reset` bit 7, `E$Poll` when full).
+  - `defs/scf.d` + `level1/modules/sc6551.asm` + `level1/modules/scf.asm`:
+    `SS.ComSt` (`$28`) GetStat/SetStat, `PD.BAU`/`PD.PAR` baud/format codes,
+    and automatic `SS.ComSt` notification on `SS.Opt` updates.
+- **Portable core additions (`src/core/`, zero Pico SDK headers, zero `malloc`):**
+  - `src/core/os9_audio.{h,c}`: integer phase-accumulator tone & bell PCM
+    synthesizer with exact CoCo 3 `SS.Tone` frequency math, soft attack/decay
+    anti-click envelope, lock-free SPSC command ring (`OS9_TONE_QUEUE_LEN=16`),
+    and SRAM-placed (`OS9_HOT1`) 2×-oversampled PWM renderer.
+  - `src/core/os9_kernel.{h,c}`: `F$Alarm` (`$1E`), `F$TimAlm` (`$26`,
+    per-process one-shot/cyclic tick alarms, `OS9_MAX_TIMALMS=16`), `F$VIRQ`
+    (`$27`, `OS9_MAX_VIRQS=16`), process-exit cleanup, `sleep_preserve_x`
+    support for `SS.Tone`, and dedicated `os9_kernel_set_stime_cb()` /
+    `os9_kernel_set_bell_cb()`.
+  - `src/core/os9_win.{h,c}`, `src/core/fm_scf.{h,c}`, `src/core/os9_io.c`,
+    `src/core/os9_defs.h`, `src/core/config.h`: `SS.Tone` (`$98`) SetStat
+    with non-busy-wait timed sleep & `X` preservation, `SS.ComSt` callback &
+    `os9_scf_baud_hz()`/`os9_scf_decode_format()` helpers.
+- **PicoCalc hardware drivers (`src/port/`):**
+  - `src/port/audio.{h,c}`: chained PWM5 DMA ring on GP26/GP27 (explicit DMA
+    channels 1–2, 2,048-byte aligned ring wrap, `DMA_IRQ_0` priority `0x40`,
+    `__not_in_flash_func` ISR, 36,621 Hz 2× oversampled, 11-bit `TOP=2047` @
+    150 MHz / 12-bit `TOP=4095` @ 300 MHz, smooth boot ramp & clean shutdown).
+  - `src/port/serial_t1.{h,c}` & `src/port/log.{h,c}`: USB-C CH340C UART0
+    (GP0/GP1) exposed as OS-9 `/t1` (80×24, 115200 8-N-1 default), SRAM
+    `UART0_IRQ` 512-byte RX ring (priority `0x80`), Core 1 1,024-byte TX ring
+    drain + `SS.ComSt` reconfiguration, and automatic UART0 debug-log pause
+    while `/t1` has open paths or pending TX.
+  - `src/port/rtc.{h,c}`: Core 0 -> Core 1 `F$STime` write-back RPC writing
+    BCD time to DS3231 (`i2c0` GP4/GP5, clearing OSF) and backing FatFs
+    `get_fattime()`.
+- **PicoCalc hardware verification (2026-12-11):**
+  - Boot log: `audio: PWM5 GP26/27 rate=36621 Hz top=2047 (DMA ch 1-2, prio 0x40)`,
+    `rtc: DS3231 (2026-12-11 12:47:14 UTC)`, `Shell` booted in **952 ms**
+    (`free=8168 KB, 1024 blocks, 8 windows, /t1, audio`).
+  - Verified audibly on PicoCalc speaker: `$07` console bell (`display 07`)
+    and 4-note rising `C5-E5-G5-C6` `SS.Tone` (`$98`) arpeggio via live
+    6809 `/r0/m7hw` binary — clean playback with **`aud_late=0`**.
+  - Verified live concurrent OS-9 `Shell+ v2.2a` over USB-C serial `/t1`
+    (`shell i=/t1&`, `{t1|05}/h0:` & `{t1|18}/h0:`) running `procs`, `echo`,
+    `date -t`, `setime 2026/12/11 13:07:14` (`rtc_w=1` DS3231 write-back),
+    `/sd` FatFs file creation/listing (`dir /sd e`), `display`+`merge` binary
+    upload + `ident` CRC verify, and `/r0/m7hw` (`M7HW: TONE+TIMALM+VIRQ PASS`)
+    with **`t1_ovf=0 sb_err=0 kbd_ovf=0 log_drop=0`** and automatic UART0
+    heartbeat resumption on `ex` (`stack=[2656/4096,900/4096]`).
+- **Host CTest (`-DPICO_OS9_HOST=ON`):** **17/17 passed (0 skipped, 0.39 s)**
+  including new `test_os9_m7` (`os9_audio` synth/PWM tests, `lwasm`-assembled
+  `mod_m7.os9` exercising `F$Alarm`/`F$TimAlm`/`F$VIRQ`/`SS.Tone`/BEL/`SS.ComSt`,
+  and real NitrOS-9 3.3.0 `setime`/`date -t` + concurrent `shell i=/t1&`).
+- **RP2350B cross-build (`arm-none-eabi-gcc` 15.2.1):** zero warnings under
+  `-std=c11 -Wall -Wextra -Werror` (`pico-os9.uf2`, `text=281048, bss=198688`,
+  ~326 KB SRAM still free).
+- **Not yet checked (planned for M8–M9):** flagship NitrOS-9 software suite
+  (`BASIC09`/`RunB` + `GFX2`, Microware C/`rma`, `VED`, `Multi-Vue` +
+  keyboard `SS.Mouse`), PicoCalc `mount`/`pcalc`/`Alt+M` overlay, and
+  `300 MHz` benchmarks / `/os9/os9.ini` / soak.
+
 ## M6: Multi-Window Console, Native Graphics & CoCo 3 `WindInt`/`GrfDrv`
 
 2026-12-10. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico
