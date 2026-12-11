@@ -136,7 +136,17 @@ static void publish(uint64_t now) {
     g_clock.secs = s_base + (uint32_t)((now - s_base_us) / 1000000u);
 }
 
-rtc_source_t rtc_init(void) {
+static uint32_t apply_tz_utc_to_local(uint32_t utc_y2k_secs, int16_t tz_min) {
+    int64_t loc = (int64_t)utc_y2k_secs + ((int64_t)tz_min * 60LL);
+    if (loc < 0) return 0u;
+    if (loc > (int64_t)UINT32_MAX) return UINT32_MAX;
+    return (uint32_t)loc;
+}
+
+rtc_source_t rtc_init(int16_t fallback_tz_min) {
+    if (fallback_tz_min < -840 || fallback_tz_min > 840) {
+        fallback_tz_min = 0;
+    }
     s_base                = 0u;
     s_base_us             = time_us_64();
     g_clock.source        = RTC_NONE;
@@ -162,11 +172,11 @@ rtc_source_t rtc_init(void) {
         g_clock.reads++;
     }
 #if PICO_OS9_DS3231
-    /* 2. Fall back to DS3231 RTC on i2c0 if not launched with shell time. */
+    /* 2. Fall back to DS3231 UTC RTC on i2c0, applying os9.ini tz_offset. */
     else if (read_ds3231(&secs)) {
-        s_base                = secs;
+        g_clock.tz_offset_min = fallback_tz_min;
+        s_base                = apply_tz_utc_to_local(secs, fallback_tz_min);
         s_base_us             = time_us_64();
-        g_clock.tz_offset_min = 0;
         g_clock.source        = RTC_DS3231;
     }
 #endif
@@ -189,11 +199,11 @@ void rtc_poll(void) {
 #if PICO_OS9_DS3231
     else if (g_clock.source == RTC_DS3231 && now >= s_next_us) {
         s_next_us = now + RTC_EVERY_US;
-        uint32_t secs;
-        if (read_ds3231(&secs)) {
-            s_base = secs;
+        uint32_t utc_secs;
+        if (read_ds3231(&utc_secs)) {
+            s_base    = apply_tz_utc_to_local(utc_secs, g_clock.tz_offset_min);
             s_base_us = time_us_64();
-            now = s_base_us;
+            now       = s_base_us;
         }
     }
 #endif
@@ -237,10 +247,15 @@ bool rtc_core1_service_set(void) {
     }
 
 #if PICO_OS9_DS3231
-    if (write_ds3231(secs)) {
-        g_clock.source = RTC_DS3231;
-        s_next_us = now + RTC_EVERY_US;
-        return true;
+    {
+        /* Keep DS3231 in UTC using active tz_offset_min (0 if unset). */
+        int64_t utc_y2k = (int64_t)secs - ((int64_t)g_clock.tz_offset_min * 60LL);
+        if (utc_y2k >= 0 && utc_y2k <= (int64_t)UINT32_MAX &&
+            write_ds3231((uint32_t)utc_y2k)) {
+            g_clock.source = RTC_DS3231;
+            s_next_us = now + RTC_EVERY_US;
+            return true;
+        }
     }
 #endif
     /* Fall back to software clock so rtc_poll() does not revert setime (L2). */

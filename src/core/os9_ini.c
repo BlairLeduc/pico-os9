@@ -50,6 +50,78 @@ static bool parse_u32(const char *val, uint32_t *out) {
     return true;
 }
 
+static bool parse_tz_offset_min(const char *val, int16_t *out_min, bool *out_explicit) {
+    if (val == NULL || val[0] == '\0') return false;
+    if (streq_ci(val, "default") || streq_ci(val, "auto")) {
+        *out_min      = 0;
+        *out_explicit = false;
+        return true;
+    }
+    const char *p = val;
+    if ((p[0] == 'u' || p[0] == 'U' || p[0] == 'g' || p[0] == 'G') &&
+        (p[1] == 't' || p[1] == 'T' || p[1] == 'm' || p[1] == 'M') &&
+        (p[2] == 'c' || p[2] == 'C' || p[2] == 't' || p[2] == 'T')) {
+        bool is_utc = ((p[0] == 'u' || p[0] == 'U') &&
+                       (p[1] == 't' || p[1] == 'T') &&
+                       (p[2] == 'c' || p[2] == 'C'));
+        bool is_gmt = ((p[0] == 'g' || p[0] == 'G') &&
+                       (p[1] == 'm' || p[1] == 'M') &&
+                       (p[2] == 't' || p[2] == 'T'));
+        if (is_utc || is_gmt) {
+            p += 3;
+            if (*p == '\0') {
+                *out_min      = 0;
+                *out_explicit = true;
+                return true;
+            }
+        }
+    }
+
+    int sign = 1;
+    if (*p == '+') {
+        p++;
+    } else if (*p == '-') {
+        sign = -1;
+        p++;
+    }
+    if (!isdigit((unsigned char)*p)) return false;
+
+    /* Parse first unsigned number (hours, or minutes if followed by 'm'/'min'). */
+    uint32_t a = 0u;
+    while (isdigit((unsigned char)*p)) {
+        a = a * 10u + (uint32_t)(*p - '0');
+        if (a > 1000u) return false;
+        p++;
+    }
+
+    int total_min = 0;
+    if (*p == '\0') {
+        /* Plain integer hours (-14..+14). */
+        if (a > 14u) return false;
+        total_min = sign * (int)(a * 60u);
+    } else if (*p == ':') {
+        /* HH:MM format. */
+        p++;
+        if (!isdigit((unsigned char)p[0]) || !isdigit((unsigned char)p[1]) || p[2] != '\0') {
+            return false;
+        }
+        uint32_t m = (uint32_t)(p[0] - '0') * 10u + (uint32_t)(p[1] - '0');
+        if (a > 14u || m >= 60u) return false;
+        total_min = sign * (int)(a * 60u + m);
+    } else if (streq_ci(p, "m") || streq_ci(p, "min")) {
+        /* Explicit minutes (-840..+840). */
+        if (a > 840u) return false;
+        total_min = sign * (int)a;
+    } else {
+        return false;
+    }
+
+    if (total_min < -840 || total_min > 840) return false;
+    *out_min      = (int16_t)total_min;
+    *out_explicit = true;
+    return true;
+}
+
 static void copy_path(char dst[OS9_INI_PATH_MAX], const char *src) {
     if (src == NULL || src[0] == '\0' || streq_ci(src, "none") || streq_ci(src, "auto")) {
         dst[0] = '\0';
@@ -217,6 +289,16 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
         bool b = true;
         if (parse_bool(val, &b)) {
             cfg->startup = b;
+            return true;
+        }
+        return false;
+    }
+    if (streq_ci(key, "tz_offset") || streq_ci(key, "tz") || streq_ci(key, "timezone")) {
+        int16_t mins = 0;
+        bool    exp  = false;
+        if (parse_tz_offset_min(val, &mins, &exp)) {
+            cfg->tz_offset_min = mins;
+            cfg->tz_offset_set = exp;
             return true;
         }
         return false;
@@ -406,6 +488,12 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     }
     if (!cfg->startup) {
         fmt_append(out, cap, &pos, "startup = off\n");
+    }
+    if (cfg->tz_offset_set) {
+        int tz  = (int)cfg->tz_offset_min;
+        char sg = (tz < 0) ? '-' : '+';
+        int atz = (tz < 0) ? -tz : tz;
+        fmt_append(out, cap, &pos, "tz_offset = %c%02d:%02d\n", sg, atz / 60, atz % 60);
     }
     return pos;
 }

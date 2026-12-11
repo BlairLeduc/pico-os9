@@ -54,3 +54,8 @@ t1_shell = off
 
 # Execute /dd/startup before spawning the interactive shell: on (default) or off.
 startup = on
+
+# Timezone offset applied to the DS3231 UTC RTC when NOT launched by picocalc-shell
+# (picocalc-shell supplies its own live timezone offset automatically).
+# Accepts +/-H, +/-HH:MM, UTC+/-HH:MM, +/-NNNm, or "default" (UTC).
+# tz_offset = -05:00

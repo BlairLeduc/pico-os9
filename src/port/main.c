@@ -350,7 +350,7 @@ static void core1_main(void) {
         apply_kbd_bkl_set(g_ini.kbd_bkl);
     }
 
-    rtc_source_t rtc_src = rtc_init();
+    rtc_source_t rtc_src = rtc_init(g_ini.tz_offset_set ? g_ini.tz_offset_min : 0);
     os9_calendar_t now_cal;
     os9_calendar_from_secs((int64_t)g_clock.secs, &now_cal);
 
@@ -366,11 +366,12 @@ static void core1_main(void) {
               (unsigned long)sb_hz, (int)sb_ver_st, sb_ver[1],
               (int)sb_bat_st, (unsigned)(sb_bat[1] & 0x7Fu),
               (sb_bat[1] & 0x80u) ? " chg" : "", (unsigned)s_backlight);
-    if (rtc_src == RTC_SHELL) {
+    if (rtc_src == RTC_SHELL || (rtc_src == RTC_DS3231 && g_clock.tz_offset_min != 0)) {
         int tz   = (int)g_clock.tz_offset_min;
         char sgn = (tz < 0) ? '-' : '+';
         int atz  = (tz < 0) ? -tz : tz;
-        log_core1("  rtc          : pico-shell (%04u-%02u-%02u %02u:%02u:%02u UTC%c%02d:%02d)\n",
+        log_core1("  rtc          : %s (%04u-%02u-%02u %02u:%02u:%02u UTC%c%02d:%02d)\n",
+                  (rtc_src == RTC_SHELL) ? "pico-shell" : "DS3231",
                   now_cal.year, now_cal.month, now_cal.day,
                   now_cal.hour, now_cal.minute, now_cal.second,
                   sgn, atz / 60, atz % 60);

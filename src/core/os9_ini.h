@@ -39,6 +39,8 @@ typedef struct {
     uint8_t            kbd_bkl;           /* 0xFF = unchanged, else 0..240   */
     bool               t1_shell;          /* auto-spawn a shell on /t1       */
     bool               startup;           /* run /dd/startup at boot (def on)*/
+    int16_t            tz_offset_min;     /* RTC fallback TZ offset (minutes)*/
+    bool               tz_offset_set;     /* true if tz_offset was explicit  */
     bool               loaded;            /* true if parsed from disk        */
 } os9_ini_t;
 

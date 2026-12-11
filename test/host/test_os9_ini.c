@@ -399,6 +399,38 @@ static int test_dd_and_startup_keys(void) {
     unsigned n2 = os9_ini_parse(&rt, txt2, strlen(txt2));
     CHECK(n2 == 2u, "expected 2 valid keys (term rejected), got %u", n2);
     CHECK(rt.dd_dev[0] == '\0' && rt.startup == true, "reset to default h0/startup=on");
+
+    /* tz_offset parsing: hours, ±HH:MM, UTC prefix, minutes, default, invalid. */
+    CHECK(!cfg.tz_offset_set && cfg.tz_offset_min == 0, "default tz_offset unset/0");
+
+    os9_ini_t tz;
+    os9_ini_defaults(&tz);
+    CHECK(os9_ini_parse(&tz, "tz_offset = -5\n", 15u) == 1u &&
+          tz.tz_offset_set && tz.tz_offset_min == -300, "tz_offset = -5 -> -300m");
+    len = os9_ini_format(&tz, buf, sizeof(buf));
+    CHECK(strstr(buf, "tz_offset = -05:00\n") != NULL, "formatted tz_offset = -05:00");
+    os9_ini_defaults(&rt);
+    (void)os9_ini_parse(&rt, buf, len);
+    CHECK(rt.tz_offset_set && rt.tz_offset_min == -300, "round-trip -05:00");
+
+    os9_ini_defaults(&tz);
+    CHECK(os9_ini_parse(&tz, "tz = UTC+05:30\n", 15u) == 1u &&
+          tz.tz_offset_set && tz.tz_offset_min == 330, "tz = UTC+05:30 -> +330m");
+    len = os9_ini_format(&tz, buf, sizeof(buf));
+    CHECK(strstr(buf, "tz_offset = +05:30\n") != NULL, "formatted tz_offset = +05:30");
+
+    os9_ini_defaults(&tz);
+    CHECK(os9_ini_parse(&tz, "timezone = -300m\n", 17u) == 1u &&
+          tz.tz_offset_set && tz.tz_offset_min == -300, "timezone = -300m");
+    CHECK(os9_ini_parse(&tz, "tz_offset = UTC\n", 16u) == 1u &&
+          tz.tz_offset_set && tz.tz_offset_min == 0, "tz_offset = UTC -> 0");
+    CHECK(os9_ini_parse(&tz, "tz_offset = default\n", 20u) == 1u &&
+          !tz.tz_offset_set && tz.tz_offset_min == 0, "tz_offset = default -> unset");
+
+    /* Invalid tz_offset values rejected without mutating state. */
+    CHECK(os9_ini_parse(&tz, "tz_offset = -15\ntz_offset = 5:75\ntz_offset = 900m\ntz_offset = foo\n",
+                        65u) == 0u,
+          "invalid tz_offset values must be ignored");
     return 0;
 }
 

@@ -29,7 +29,9 @@ extern host_clock_t g_clock;
 
 #define RTC_FAT_UNSET ((uint32_t)(2026u - 1980u) << 25 | 1u << 21 | 1u << 16)
 
-rtc_source_t rtc_init(void);
+/* Initialize clock: prefers picocalc-shell time + TZ; falls back to DS3231
+ * (applying `fallback_tz_min` minutes from UTC to convert DS3231 UTC -> local). */
+rtc_source_t rtc_init(int16_t fallback_tz_min);
 void         rtc_poll(void);
 
 /* Request DS3231/clock write from Core 0 (F$STime); serviced by Core 1. */

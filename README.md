@@ -130,6 +130,7 @@ Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, 
 | `lcd_bkl` | `backlight` | `16`–`240`, or `default` | `default` |
 | `kbd_bkl` | `key_backlight` | `0`–`240`, or `default` | `default` |
 | `t1_shell` | `serial_shell` | `on` / `off` (auto-spawn a shell on USB-C `/t1`) | `off` |
+| `tz_offset` | `tz`, `timezone` | `±H`, `±HH:MM`, `UTC±HH:MM`, `±NNNm` (fallback offset for UTC DS3231 RTC when not launched by `picocalc-shell`) | `0` (UTC) |
 
 > Paths containing `#`, `;`, quotes, or leading/trailing spaces should be enclosed in quotes (e.g., `d0 = "/os9/my #1 disk.dsk"`). `pcalc save` quotes them automatically.
 
