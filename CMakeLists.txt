@@ -203,6 +203,7 @@ else()
         hardware_dma
         hardware_i2c
         hardware_pio
+        hardware_powman
         hardware_psram
         hardware_pwm
         hardware_spi

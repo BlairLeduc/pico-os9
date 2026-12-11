@@ -9,10 +9,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { RTC_NONE = 0, RTC_DS3231 = 1, RTC_SOFT = 2 } rtc_source_t;
+typedef enum {
+    RTC_NONE   = 0,
+    RTC_DS3231 = 1,
+    RTC_SOFT   = 2,
+    RTC_SHELL  = 3, /* picocalc-shell AON timer + POWMAN TZ offset */
+} rtc_source_t;
 
 typedef struct {
-    volatile uint32_t     secs;     /* seconds since 2000-01-01 00:00:00 UTC */
+    volatile uint32_t     secs;          /* local seconds since 2000-01-01 00:00:00 */
+    volatile int16_t      tz_offset_min; /* signed minutes from UTC (RTC_SHELL)     */
     volatile rtc_source_t source;
     volatile uint32_t     reads;
     volatile uint32_t     writes;

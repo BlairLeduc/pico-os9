@@ -366,10 +366,20 @@ static void core1_main(void) {
               (unsigned long)sb_hz, (int)sb_ver_st, sb_ver[1],
               (int)sb_bat_st, (unsigned)(sb_bat[1] & 0x7Fu),
               (sb_bat[1] & 0x80u) ? " chg" : "", (unsigned)s_backlight);
-    log_core1("  rtc          : %s (%04u-%02u-%02u %02u:%02u:%02u UTC)\n",
-              (rtc_src == RTC_DS3231) ? "DS3231" : "none",
-              now_cal.year, now_cal.month, now_cal.day,
-              now_cal.hour, now_cal.minute, now_cal.second);
+    if (rtc_src == RTC_SHELL) {
+        int tz   = (int)g_clock.tz_offset_min;
+        char sgn = (tz < 0) ? '-' : '+';
+        int atz  = (tz < 0) ? -tz : tz;
+        log_core1("  rtc          : pico-shell (%04u-%02u-%02u %02u:%02u:%02u UTC%c%02d:%02d)\n",
+                  now_cal.year, now_cal.month, now_cal.day,
+                  now_cal.hour, now_cal.minute, now_cal.second,
+                  sgn, atz / 60, atz % 60);
+    } else {
+        log_core1("  rtc          : %s (%04u-%02u-%02u %02u:%02u:%02u UTC)\n",
+                  (rtc_src == RTC_DS3231) ? "DS3231" : "none",
+                  now_cal.year, now_cal.month, now_cal.day,
+                  now_cal.hour, now_cal.minute, now_cal.second);
+    }
     log_core1("  sd card      : det=%d init=%d hc=%d spi0=%lu Hz fat=%d\n",
               (int)g_sd_boot.card_present, g_sd_boot.sd_status,
               (int)g_sd_boot.sd_hc, (unsigned long)g_sd_boot.sd_hz,

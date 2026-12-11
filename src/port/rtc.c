@@ -8,6 +8,7 @@
 #include "pico/stdlib.h"
 #include "calendar.h"
 #include "ff.h"
+#include "picocalc_shell.h"
 
 #if PICO_OS9_DS3231
 #include "hardware/gpio.h"
@@ -110,14 +111,37 @@ static bool read_ds3231(uint32_t *secs) {
 }
 #endif
 
+static bool read_shell_time(uint32_t *local_secs, int *offset_min) {
+#ifdef PICOCALC_SHELL_HAS_TIME
+    int64_t utc_ms = 0;
+    int     tz_min = 0;
+    if (!picocalc_shell_time(&utc_ms, &tz_min)) {
+        return false;
+    }
+    if (!os9_calendar_unix_ms_to_y2k_local(utc_ms, tz_min, local_secs)) {
+        return false;
+    }
+    if (offset_min != NULL) {
+        *offset_min = tz_min;
+    }
+    return true;
+#else
+    (void)local_secs;
+    (void)offset_min;
+    return false;
+#endif
+}
+
 static void publish(uint64_t now) {
     g_clock.secs = s_base + (uint32_t)((now - s_base_us) / 1000000u);
 }
 
 rtc_source_t rtc_init(void) {
-    s_base = 0;
-    s_base_us = time_us_64();
-    g_clock.source = RTC_NONE;
+    s_base                = 0u;
+    s_base_us             = time_us_64();
+    g_clock.source        = RTC_NONE;
+    g_clock.tz_offset_min = 0;
+
 #if PICO_OS9_DS3231
     s_next_us = s_base_us + RTC_EVERY_US;
     i2c_init(RTC_I2C, RTC_HZ);
@@ -125,11 +149,25 @@ rtc_source_t rtc_init(void) {
     gpio_set_function(RTC_PIN_SCL, GPIO_FUNC_I2C);
     gpio_pull_up(RTC_PIN_SDA);
     gpio_pull_up(RTC_PIN_SCL);
-    uint32_t secs;
-    if (read_ds3231(&secs)) {
-        s_base = secs;
-        s_base_us = time_us_64();
-        g_clock.source = RTC_DS3231;
+#endif
+
+    /* 1. Prefer picocalc-shell time (RP2350 AON timer + POWMAN TZ offset). */
+    uint32_t secs = 0u;
+    int      tz_min = 0;
+    if (read_shell_time(&secs, &tz_min)) {
+        s_base                = secs;
+        s_base_us             = time_us_64();
+        g_clock.tz_offset_min = (int16_t)tz_min;
+        g_clock.source        = RTC_SHELL;
+        g_clock.reads++;
+    }
+#if PICO_OS9_DS3231
+    /* 2. Fall back to DS3231 RTC on i2c0 if not launched with shell time. */
+    else if (read_ds3231(&secs)) {
+        s_base                = secs;
+        s_base_us             = time_us_64();
+        g_clock.tz_offset_min = 0;
+        g_clock.source        = RTC_DS3231;
     }
 #endif
     publish(time_us_64());
@@ -138,8 +176,18 @@ rtc_source_t rtc_init(void) {
 
 void rtc_poll(void) {
     uint64_t now = time_us_64();
+    if (g_clock.source == RTC_SHELL) {
+        uint32_t secs = 0u;
+        int      tz_min = 0;
+        if (read_shell_time(&secs, &tz_min)) {
+            s_base                = secs;
+            s_base_us             = time_us_64();
+            g_clock.tz_offset_min = (int16_t)tz_min;
+            now                   = s_base_us;
+        }
+    }
 #if PICO_OS9_DS3231
-    if (g_clock.source == RTC_DS3231 && now >= s_next_us) {
+    else if (g_clock.source == RTC_DS3231 && now >= s_next_us) {
         s_next_us = now + RTC_EVERY_US;
         uint32_t secs;
         if (read_ds3231(&secs)) {
@@ -171,6 +219,22 @@ bool rtc_core1_service_set(void) {
     s_base       = secs;
     s_base_us    = now;
     publish(now);
+
+    if (g_clock.source == RTC_SHELL) {
+        int64_t utc_ms = os9_calendar_y2k_local_to_unix_ms(secs, (int)g_clock.tz_offset_min);
+#ifdef PICOCALC_SHELL_HAS_TIME
+        if (utc_ms >= 0) {
+            picocalc_shell_set_time(utc_ms);
+        }
+#endif
+#if PICO_OS9_DS3231
+        int64_t utc_y2k = (utc_ms / 1000LL) - OS9_UNIX_TO_Y2K_SECS;
+        if (utc_y2k >= 0 && utc_y2k <= (int64_t)UINT32_MAX) {
+            (void)write_ds3231((uint32_t)utc_y2k);
+        }
+#endif
+        return true;
+    }
 
 #if PICO_OS9_DS3231
     if (write_ds3231(secs)) {

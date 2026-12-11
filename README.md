@@ -25,7 +25,7 @@ Instead of emulating a TRS-80 Color Computer 3's GIME/PIA hardware, `pico-os9` i
 - **Peripherals & built-in tools:**
   - Stereo PWM5 DMA audio (`36.6 kHz`, 11/12-bit) for `$07` BEL and `SS.Tone`.
   - PicoCalc USB-C CH340C serial port as OS-9 **`/t1`** (`115200 8N1` default, `SS.ComSt` baud/framing, optional auto-shell).
-  - Optional DS3231 I2C RTC on `GP4`/`GP5` synced to OS-9 `date`/`setime` and FatFs timestamps.
+  - Automatic local time from **`picocalc-shell`** (RP2350 AON timer + POWMAN timezone offset) when launched via the shell, falling back to an optional DS3231 I2C RTC on `GP4`/`GP5`, synced to OS-9 `date`/`setime` and FatFs timestamps.
   - Resident 6809 **`mount`** and **`pcalc`** utilities + **`Alt+M` System Menu overlay** + SD-stored **`/os9/os9.ini`** (zero internal flash writes during normal operation).
 
 ## Hardware Requirements

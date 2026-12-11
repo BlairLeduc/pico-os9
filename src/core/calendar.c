@@ -2,6 +2,8 @@
 
 #include "calendar.h"
 
+#include <stddef.h>
+
 static int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
     y -= m <= 2u;
     int64_t era = (y >= 0 ? y : y - 399) / 400;
@@ -43,4 +45,26 @@ bool os9_calendar_valid(const os9_calendar_t *t) {
     bool leap = (y % 4u == 0u && y % 100u != 0u) || (y % 400u == 0u);
     unsigned last = k_days[t->month - 1u] + ((t->month == 2u && leap) ? 1u : 0u);
     return t->day >= 1u && t->day <= last;
+}
+
+bool os9_calendar_unix_ms_to_y2k_local(int64_t utc_ms, int offset_min,
+                                       uint32_t *out_y2k_secs) {
+    if (out_y2k_secs == NULL || utc_ms < 0 ||
+        offset_min < -840 || offset_min > 840) {
+        return false;
+    }
+    int64_t local_y2k = (utc_ms / 1000LL) + ((int64_t)offset_min * 60LL) -
+                        OS9_UNIX_TO_Y2K_SECS;
+    if (local_y2k < 0 || local_y2k > (int64_t)UINT32_MAX) {
+        return false;
+    }
+    *out_y2k_secs = (uint32_t)local_y2k;
+    return true;
+}
+
+int64_t os9_calendar_y2k_local_to_unix_ms(uint32_t local_y2k_secs,
+                                          int offset_min) {
+    int64_t utc_secs = (int64_t)local_y2k_secs + OS9_UNIX_TO_Y2K_SECS -
+                       ((int64_t)offset_min * 60LL);
+    return utc_secs * 1000LL;
 }
