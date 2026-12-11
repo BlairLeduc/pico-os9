@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "config.h"
+#include "hot.h"
 #include "mc6809.h"
 
 #define OS9_DAT_FREE      0xFFFFu
@@ -25,7 +26,8 @@
 
 typedef struct {
     uint16_t block[OS9_DAT_SLOTS];  /* physical 8 KB block ID, or OS9_DAT_FREE */
-    uint8_t *ptr[OS9_DAT_SLOTS];    /* direct pointer to 8 KB backing, or NULL */
+    uint8_t *ptr[OS9_DAT_SLOTS];    /* direct read pointer to 8 KB backing     */
+    uint8_t *wptr[OS9_DAT_SLOTS];   /* direct write pointer (NULL if RO/free)  */
     uint8_t  prot[OS9_DAT_SLOTS];   /* OS9_DAT_PROT_RW or OS9_DAT_PROT_RO      */
 } os9_dat_t;
 
@@ -130,7 +132,7 @@ void    os9_vm_trap_swi2(os9_vm_t *vm, uint16_t pc0, uint8_t func);
 void    os9_vm_trap_swi_unset(os9_vm_t *vm, uint16_t pc0);
 void    os9_vm_trap_hw(os9_vm_t *vm, uint16_t pc0, os9_vm_stop_t reason);
 
-static inline uint8_t os9_vm_read(os9_vm_t *vm, uint16_t addr) {
+static inline uint8_t OS9_HOT1(os9_vm_read)(os9_vm_t *vm, uint16_t addr) {
     const uint8_t *p = vm->dat.ptr[addr >> 13];
     if (__builtin_expect(p != NULL, 1)) {
         return p[addr & 0x1FFFu];
@@ -138,10 +140,9 @@ static inline uint8_t os9_vm_read(os9_vm_t *vm, uint16_t addr) {
     return os9_vm_fault_read(vm, addr);
 }
 
-static inline void os9_vm_write(os9_vm_t *vm, uint16_t addr, uint8_t val) {
-    unsigned slot = (unsigned)(addr >> 13);
-    uint8_t *p = vm->dat.ptr[slot];
-    if (__builtin_expect(p != NULL && vm->dat.prot[slot] == OS9_DAT_PROT_RW, 1)) {
+static inline void OS9_HOT1(os9_vm_write)(os9_vm_t *vm, uint16_t addr, uint8_t val) {
+    uint8_t *p = vm->dat.wptr[addr >> 13];
+    if (__builtin_expect(p != NULL, 1)) {
         p[addr & 0x1FFFu] = val;
         return;
     }

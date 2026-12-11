@@ -13,6 +13,7 @@
 
 #include "config.h"
 #include "fm_rbf.h"
+#include "os9_ini.h"
 
 #define SD_BLK_MAX_SLOTS 5u /* 0 = /h0, 1..4 = /d0../d3 */
 
@@ -29,12 +30,19 @@ typedef struct {
     int                fat_rc;
     bool               sd_hc;
     uint32_t           sd_hz;
+    bool               ini_loaded;
+    unsigned           ini_keys;
     sd_blk_slot_info_t slots[SD_BLK_MAX_SLOTS];
 } sd_blk_boot_t;
 
-/* Core 1: initialize SD card, mount FatFs, discover and open /h0 and /d0../d3
- * disk images. Populates `out` with status and discovered paths. */
-void sd_blk_core1_init(sd_blk_boot_t *out);
+/* Core 0 (single-core pre-Core-1 boot only): initialize SD card, mount FatFs,
+ * and parse /os9/os9.ini (with /os9/os9.ini.new recovery) before clock switch
+ * and peripheral initialization. Populates `cfg` and initial SD fields of `out`. */
+void sd_blk_early_boot_ini(os9_ini_t *cfg, sd_blk_boot_t *out);
+
+/* Core 1: open /h0 and /d0../d3 disk images (honoring `cfg` if non-NULL).
+ * Reuses FatFs mount from sd_blk_early_boot_ini() if already mounted. */
+void sd_blk_core1_init(const os9_ini_t *cfg, sd_blk_boot_t *out);
 
 /* Core 1: service one pending block RPC from Core 0 if present.
  * Returns true if an RPC was handled. */
@@ -64,5 +72,13 @@ bool sd_blk_unmount_slot(unsigned slot);
 /* Core 0: enumerate candidate `.dsk`/`.vhd` images from `/os9` and `/` on SD.
  * Returns count written to `paths[0..max_imgs-1]`. */
 unsigned sd_blk_list_images(char paths[][96], unsigned max_imgs);
+
+/* Core 0: atomically write `/os9/os9.ini` on SD card via `.new` + rename. */
+bool sd_blk_save_ini(const char *text, size_t len);
+
+/* Core 0: stream sectors from an SD image for `/r0` RAM disk preload. */
+bool sd_blk_preload_open(const char *path, uint32_t *out_sectors);
+bool sd_blk_preload_read(uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]);
+void sd_blk_preload_close(void);
 
 #endif /* PICO_OS9_SD_BLK_H */

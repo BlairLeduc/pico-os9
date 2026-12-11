@@ -32,6 +32,7 @@ typedef struct {
     uint8_t  lcd_bkl;       /* 16..240                         */
     uint8_t  kbd_bkl;       /* 0..240                          */
     uint16_t clk_mhz;       /* RP2350 clk_sys in MHz (0=host)  */
+    uint16_t cfg_clk_mhz;   /* configured os9.ini clock (0/150/300) */
 } os9_pcalc_hw_info_t;
 
 typedef struct {
@@ -48,6 +49,10 @@ typedef struct {
     void (*get_hw_info)(void *ctx, os9_pcalc_hw_info_t *out);
     void (*set_lcd_bkl)(void *ctx, uint8_t val);
     void (*set_kbd_bkl)(void *ctx, uint8_t val);
+    /* M9 config & benchmark callbacks (optional). */
+    bool (*set_clock_mhz)(void *ctx, uint16_t mhz);
+    bool (*save_ini)(void *ctx);
+    bool (*run_bench)(void *ctx, char *out, size_t cap, size_t *len);
 } os9_pcalc_ops_t;
 
 typedef struct {

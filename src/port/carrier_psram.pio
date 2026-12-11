@@ -33,7 +33,7 @@ readloop:
     in pins, 1          side 0b10  ; CS=0, SCK=1: rising edge samples MISO
     jmp y--, readloop   side 0b00  ; CS=0, SCK=0: falling edge -> slave drives next bit
 finish:
-    nop                 side 0b01  ; CS=1, SCK=0: ensure tCPH deselect (>= 18 ns)
+    nop                 side 0b01 [2] ; CS=1, SCK=0: >= 20 ns tCPH deselect (spec >= 18 ns)
 
 .program carrier_psram_fudge
 .side_set 2
@@ -52,13 +52,14 @@ readloop:
 readloop_mid:
     jmp y--, readloop   side 0b10  ; rising edge
 finish:
-    nop                 side 0b01  ; CS=1, SCK=0: tCPH deselect
+    nop                 side 0b01 [2] ; CS=1, SCK=0: >= 20 ns tCPH deselect (spec >= 18 ns)
 
 % c-sdk {
 #include "hardware/gpio.h"
 
 static inline void carrier_psram_pio_init(PIO pio, uint sm, uint offset,
                                           bool fudge, float clkdiv,
+                                          bool sync_bypass,
                                           uint pin_cs, uint pin_mosi, uint pin_miso) {
     pio_sm_config c = fudge
         ? carrier_psram_fudge_program_get_default_config(offset)
@@ -84,7 +85,11 @@ static inline void carrier_psram_pio_init(PIO pio, uint sm, uint offset,
     gpio_set_drive_strength(pin_cs + 1u, GPIO_DRIVE_STRENGTH_4MA);
     gpio_set_drive_strength(pin_mosi, GPIO_DRIVE_STRENGTH_4MA);
 
-    hw_set_bits(&pio->input_sync_bypass, 1u << pin_miso);
+    if (sync_bypass) {
+        hw_set_bits(&pio->input_sync_bypass, 1u << pin_miso);
+    } else {
+        hw_clear_bits(&pio->input_sync_bypass, 1u << pin_miso);
+    }
 
     pio_sm_init(pio, sm, offset, &c);
     pio_sm_set_enabled(pio, sm, true);

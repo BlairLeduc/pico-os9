@@ -16,6 +16,7 @@ void os9_vm_init(os9_vm_t *vm, os9_vm_cpu_mode_t mode) {
     for (unsigned i = 0; i < OS9_DAT_SLOTS; i++) {
         vm->dat.block[i] = OS9_DAT_FREE;
         vm->dat.ptr[i]   = NULL;
+        vm->dat.wptr[i]  = NULL;
         vm->dat.prot[i]  = OS9_DAT_PROT_RW;
     }
 }
@@ -25,6 +26,7 @@ void os9_vm_map_slot(os9_vm_t *vm, unsigned slot, uint16_t block_id,
     if (slot >= OS9_DAT_SLOTS) return;
     vm->dat.block[slot] = block_id;
     vm->dat.ptr[slot]   = backing;
+    vm->dat.wptr[slot]  = (prot == OS9_DAT_PROT_RW) ? backing : NULL;
     vm->dat.prot[slot]  = prot;
 }
 
@@ -32,6 +34,7 @@ void os9_vm_unmap_slot(os9_vm_t *vm, unsigned slot) {
     if (slot >= OS9_DAT_SLOTS) return;
     vm->dat.block[slot] = OS9_DAT_FREE;
     vm->dat.ptr[slot]   = NULL;
+    vm->dat.wptr[slot]  = NULL;
     vm->dat.prot[slot]  = OS9_DAT_PROT_RW;
 }
 

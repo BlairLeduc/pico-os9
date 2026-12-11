@@ -57,6 +57,7 @@ set(PICO_OS9_HOST_TESTS
     test_os9_win
     test_os9_m7
     test_os9_m8
+    test_os9_ini
     test_nitros9_shell
 )
 

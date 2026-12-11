@@ -37,8 +37,14 @@ typedef struct {
 #define BOARD_PSRAM_BASE    0x11000000u
 #define BOARD_PSRAM_NOCACHE 0x15000000u
 
+/* Default compile-time clk_sys target in MHz (150 or 300). */
+unsigned board_default_clock_mhz(void);
+
 /* Configure core voltage rail explicitly (HW §3), clk_sys (150 or 300 MHz),
- * QMI flash/PSRAM timing, and clk_peri = clk_sys. Call first in main(). */
+ * QMI flash/PSRAM timing, and clk_peri = clk_sys. Call once before peripherals. */
+bool board_init_clocks_mhz(unsigned target_mhz);
+
+/* Convenience wrapper using compile-time PICO_OS9_CLK_MHZ. */
 bool board_init_clocks(void);
 
 /* Destructive round-trip verification of Plus 2 QSPI PSRAM (HW §2.4). */

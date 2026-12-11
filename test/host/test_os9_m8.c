@@ -770,10 +770,11 @@ static int test_overlay_menu(void) {
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.kbd_bkl == 48u);
 
-    /* Verify scanline compositing draws cyan border (0x07FF) inside modal box. */
+    /* Verify scanline compositing draws cyan border (0x07FF) inside modal box.
+     * Box height = 17*10 + 16 = 186 px -> OV_BOX_Y = (320 - 186) / 2 = 67. */
     uint16_t row[OS9_PANEL_W];
     memset(row, 0, sizeof(row));
-    os9_overlay_composite_scanline(&ov, 72u, row);
+    os9_overlay_composite_scanline(&ov, 67u, row);
     M8_CHECK(row[26] == 0x07FFu);
     M8_CHECK(row[0] == 0x0000u);
 

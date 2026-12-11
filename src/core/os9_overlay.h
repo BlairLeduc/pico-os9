@@ -18,7 +18,7 @@
 #define OS9_OVERLAY_MAX_IMGS   16u
 #define OS9_OVERLAY_PATH_MAX   96u
 #define OS9_OVERLAY_COLS       42u
-#define OS9_OVERLAY_ROWS       16u
+#define OS9_OVERLAY_ROWS       17u
 
 typedef enum {
     OS9_OV_VIEW_MAIN   = 0,
@@ -51,6 +51,7 @@ typedef struct {
     void (*on_set_mouse)(void *ctx, bool on);
     void (*on_set_lcd_bkl)(void *ctx, uint8_t val);
     void (*on_set_kbd_bkl)(void *ctx, uint8_t val);
+    bool (*on_save_ini)(void *ctx);
     void (*on_reboot)(void *ctx);
 } os9_overlay_ops_t;
 
@@ -75,11 +76,15 @@ typedef struct {
     volatile uint32_t    dirty_seq;   /* monotonic counter (Core 0 -> Core 1)*/
 
     /* Pre-formatted render snapshot published under optional lock (M1/L10).
-     * Core 1 composites strictly from snap_* without calling snprintf/strrchr. */
+     * Core 1 composites strictly from snap_* without calling snprintf/strrchr.
+     * Staging buffers live here (not on Core 0's 4 KB stack, HW §2.3). */
     bool                 snap_open;
     char                 snap_chars[OS9_OVERLAY_ROWS][OS9_OVERLAY_COLS];
     uint16_t             snap_fg[OS9_OVERLAY_ROWS];
     uint16_t             snap_bg[OS9_OVERLAY_ROWS];
+    char                 stage_chars[OS9_OVERLAY_ROWS][OS9_OVERLAY_COLS];
+    uint16_t             stage_fg[OS9_OVERLAY_ROWS];
+    uint16_t             stage_bg[OS9_OVERLAY_ROWS];
 
     void               (*lock)(void *ctx);
     void               (*unlock)(void *ctx);

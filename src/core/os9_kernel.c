@@ -1502,10 +1502,11 @@ static void sys_gblkmp(os9_kernel_t *k, os9_proc_t *p) {
     /* Settled §8 #5 (fgblkmp.asm / mfree.asm):
      *   D = OS9_BLOCK_SIZE ($2000)
      *   Y = number of blocks in system block map (up to 1024)
-     *   [X] = Y status bytes */
-    uint8_t map[OS9_MAX_BLOCKS];
-    uint16_t n = os9_mem_copy_blkmap(&k->mem, map, sizeof(map));
-    if (!os9_vm_copy_to_guest(&p->vm, p->vm.cpu.x, map, n)) {
+     *   [X] = Y status bytes
+     * Copy directly from k->mem.flags to keep 1 KB off Core 0's 4 KB stack. */
+    uint16_t n = k->mem.num_blocks;
+    if (n > OS9_MAX_BLOCKS) n = OS9_MAX_BLOCKS;
+    if (!os9_vm_copy_to_guest(&p->vm, p->vm.cpu.x, k->mem.flags, n)) {
         os9_sys_err(p, OS9_E_BPADDR);
         return;
     }

@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "os9_ini.h"
+
 /* ---- Embedded 6809 OS-9 Program Modules (src/core/mods) --------------- */
 
 /* Concatenated mount (149 B) + pcalc (149 B) assembled with `lwasm --format=os9`
@@ -302,6 +304,9 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         if (hw.clk_mhz > 0u) {
             out_append(out, cap, len, "  CPU:%uMHz", (unsigned)hw.clk_mhz);
         }
+        if (pc->kernel != NULL) {
+            out_append(out, cap, len, " (%s)", os9_ini_cpu_name(pc->kernel->default_cpu_mode));
+        }
         out_append(out, cap, len, "\n");
         return OS9_E_OK;
     }
@@ -313,7 +318,11 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
                    "       pcalc bar on|off       status bar\n"
                    "       pcalc mouse on|off     mouse mode\n"
                    "       pcalc bkl <16..240>    LCD light\n"
-                   "       pcalc kbkl <0..240>    key light\n");
+                   "       pcalc kbkl <0..240>    key light\n"
+                   "       pcalc cpu 6809|6309    default CPU\n"
+                   "       pcalc clock 150|300    next boot MHz\n"
+                   "       pcalc save             write os9.ini\n"
+                   "       pcalc bench            run VM bench\n");
         return OS9_E_OK;
     }
 
@@ -389,6 +398,76 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
             out_append(out, cap, len, "Key backlight=%ld\n", val);
         }
         return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "cpu")) {
+        if (pc->kernel == NULL) return OS9_E_NOTRDY;
+        if (tok2[0] == '\0') {
+            out_append(out, cap, len, "CPU default: %s\n",
+                       os9_ini_cpu_name(pc->kernel->default_cpu_mode));
+            return OS9_E_OK;
+        }
+        if (streq_ci(tok2, "6809")) {
+            pc->kernel->default_cpu_mode = OS9_VM_CPU_6809;
+        } else if (streq_ci(tok2, "6309_emu") || streq_ci(tok2, "6309e")) {
+            pc->kernel->default_cpu_mode = OS9_VM_CPU_6309_EMU;
+        } else if (streq_ci(tok2, "6309") || streq_ci(tok2, "6309_nat")) {
+            pc->kernel->default_cpu_mode = OS9_VM_CPU_6309_NAT;
+        } else {
+            out_append(out, cap, len, "pcalc cpu: use 6809, 6309, or 6309_emu\n");
+            return OS9_E_ILLARG;
+        }
+        out_append(out, cap, len, "CPU default=%s (pcalc save to persist)\n",
+                   os9_ini_cpu_name(pc->kernel->default_cpu_mode));
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "clock")) {
+        if (tok2[0] == '\0') {
+            out_append(out, cap, len, "Clock: now=%uMHz cfg=%uMHz\n",
+                       (unsigned)hw.clk_mhz,
+                       (unsigned)(hw.cfg_clk_mhz ? hw.cfg_clk_mhz : hw.clk_mhz));
+            return OS9_E_OK;
+        }
+        uint16_t mhz = 0u;
+        if (strcmp(tok2, "150") == 0)      mhz = 150u;
+        else if (strcmp(tok2, "300") == 0) mhz = 300u;
+        else {
+            out_append(out, cap, len, "pcalc clock: use 150 or 300\n");
+            return OS9_E_ILLARG;
+        }
+        if (pc->ops.set_clock_mhz == NULL || !pc->ops.set_clock_mhz(pc->ops.ctx, mhz)) {
+            out_append(out, cap, len, "pcalc clock: unsupported on this target\n");
+            return OS9_E_NOTRDY;
+        }
+        out_append(out, cap, len, "Clock=%uMHz (pcalc save + reboot to apply)\n",
+                   (unsigned)mhz);
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "save")) {
+        if (pc->ops.save_ini == NULL) {
+            out_append(out, cap, len, "pcalc save: unavailable on this target\n");
+            return OS9_E_NOTRDY;
+        }
+        if (pc->ops.save_ini(pc->ops.ctx)) {
+            out_append(out, cap, len, "Saved /os9/os9.ini\n");
+            return OS9_E_OK;
+        }
+        out_append(out, cap, len, "pcalc save: write failed\n");
+        return OS9_E_WRITE;
+    }
+
+    if (streq_ci(tok1, "bench")) {
+        if (pc->ops.run_bench == NULL) {
+            out_append(out, cap, len, "pcalc bench: unavailable on this target\n");
+            return OS9_E_NOTRDY;
+        }
+        if (pc->ops.run_bench(pc->ops.ctx, out, cap, len)) {
+            return OS9_E_OK;
+        }
+        out_append(out, cap, len, "pcalc bench: failed\n");
+        return OS9_E_NOTRDY;
     }
 
     out_append(out, cap, len, "pcalc: unknown subcommand '%s' (try pcalc -?)\n", tok1);

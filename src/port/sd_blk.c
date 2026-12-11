@@ -33,6 +33,10 @@ typedef struct {
 
 static FIL       s_fp_pool[SD_BLK_FP_POOL];
 static bool      s_fp_used[SD_BLK_FP_POOL];
+static FIL       s_aux_fp;          /* static FIL for os9.ini & /r0 preload */
+static bool      s_preload_open;
+static uint32_t  s_preload_sectors;
+static char      s_ini_buf[OS9_INI_MAX_BYTES];
 static sd_slot_t s_slots[SD_BLK_MAX_SLOTS];
 static DIR       s_scan_dir;
 static FILINFO   s_scan_fno;
@@ -47,12 +51,16 @@ enum {
 };
 
 enum {
-    RPC_OP_READ      = 1u,
-    RPC_OP_WRITE     = 2u,
-    RPC_OP_FLUSH     = 3u,
-    RPC_OP_MOUNT     = 4u,
-    RPC_OP_UNMOUNT   = 5u,
-    RPC_OP_LIST_IMGS = 6u,
+    RPC_OP_READ          = 1u,
+    RPC_OP_WRITE         = 2u,
+    RPC_OP_FLUSH         = 3u,
+    RPC_OP_MOUNT         = 4u,
+    RPC_OP_UNMOUNT       = 5u,
+    RPC_OP_LIST_IMGS     = 6u,
+    RPC_OP_SAVE_INI      = 7u,
+    RPC_OP_PRELOAD_OPEN  = 8u,
+    RPC_OP_PRELOAD_READ  = 9u,
+    RPC_OP_PRELOAD_CLOSE = 10u,
 };
 
 #define SD_BLK_MAX_LIST 16u
@@ -63,6 +71,7 @@ typedef struct {
     uint8_t           slot;
     bool              ok;
     uint32_t          lsn;
+    uint32_t          aux_u32;
     uint8_t           buf[OS9_SECTOR_SIZE];
     char              path[96];
     unsigned          list_count;
@@ -249,18 +258,9 @@ static bool find_first_image_in_dir(const char *dir_path, char *out_path, size_t
     return found;
 }
 
-/* ---- Core 1 lifecycle & RPC handler ------------------------------------ */
+/* ---- Core 0 early boot & Core 1 lifecycle / RPC handler ---------------- */
 
-void sd_blk_core1_init(sd_blk_boot_t *out) {
-    memset(out, 0, sizeof(*out));
-    memset(s_slots, 0, sizeof(s_slots));
-    memset(s_fp_used, 0, sizeof(s_fp_used));
-    for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
-        s_slots[i].fp_idx = -1;
-    }
-    s_rpc.state   = RPC_IDLE;
-    s_fat_mounted = false;
-
+static void mount_sd_and_fatfs(sd_blk_boot_t *out) {
     out->card_present = sd_present();
     if (!out->card_present) {
         out->sd_status = (int)SD_NO_CARD;
@@ -277,23 +277,84 @@ void sd_blk_core1_init(sd_blk_boot_t *out) {
 
     int rc = storage_mount();
     out->fat_rc = rc;
-    if (rc != FR_OK) {
+    if (rc == FR_OK) {
+        s_fat_mounted = true;
+    }
+}
+
+void sd_blk_early_boot_ini(os9_ini_t *cfg, sd_blk_boot_t *out) {
+    memset(out, 0, sizeof(*out));
+    memset(s_slots, 0, sizeof(s_slots));
+    memset(s_fp_used, 0, sizeof(s_fp_used));
+    for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
+        s_slots[i].fp_idx = -1;
+    }
+    s_preload_open    = false;
+    s_preload_sectors = 0u;
+    s_rpc.state       = RPC_IDLE;
+    s_fat_mounted     = false;
+
+    if (cfg != NULL) {
+        os9_ini_defaults(cfg);
+    }
+
+    mount_sd_and_fatfs(out);
+    if (!s_fat_mounted || cfg == NULL) {
         return;
     }
-    s_fat_mounted = true;
 
-    /* Discover /h0 boot image in priority order (design.md §5.1, §7 M4). */
+    /* Try /os9/os9.ini first; recover /os9/os9.ini.new if a power cut happened
+     * between unlink and rename during a previous save. */
+    FRESULT fr = f_open(&s_aux_fp, "/os9/os9.ini", FA_READ);
+    if (fr != FR_OK) {
+        fr = f_open(&s_aux_fp, "/os9/os9.ini.new", FA_READ);
+    }
+    if (fr == FR_OK) {
+        UINT br = 0u;
+        if (f_read(&s_aux_fp, s_ini_buf, sizeof(s_ini_buf) - 1u, &br) == FR_OK) {
+            s_ini_buf[br] = '\0';
+            out->ini_keys   = os9_ini_parse(cfg, s_ini_buf, br);
+            out->ini_loaded = true;
+        }
+        (void)f_close(&s_aux_fp);
+    }
+}
+
+void sd_blk_core1_init(const os9_ini_t *cfg, sd_blk_boot_t *out) {
+    if (!s_fat_mounted) {
+        memset(out, 0, sizeof(*out));
+        memset(s_slots, 0, sizeof(s_slots));
+        memset(s_fp_used, 0, sizeof(s_fp_used));
+        for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
+            s_slots[i].fp_idx = -1;
+        }
+        s_preload_open    = false;
+        s_preload_sectors = 0u;
+        s_rpc.state       = RPC_IDLE;
+        mount_sd_and_fatfs(out);
+        if (!s_fat_mounted) {
+            return;
+        }
+    }
+
+    /* Discover /h0 boot image: honor os9.ini boot_disk first, then fallback list. */
+    bool h0_ok = false;
+    if (cfg != NULL && cfg->boot_disk[0] != '\0') {
+        static char norm_h0[96];
+        normalize_sd_path(cfg->boot_disk, norm_h0);
+        if (norm_h0[0] != '\0') {
+            h0_ok = open_slot_file(0u, norm_h0);
+        }
+    }
     static const char *const k_boot_candidates[] = {
         "/os9/boot.vhd",
         "/os9/boot.dsk",
         "/os9/h0.vhd",
         "/os9/h0.dsk",
     };
-    bool h0_ok = false;
-    for (unsigned i = 0; i < (sizeof(k_boot_candidates) / sizeof(k_boot_candidates[0])); i++) {
+    for (unsigned i = 0; !h0_ok && i < (sizeof(k_boot_candidates) / sizeof(k_boot_candidates[0])); i++) {
         if (open_slot_file(0u, k_boot_candidates[i])) {
             h0_ok = true;
-            break;
         }
     }
     if (!h0_ok) {
@@ -306,8 +367,18 @@ void sd_blk_core1_init(sd_blk_boot_t *out) {
         }
     }
 
-    /* Optional /d0../d3 images under /os9/. */
+    /* Optional /d0../d3 images: honor explicit os9.ini entries, else /os9/dN.{vhd,dsk}. */
     for (unsigned d = 0; d < 4u; d++) {
+        if (cfg != NULL && cfg->drives_explicit[d]) {
+            if (cfg->drives[d][0] != '\0') {
+                static char norm_d[96];
+                normalize_sd_path(cfg->drives[d], norm_d);
+                if (norm_d[0] != '\0' && !path_open_in_other_slot(d + 1u, norm_d)) {
+                    (void)open_slot_file(d + 1u, norm_d);
+                }
+            }
+            continue;
+        }
         static char pbuf[32];
         snprintf(pbuf, sizeof(pbuf), "/os9/d%u.vhd", d);
         if (!open_slot_file(d + 1u, pbuf)) {
@@ -322,6 +393,35 @@ void sd_blk_core1_init(sd_blk_boot_t *out) {
         out->slots[i].total_sectors = s_slots[i].total_sectors;
         snprintf(out->slots[i].path, sizeof(out->slots[i].path), "%s", s_slots[i].path);
     }
+}
+
+static bool save_ini_core1(size_t len) {
+    if (!s_fat_mounted || len == 0u || len >= sizeof(s_ini_buf)) {
+        return false;
+    }
+    if (s_preload_open) {
+        (void)f_close(&s_aux_fp);
+        s_preload_open = false;
+    }
+    (void)f_mkdir("/os9");
+    if (f_open(&s_aux_fp, "/os9/os9.ini.new", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
+        return false;
+    }
+    UINT bw = 0u;
+    FRESULT fr = f_write(&s_aux_fp, s_ini_buf, (UINT)len, &bw);
+    FRESULT fs = f_sync(&s_aux_fp);
+    FRESULT fc = f_close(&s_aux_fp);
+    if (fr != FR_OK || bw != (UINT)len || fs != FR_OK || fc != FR_OK) {
+        (void)f_unlink("/os9/os9.ini.new");
+        return false;
+    }
+    /* FatFs f_rename returns FR_EXIST if destination exists; unlink then rename.
+     * Boot recovers /os9/os9.ini.new if power fails between these two calls. */
+    FRESULT fu = f_unlink("/os9/os9.ini");
+    if (fu != FR_OK && fu != FR_NO_FILE) {
+        return false;
+    }
+    return f_rename("/os9/os9.ini.new", "/os9/os9.ini") == FR_OK;
 }
 
 bool sd_blk_core1_poll(void) {
@@ -356,6 +456,45 @@ bool sd_blk_core1_poll(void) {
             close_slot_file(s_rpc.slot);
             ok = true;
         }
+    } else if (s_rpc.op == RPC_OP_SAVE_INI) {
+        ok = save_ini_core1(s_rpc.aux_u32);
+    } else if (s_rpc.op == RPC_OP_PRELOAD_OPEN) {
+        if (s_fat_mounted) {
+            if (s_preload_open) {
+                (void)f_close(&s_aux_fp);
+                s_preload_open = false;
+            }
+            static char norm_p[96];
+            normalize_sd_path(s_rpc.path, norm_p);
+            if (norm_p[0] != '\0' && f_open(&s_aux_fp, norm_p, FA_READ) == FR_OK) {
+                FSIZE_t sz = f_size(&s_aux_fp);
+                if (sz >= (FSIZE_t)(4u * OS9_SECTOR_SIZE)) {
+                    s_preload_open    = true;
+                    s_preload_sectors = (uint32_t)(sz / (FSIZE_t)OS9_SECTOR_SIZE);
+                    s_rpc.aux_u32     = s_preload_sectors;
+                    ok = true;
+                } else {
+                    (void)f_close(&s_aux_fp);
+                }
+            }
+        }
+    } else if (s_rpc.op == RPC_OP_PRELOAD_READ) {
+        if (s_preload_open && s_rpc.lsn < s_preload_sectors) {
+            FSIZE_t off = (FSIZE_t)s_rpc.lsn * (FSIZE_t)OS9_SECTOR_SIZE;
+            UINT br = 0u;
+            if (f_lseek(&s_aux_fp, off) == FR_OK &&
+                f_read(&s_aux_fp, s_rpc.buf, OS9_SECTOR_SIZE, &br) == FR_OK &&
+                br == OS9_SECTOR_SIZE) {
+                ok = true;
+            }
+        }
+    } else if (s_rpc.op == RPC_OP_PRELOAD_CLOSE) {
+        if (s_preload_open) {
+            (void)f_close(&s_aux_fp);
+            s_preload_open    = false;
+            s_preload_sectors = 0u;
+        }
+        ok = true;
     } else if (s_rpc.slot < SD_BLK_MAX_SLOTS && s_slots[s_rpc.slot].open &&
                s_slots[s_rpc.slot].fp_idx >= 0) {
         sd_slot_t *sl = &s_slots[s_rpc.slot];
@@ -394,6 +533,11 @@ bool sd_blk_core1_poll(void) {
 }
 
 void sd_blk_core1_shutdown(void) {
+    if (s_preload_open) {
+        (void)f_close(&s_aux_fp);
+        s_preload_open    = false;
+        s_preload_sectors = 0u;
+    }
     for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
         close_slot_file(i);
     }
@@ -502,4 +646,36 @@ unsigned sd_blk_list_images(char paths[][96], unsigned max_imgs) {
         snprintf(paths[i], 96u, "%s", s_rpc.list_paths[i]);
     }
     return n;
+}
+
+bool sd_blk_save_ini(const char *text, size_t len) {
+    if (text == NULL || len == 0u || len >= sizeof(s_ini_buf)) {
+        return false;
+    }
+    memcpy(s_ini_buf, text, len);
+    s_ini_buf[len] = '\0';
+    s_rpc.aux_u32  = (uint32_t)len;
+    return rpc_call(RPC_OP_SAVE_INI, 0u, 0u, NULL, NULL);
+}
+
+bool sd_blk_preload_open(const char *path, uint32_t *out_sectors) {
+    if (path == NULL || path[0] == '\0') return false;
+    snprintf(s_rpc.path, sizeof(s_rpc.path), "%.95s", path);
+    s_rpc.aux_u32 = 0u;
+    if (!rpc_call(RPC_OP_PRELOAD_OPEN, 0u, 0u, NULL, NULL)) {
+        return false;
+    }
+    if (out_sectors != NULL) {
+        *out_sectors = s_rpc.aux_u32;
+    }
+    return true;
+}
+
+bool sd_blk_preload_read(uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    if (buf == NULL) return false;
+    return rpc_call(RPC_OP_PRELOAD_READ, 0u, lsn, buf, NULL);
+}
+
+void sd_blk_preload_close(void) {
+    (void)rpc_call(RPC_OP_PRELOAD_CLOSE, 0u, 0u, NULL, NULL);
 }

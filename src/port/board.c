@@ -76,8 +76,14 @@ static void __no_inline_not_in_flash_func(psram_timing_set)(uint32_t hz) {
     restore_interrupts(irq);
 }
 
-bool board_init_clocks(void) {
-    const unsigned target_mhz = PICO_OS9_CLK_MHZ;
+unsigned board_default_clock_mhz(void) {
+    return PICO_OS9_CLK_MHZ;
+}
+
+bool board_init_clocks_mhz(unsigned target_mhz) {
+    if (target_mhz != 150u && target_mhz != 300u) {
+        target_mhz = BOARD_MHZ_BOOT;
+    }
     const enum vreg_voltage target_vreg =
         (target_mhz > BOARD_MHZ_BOOT) ? VREG_VOLTAGE_1_20 : VREG_VOLTAGE_1_10;
 
@@ -117,6 +123,10 @@ bool board_init_clocks(void) {
                     clock_get_hz(clk_sys),
                     clock_get_hz(clk_sys));
     return true;
+}
+
+bool board_init_clocks(void) {
+    return board_init_clocks_mhz(PICO_OS9_CLK_MHZ);
 }
 
 /* ---- QSPI PSRAM round-trip check (HW §2.4) ---------------------------- */

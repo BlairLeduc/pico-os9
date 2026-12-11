@@ -158,6 +158,10 @@ sd_status_t sd_init(uint32_t *hz, bool *high_capacity) {
     return SD_OK;
 }
 
+uint32_t sd_reapply_baud(void) {
+    return spi_set_baudrate(SD_SPI, SD_RUN_HZ);
+}
+
 static uint32_t block_addr(uint32_t block) {
     return s_hc ? block : block * SD_BLOCK;
 }

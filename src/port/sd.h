@@ -17,6 +17,7 @@ typedef enum {
 
 bool        sd_present(void);
 sd_status_t sd_init(uint32_t *hz, bool *high_capacity);
+uint32_t    sd_reapply_baud(void);
 sd_status_t sd_read(uint32_t block, uint8_t *buf);
 sd_status_t sd_write(uint32_t block, const uint8_t *buf);
 

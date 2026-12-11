@@ -98,8 +98,11 @@ static bool load_pio_program(uint32_t target_sck_hz, bool use_fudge) {
     s_psram.fudge  = use_fudge;
     s_psram.sck_hz = (uint32_t)((float)sys_hz / (2.0f * clkdiv));
 
+    /* At 300 MHz (3.33 ns sys_clk), keep PIO's 2-stage input synchronizer enabled
+     * for high-speed fudge mode (+6.67 ns pipeline alignment); at 150 MHz bypass it. */
+    bool sync_bypass = !(use_fudge && sys_hz >= 250000000u);
     carrier_psram_pio_init(s_psram.pio, s_psram.sm, s_psram.offset,
-                           use_fudge, clkdiv,
+                           use_fudge, clkdiv, sync_bypass,
                            CARRIER_PSRAM_PIN_CS,
                            CARRIER_PSRAM_PIN_MOSI,
                            CARRIER_PSRAM_PIN_MISO);
@@ -404,6 +407,14 @@ bool carrier_psram_init_ex(uint32_t target_sck_hz, bool use_fudge,
 
     bool ok = preserve_contents ? carrier_psram_verify_nondestructive(info)
                                 : carrier_psram_verify(info);
+    if (!ok && use_fudge && target_sck_hz > 50000000u) {
+        /* Step down to 50 MHz fudge before falling back to 25 MHz std. */
+        unload_pio_program();
+        if (load_pio_program(50000000u, true)) {
+            ok = preserve_contents ? carrier_psram_verify_nondestructive(info)
+                                   : carrier_psram_verify(info);
+        }
+    }
     if (!ok && use_fudge) {
         /* Automatic safe fallback to 25 MHz standard Read (0x03). */
         unload_pio_program();

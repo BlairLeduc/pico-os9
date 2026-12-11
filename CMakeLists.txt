@@ -18,6 +18,8 @@ set(PICO_OS9_CORE_SOURCES
     src/core/os9_win.c
     src/core/os9_overlay.c
     src/core/os9_pcalc.c
+    src/core/os9_ini.c
+    src/core/os9_bench.c
     src/core/os9_audio.c
     src/core/os9_keymap.c
     src/core/mc6809.c
@@ -124,6 +126,12 @@ else()
     target_compile_definitions(pico_os9_core PRIVATE PICO_OS9_RAM_TIER=${PICO_OS9_RAM_TIER})
 
     set(PICO_OS9_CLK_MHZ 150 CACHE STRING "Target clk_sys in MHz (150 default, 300 optional)")
+    option(PICO_OS9_BENCH_BOOT "Run M9 VM/PSRAM/LCD benchmark suite once at boot" OFF)
+    if (PICO_OS9_BENCH_BOOT)
+        set(PICO_OS9_BENCH_BOOT_ON 1)
+    else()
+        set(PICO_OS9_BENCH_BOOT_ON 0)
+    endif()
 
     get_filename_component(PICO_OS9_TOOLCHAIN_BIN ${CMAKE_C_COMPILER} DIRECTORY)
     find_program(PICO_OS9_SIZE arm-none-eabi-size HINTS ${PICO_OS9_TOOLCHAIN_BIN} REQUIRED)
@@ -175,6 +183,7 @@ else()
         PICO_OS9_DS3231=${PICO_OS9_DS3231_ON}
         PICO_OS9_RAM_TIER=${PICO_OS9_RAM_TIER}
         PICO_OS9_CLK_MHZ=${PICO_OS9_CLK_MHZ}
+        PICO_OS9_BENCH_BOOT=${PICO_OS9_BENCH_BOOT_ON}
         PICO_CLOCK_ADJUST_PERI_CLOCK_WITH_SYS_CLOCK=1
         PICO_STACK_SIZE=0x1000
         PICO_CORE1_STACK_SIZE=0x1000

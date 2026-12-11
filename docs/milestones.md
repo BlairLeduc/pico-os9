@@ -4,6 +4,71 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M9: Measurement, Optimization, `/os9/os9.ini` & Soak
+
+2026-12-11. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico
+Plus 2 W, RP2350B rev 2, **150 MHz / 1.10 V** and **300 MHz / 1.20 V**, 8 MB
+QSPI PSRAM, 8 MB carrier SPI PSRAM `APS6404L`, ST7365P LCD, STM32 southbridge,
+SDHC card, DS3231 RTC, GP26/GP27 PWM5 audio, USB-C UART0 `/t1`) + host CTest
+(**19/19**, 0 skipped). All 14 rows of `docs/design.md` §8 are now settled.
+
+- **`/os9/os9.ini` boot configuration (`src/core/os9_ini.{h,c}`, `src/port/`):**
+  - Portable C11 zero-`malloc` parser & formatter supporting `boot_disk`,
+    `d0`–`d3` (including explicit `none` vs `auto`), `cpu` (`6809`/`6309`/
+    `6309_emu`), `console_sty` (`40`/`53`/`64`/`80`), `status_bar`, `ramdisk`
+    (`preserve`/`format`/`<path>` preload), `clock_mhz` (`150`/`300`),
+    `lcd_bkl`, `kbd_bkl`, and `t1_shell`. Accepts Unix LF, Windows CRLF, and
+    native OS-9 bare-CR (`$0D`) line endings.
+  - Early single-core SD read (`sd_blk_early_boot_ini`) applies `clock_mhz`
+    once before stdio, QSPI PSRAM check, carrier PSRAM, audio, and Core 1
+    init (`HW §3`), re-applying SD SPI baud (`sd_reapply_baud`).
+  - Atomic SD save via `/os9/os9.ini.new` + `f_sync` + `f_close` + unlink +
+    rename on Core 1 (with boot-time `.new` recovery; zero internal flash
+    writes), exposed via `pcalc save`, `pcalc clock 150|300`, `pcalc cpu`,
+    and the `Alt+M` System Menu (`Save /os9/os9.ini`).
+- **VM, Carrier PSRAM & Stack Optimizations:**
+  - Eliminated all four hot SRAM-to-flash veneers (`__os9_vm_read_veneer` /
+    `__os9_vm_write_veneer` found via `arm-none-eabi-nm`, `HW §9.8`) by
+    placing `os9_vm_read`/`os9_vm_write` in `OS9_HOT1` SRAM and adding
+    `dat.wptr[]` for single-check writes (+0.9–1.4% 28 KB sweep speed).
+  - Fixed 300 MHz carrier PSRAM `/r0` PIO timing (`src/port/carrier_psram.pio`,
+    `carrier_psram.c`): enabled RP2350's 2-stage PIO input synchronizer at
+    `clk_sys >= 250 MHz` + enforced hardware `>= 20 ns` `tCPH` deselect delay
+    (plus 50 MHz fudge step before 25 MHz std), lifting 300 MHz `/r0` from
+    25 MHz std (`2.16/2.10 MB/s`) to **75 MHz fudge (`bad=0`, `5.18 W / 4.66 R`
+    MB/s, `5.89 MB/s` live sequential read)**.
+  - Audited RP2350B ELF stack frames and removed the three >800 B Core 0
+    frames (`sys_gblkmp` 1,032 B -> direct `k->mem.flags` copy, `publish_snapshot`
+    924 B -> `os9_overlay_t` staging fields, `save_current_ini` 812 B -> static
+    `snap`, plus static `s_bench_vm`/`s_bench_sec`), bringing max frame to
+    700 B (`stack=[2172/4096,932/4096]`).
+  - Hardened `tools/flash.sh` with `init; reset halt; mww 0x40022000 0x00010004`
+    before `program` (`HW §2.7`) to silence audio DMA and avoid Core 1 I2C wedge.
+- **Measured Performance (`src/core/os9_bench.{h,c}`, `pcalc bench`, settled §8 #12):**
+  - Deterministic host-matched oracle (`tight` `0x9357`, `sweep` `0x4468`, `csum=OK`, `aud_late=0`):
+    - **150 MHz (`1.10 V`):** boot **977–979 ms**; 6809 tight `4.65/4.65 MHz`,
+      sweep `5.70/5.53 MHz` (SRAM/PSRAM, −3.0%); 6309-nat tight `3.98/3.98 MHz`,
+      sweep `4.90/4.76 MHz` (−2.9%); Core 1 34.8 FPS LCD blit cost −0.3%/−0.8%;
+      `/r0` `4.24 W / 3.48 R (5.19 live) MB/s`; 11-bit PWM5 audio (`TOP=2047`).
+    - **300 MHz (`1.20 V`):** boot **901–950 ms**; 6809 tight `9.35/9.35 MHz`
+      (5.2× CoCo 3), sweep `11.46/10.94 MHz` (−4.5%); 6309-nat tight
+      `8.00/8.00 MHz`, sweep `9.84/9.42 MHz` (−4.3%); Core 1 34.8 FPS LCD blit
+      cost −0.3%/−1.0%; `/r0` `5.18 W / 4.66 R (5.89 live) MB/s`; 12-bit PWM5
+      audio (`TOP=4095`).
+- **Live `/os9/os9.ini` & Soak Verification (2026-12-11):**
+  - Verified default 150 MHz UF2 reading `/os9/os9.ini` (`clock_mhz=300`,
+    `console_sty=64`, `t1_shell=on`) and booting directly at 300 MHz in 901 ms
+    with 64×31 console and `/t1` shell active.
+  - Ran 30-minute continuous uptime (`up=1,776 s`) including interactive 6309
+    `BASIC09`, native `asm` (`soakbin` CRC `$1EFD3A (Good)`), 12 concurrent
+    rounds of `/w1` output + pipes + `/r0` <-> `/sd` FAT32 file copies + `cmp`
+    (`00000000` differences) + `pcalc bench` + `mfree`: steady free RAM,
+    `temp=22 C`, `sb_err=0`, `kbd_ovf=0`, `aud_late=0`, `t1_ovf=0`, `log_drop=0`.
+- **Host tests (`test/host/test_os9_ini.c`):**
+  - **19/19 CTest passed (0 skipped)** covering INI defaults, full parse,
+    aliases, round-trip formatting, OS-9 bare-CR endings, truncation, and
+    6809/6309 VM benchmark oracle determinism.
+
 ## M8: Real-World NitrOS-9 Software Suite & PicoCalc Utilities
 
 2026-12-11. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico

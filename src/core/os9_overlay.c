@@ -29,9 +29,10 @@ enum {
     ITEM_MOUSE = 6,
     ITEM_LCD_BKL = 7,
     ITEM_KBD_BKL = 8,
-    ITEM_REBOOT = 9,
-    ITEM_CLOSE = 10,
-    ITEM_COUNT = 11,
+    ITEM_SAVE_INI = 9,
+    ITEM_REBOOT = 10,
+    ITEM_CLOSE = 11,
+    ITEM_COUNT = 12,
 };
 
 #define PICKER_VISIBLE 10u
@@ -81,25 +82,23 @@ static void ov_unlock(const os9_overlay_t *ov) {
     if (ov->unlock != NULL) ov->unlock(ov->lock_ctx);
 }
 
-/* Format all 16 rows on Core 0 outside the lock, then publish the snapshot
- * atomically under ov->lock (M1/L10: zero snprintf/strrchr on Core 1). */
+/* Format all rows on Core 0 outside the lock into ov->stage_*, then publish
+ * atomically under ov->lock (M1/L10: zero snprintf/strrchr on Core 1, and
+ * keeps ~850 B off Core 0's 4 KB stack per HW §2.3). */
 static void publish_snapshot(os9_overlay_t *ov) {
-    char     tmp_chars[OV_ROWS][OV_COLS];
-    uint16_t tmp_fg[OV_ROWS];
-    uint16_t tmp_bg[OV_ROWS];
     if (ov->open) {
         char line[OV_COLS + 1u];
         for (uint8_t r = 0u; r < OV_ROWS; r++) {
-            format_row(ov, r, line, &tmp_fg[r], &tmp_bg[r]);
-            memcpy(tmp_chars[r], line, OV_COLS);
+            format_row(ov, r, line, &ov->stage_fg[r], &ov->stage_bg[r]);
+            memcpy(ov->stage_chars[r], line, OV_COLS);
         }
     }
     ov_lock(ov);
     ov->snap_open = ov->open;
     if (ov->open) {
-        memcpy(ov->snap_chars, tmp_chars, sizeof(tmp_chars));
-        memcpy(ov->snap_fg, tmp_fg, sizeof(tmp_fg));
-        memcpy(ov->snap_bg, tmp_bg, sizeof(tmp_bg));
+        memcpy(ov->snap_chars, ov->stage_chars, sizeof(ov->snap_chars));
+        memcpy(ov->snap_fg, ov->stage_fg, sizeof(ov->snap_fg));
+        memcpy(ov->snap_bg, ov->stage_bg, sizeof(ov->snap_bg));
     }
     ov->dirty_seq++;
     ov_unlock(ov);
@@ -249,6 +248,12 @@ bool os9_overlay_handle_key(os9_overlay_t *ov, uint8_t state, uint8_t code,
             if (state != OS9_KBD_PRESS) return true;
             if (ov->sel <= ITEM_D3) {
                 open_picker(ov, ov->sel);
+            } else if (ov->sel == ITEM_SAVE_INI) {
+                bool ok = (ov->ops.on_save_ini != NULL) &&
+                          ov->ops.on_save_ini(ov->ops.ctx);
+                snprintf(ov->msg, sizeof(ov->msg), "%s",
+                         ok ? "Saved /os9/os9.ini" : "Save /os9/os9.ini failed");
+                publish_snapshot(ov);
             } else if (ov->sel == ITEM_REBOOT) {
                 os9_overlay_close(ov);
                 if (ov->ops.on_reboot != NULL) {
@@ -410,6 +415,9 @@ static void format_row(const os9_overlay_t *ov, uint8_t r,
             case ITEM_KBD_BKL:
                 snprintf(tmp, sizeof(tmp), "%s Key Bright: %3u / 240",
                          mark, (unsigned)ov->kbd_bkl);
+                break;
+            case ITEM_SAVE_INI:
+                snprintf(tmp, sizeof(tmp), "%s Save /os9/os9.ini", mark);
                 break;
             case ITEM_REBOOT:
                 snprintf(tmp, sizeof(tmp), "%s Soft Reboot", mark);
