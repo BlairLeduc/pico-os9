@@ -13,12 +13,14 @@ kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
 **MC6809 or HD6309 NitrOS-9 Level 2 binaries** inside a lightweight
 per-process VM whose `SWI2` system calls trap directly into ARM.
 
-**Status: M0–M5 complete, ready for M6 (2026-12-10)** (`docs/design.md` §7,
-`docs/milestones.md`). Host CTest (15/15, including real NitrOS-9 3.3.0
-6809 & 6309 `Shell+ v2.2a`, `/r0`, and `/sd`) and PicoCalc M5 bring-up
-(boot in 941 ms, 8,168 KB free, `/r0` 8 MB carrier PSRAM @ 75 MHz fudge
-4.24/3.48 MB/s formatted in 3.60 ms with soft-reboot preservation, `/sd`
-native FAT32 `DT.PCF`) verified.
+**Status: M0–M6 complete, ready for M7 (2026-12-10)** (`docs/design.md` §7,
+`docs/milestones.md`). Host CTest (16/16, including real NitrOS-9 3.3.0
+6809 & 6309 `Shell+ v2.2a`, `/r0`, `/sd`, `wcreate`, `display`, and
+concurrent multi-window shells) and PicoCalc M6 bring-up (boot in 941 ms,
+8,168 KB free, 8 windows `/term` + `/w` + `/w1`–`/w7`, CoCo 3 `STy 1–8` +
+PicoCalc native `STy 16–22` 320×320 16c/256c/RGB565 graphics, toggleable
+10 px status bar, `/r0` 8 MB carrier PSRAM @ 75 MHz fudge 4.24/3.48 MB/s,
+`/sd` native FAT32 `DT.PCF`) verified.
 
 ## The documents
 

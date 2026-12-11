@@ -4,6 +4,78 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M6: Multi-Window Console, Native Graphics & CoCo 3 `WindInt`/`GrfDrv`
+
+2026-12-10. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico
+Plus 2 W, RP2350B rev 2, `150 MHz`, `1100 mV`, 8 MB QSPI PSRAM, 8 MB carrier
+SPI PSRAM `APS6404L`, ST7365P LCD, STM32 southbridge, SDHC card, DS3231 RTC)
++ host CTest (16/16).
+
+- **Settled `design.md` §8 #9** directly from upstream `nitros9project/nitros9`
+  `level2/coco3/modules/cowin.asm`, `level2/cmds/grfdrv.asm`,
+  `level2/cmds/wcreate.asm`, `defs/os9.d`, `defs/cocovtio.d`, and `covdg.asm`
+  (exact `$1B $20..$54` and `$1F $20..$31` byte counts & big-endian layouts,
+  variable 7/8-byte `DWSet`, CoCo 3 6-bit RGB palette encoding and default
+  table, `LSet` logic modes, `ScaleSw` 640×192 virtual scaling, `Arc` clip-line
+  half-plane math, 32-byte `Pt.*` `SS.Mouse` packet, and `SS.MpGPB`..`SS.Tone`
+  codes).
+- **Portable core additions (`src/core/`, zero Pico SDK headers, zero `malloc`):**
+  - `src/core/os9_gfx.{h,c}`: `os9_mem` `OS9_BLK_VID_RAM`-backed graphics
+    surfaces for CoCo 3 `STy 5..8` (`640×192` 2c/4c, `320×192` 4c/16c) and
+    PicoCalc native `STy 20..22` (`320×320` 16c/4bpp, 256c/8bpp, RGB565/16bpp),
+    2D primitives (`Point`, `Line`, `Box`, `Bar`, `Circle`/`FCircle`,
+    `Ellipse`/`FEllipse`, `Arc`, iterative scanline `FFill`, `LSet`
+    replace/AND/OR/XOR), text-on-graphics glyph rendering, `os9_mem`-backed
+    Get/Put buffer manager (`DefGPB`, `KillBuf`, `GetBlk`, `PutBlk`, `GPLoad`),
+    20-bit dirty-band tracking, and 320-pixel RGB565 scanline renderer.
+  - `src/core/os9_win.{h,c}`: 8-window manager (`/term` + `/w1`–`/w7` + `/w`
+    dynamic allocator), full `$1B`/`$1F` streaming escape parser (including
+    PicoCalc native `$1B $60..$63` `Pal256`/`FColor16`/`BColor16`/`Border16`),
+    nested `OWSet`/`OWEnd` overlay stack, `CWArea` clipping, `SS.ScTyp`/
+    `SS.ScSiz`/`SS.Palet`/`SS.DfPal`/`SS.FBRgs`/`SS.Cursr`/`SS.DStat`/
+    `SS.AlfaS`/`SS.ScInf`/`SS.MpGPB`/`SS.Mouse`/`SS.MsSig` GetStat/SetStat
+    handlers, `S$Window` signal delivery, unread background-output indicators,
+    and 10 px PicoCalc status bar scanline compositor (preserving cursor
+    coordinates on toggle).
+  - `src/core/console_fb.{h,c}`: extended with `CWArea` working-area bounds,
+    `$1F $20..$31` (`Rev`/`Undln`/`Blink`/`InsLin`/`DelLin`), and arbitrary
+    geometry support (`40×24`, `80×24`, `40/53/64/80 × 31/32`).
+  - `src/core/fm_scf.{h,c}`, `src/core/os9_io.{h,c}`, `src/core/os9_defs.h`,
+    `src/core/os9_keymap.{h,c}`, `src/core/config.h`: wired window driver hooks,
+    `/term`/`/w`/`/w1`–`/w7` device registration, dynamic `/w` path rebinding,
+    and M6 hotkeys (`Alt+1`–`Alt+8` / `Alt+Tab` window switch, `Alt+F1`–`Alt+F4`
+    font modes, `Alt+S` / `Alt+F5` status bar toggle avoiding MCU-consumed
+    `Alt+B`).
+- **PicoCalc hardware integration (`src/port/main.c`):**
+  - Core 0 owns `os9_win_mgr_t` + `os9_mem` (`OS9_BLK_VID_RAM` in 8 MB QSPI
+    PSRAM); Core 1 presents the active foreground window + 10 px status bar via
+    coalesced dirty-row / dirty-16px-band RGB565 DMA strips, protected against
+    structural `DWSet`/`DWEnd` changes by an IRQ-safe RP2350 spinlock held only
+    per scanline (~3 µs, never across SPI DMA).
+- **PicoCalc hardware verification (2026-12-10):**
+  - Boot log: `Shell` booted in **941 ms** (`free=8168 KB, 1024 blocks, 8 windows`),
+    `/r0` formatted in `3.61 ms`, `/sd` mounted (`FAT32 DT.PCF`), heartbeat
+    clean (`sb_err=0 kbd_ovf=0 log_drop=0 stack=[1824/4096,900/4096]`).
+  - Interactively verified on PicoCalc: concurrent shells via `shell i=/w1&`
+    and `shell i=/w2&` (`&003`/`&004`, `1*`/`2*` status-bar indicators,
+    `Alt+1..3`/`Alt+Tab` window switching, cursor stability across `Alt+S` and
+    window switches), real NitrOS-9 `wcreate /w3 -s=8 0 0 40 24 4 2 1` +
+    `display` CoCo 3 `STy 8` 320×192 16-color graphics (blue border, red Box,
+    green FFill, yellow Circle, magenta FCircle), and PicoCalc native 320×320
+    256-color (`STy 21` on `/w4`) and RGB565 (`STy 22` on `/w5`) graphics with
+    toggleable 10 px status bar.
+- **Host CTest (`-DPICO_OS9_HOST=ON`):** **16/16 passed (0 skipped, 0.40 s)**
+  including new `test_os9_win` (unit tests for all primitives/buffers/modes +
+  real NitrOS-9 3.3.0 6809 and 6309 `wcreate`, `display`, and concurrent
+  multi-window shells).
+- **RP2350B cross-build (`arm-none-eabi-gcc` 15.2.1):** zero warnings under
+  `-std=c11 -Wall -Wextra -Werror` (`pico-os9.uf2`, `text=271456, bss=193700`,
+  331 KB SRAM still free).
+- **Not yet checked (planned for M7–M9):** PWM5 audio (`$07` bell + `SS.Tone`),
+  `/t1` USB-C serial shell, `F$Alarm`/`F$TimAlm`/`F$VIRQ`, flagship software
+  suite (`BASIC09`, C/`rma`, `VED`, `Multi-Vue` + keyboard `SS.Mouse`), and
+  `300 MHz` benchmarks / `/os9/os9.ini` / soak.
+
 ## M5: Carrier PSRAM RAM Disk (`/r0`) & Native SD FAT32 (`/sd`)
 
 2026-12-10. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico

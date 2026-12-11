@@ -1,0 +1,525 @@
+/* test_os9_win.c — M6 unit & real NitrOS-9 3.3.0 integration tests for
+ * multi-window console (/term, /w, /w1../w7), CoCo 3 WindInt/GrfDrv 2D
+ * graphics, Get/Put buffers, native 320x320 16c/256c/RGB565 modes,
+ * real wcreate, and concurrent shells (design.md §6.1, §7 M6, §8 #9).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "os9_gfx.h"
+#include "os9_io.h"
+#include "os9_kernel.h"
+#include "os9_win.h"
+#include "test_util.h"
+
+/* ---- Helpers ---------------------------------------------------------- */
+
+static void win_send(os9_win_t *w, const uint8_t *bytes, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t err = os9_win_put_byte(w, NULL, bytes[i]);
+        if (err != OS9_E_OK) {
+            fprintf(stderr, "win_send failed at byte %zu (0x%02X): err #%u\n",
+                    i, bytes[i], (unsigned)err);
+            exit(1);
+        }
+    }
+}
+
+static uint32_t fnv1a_panel(os9_win_mgr_t *mgr, const os9_win_status_info_t *st) {
+    uint32_t h = 2166136261u;
+    uint16_t line[OS9_PANEL_W];
+    for (uint16_t y = 0; y < OS9_PANEL_H; y++) {
+        os9_win_render_panel_scanline(mgr, st, y, line);
+        for (unsigned x = 0; x < OS9_PANEL_W; x++) {
+            h ^= (uint32_t)(line[x] & 0xFFu);
+            h *= 16777619u;
+            h ^= (uint32_t)(line[x] >> 8);
+            h *= 16777619u;
+        }
+    }
+    return h;
+}
+
+static bool text_contains(const os9_console_fb_t *fb, const char *needle) {
+    size_t nlen = strlen(needle);
+    for (uint8_t r = 0; r < fb->rows; r++) {
+        if (nlen > fb->cols) continue;
+        for (uint8_t c = 0; c <= (uint8_t)(fb->cols - nlen); c++) {
+            if (memcmp(&fb->ch[r][c], needle, nlen) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* ---- Part 1: CoCo 3 Palette, Screen Types, Primitives & Get/Put ------- */
+
+static int test_graphics_and_windows_unit(void) {
+    static uint8_t       ram[128u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+
+    os9_kernel_init(&k, ram, 128u, OS9_VM_CPU_6309_NAT);
+    uint16_t free0 = k.mem.free_blocks;
+
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+
+    /* CoCo 3 6-bit RGB palette conversion (cowin.asm L02F3/L02F7). */
+    CHECK(os9_coco3_to_rgb565(0x3Fu) == OS9_RGB565(255, 255, 255), "0x3F != white");
+    CHECK(os9_coco3_to_rgb565(0x00u) == OS9_RGB565(0, 0, 0),       "0x00 != black");
+    CHECK(os9_coco3_to_rgb565(0x24u) == OS9_RGB565(255, 0, 0),     "0x24 != red");
+    CHECK(os9_coco3_to_rgb565(0x12u) == OS9_RGB565(0, 255, 0),     "0x12 != green");
+    CHECK(os9_coco3_to_rgb565(0x09u) == OS9_RGB565(0, 0, 255),     "0x09 != blue");
+    CHECK(os9_coco3_to_rgb565(0x36u) == OS9_RGB565(255, 255, 0),   "0x36 != yellow");
+    CHECK(os9_coco3_to_rgb565(0x1Bu) == OS9_RGB565(0, 255, 255),   "0x1B != cyan");
+    CHECK(os9_coco3_to_rgb565(0x2Du) == OS9_RGB565(255, 0, 255),   "0x2D != magenta");
+
+    /* Window 0 (/term) pre-defined as 53x32 native text. */
+    os9_win_t *w0 = os9_win_get(&wm, 0u);
+    CHECK(w0->defined && !w0->is_gfx && w0->sty == OS9_STY_PC_53X32, "/term init");
+    CHECK(w0->cw_w == 53u && w0->cw_h == 32u, "/term dims %ux%u", w0->cw_w, w0->cw_h);
+
+    /* Status bar toggles native text rows 32 -> 31 -> 32 cleanly AND preserves cursor! */
+    os9_cfb_goto(&w0->text, 13u, 7u);
+    os9_win_set_status_bar(&wm, true);
+    CHECK(w0->cw_h == 31u && w0->scf.rows == 31u, "status bar should set 31 rows");
+    CHECK(w0->text.cx == 13u && w0->text.cy == 7u,
+          "status bar on must preserve cursor (got %u,%u)", w0->text.cx, w0->text.cy);
+    os9_win_set_status_bar(&wm, false);
+    CHECK(w0->cw_h == 32u && w0->scf.rows == 32u, "status bar off should restore 32 rows");
+    CHECK(w0->text.cx == 13u && w0->text.cy == 7u,
+          "status bar off must preserve cursor (got %u,%u)", w0->text.cx, w0->text.cy);
+    os9_cfb_goto(&w0->text, 0u, 0u);
+
+    /* Window 1: CoCo 3 STy 8 (320x192 16-color, 4 x 8 KB VidRAM blocks). */
+    os9_win_t *w1 = os9_win_get(&wm, 1u);
+    const uint8_t dwset_sty8[] = {
+        0x1B, 0x20, OS9_STY_GFX_320_16, 0, 0, 40, 24, 4, 2, 1
+    };
+    win_send(w1, dwset_sty8, sizeof(dwset_sty8));
+    CHECK(w1->defined && w1->is_gfx && w1->sty == OS9_STY_GFX_320_16, "STy 8 DWSet");
+    CHECK(w1->gfx.num_blks == 4u, "STy 8 should use 4 blocks, got %u", w1->gfx.num_blks);
+    CHECK(k.mem.free_blocks == free0 - 4u, "VidRAM accounting mismatch");
+    CHECK(k.mem.flags[w1->gfx.first_blk] == OS9_BLK_VID_RAM, "block flag != OS9_BLK_VID_RAM");
+    CHECK(w1->has_unread, "background output on /w1 should set has_unread");
+
+    /* Selecting /w1 clears has_unread. */
+    CHECK(os9_win_select(&wm, 1u), "select /w1");
+    CHECK(!w1->has_unread && wm.active_win == 1u, "select should clear has_unread");
+
+    /* ScaleSw=ON by default on CoCo 3 STy 8: virtual (200, 50) -> physical (100, 50). */
+    const uint8_t draw_seq[] = {
+        /* SetDPtr(200, 50) -> phys (100, 50) */
+        0x1B, 0x40, 0x00, 200, 0x00, 50,
+        /* Box to (400, 150) -> phys (200, 150) in fg=4 (red) */
+        0x1B, 0x48, 0x01, 0x90, 0x00, 150,
+        /* FColor 3 (green), SetDPtr(300, 100) -> phys (150, 100), FFill interior! */
+        0x1B, 0x32, 3,
+        0x1B, 0x40, 0x01, 0x2C, 0x00, 100,
+        0x1B, 0x4F,
+        /* FColor 5 (yellow), Circle R=40 -> rx=20, ry=20 at (150, 100) */
+        0x1B, 0x32, 5,
+        0x1B, 0x50, 0x00, 40,
+        /* FColor 6 (magenta), Filled Circle R=16 at (150, 100) */
+        0x1B, 0x32, 6,
+        0x1B, 0x53, 0x00, 16,
+    };
+    win_send(w1, draw_seq, sizeof(draw_seq));
+
+    /* Verify exact pixel results! */
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 100, 50)  == 4u, "Box corner should be red (4)");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 200, 150) == 4u, "Box opposite corner should be red (4)");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 99,  50)  == 2u, "Outside box should remain bg black (2)");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 105, 55)  == 3u, "FFill interior should be green (3)");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 150, 100) == 6u, "FCircle center should be magenta (6)");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 170, 100) == 5u, "Circle rim should be yellow (5)");
+
+    /* Verify vertical centering + border color on 320x320 RGB565 panel scanline. */
+    uint16_t line[OS9_PANEL_W];
+    os9_win_render_panel_scanline(&wm, NULL, 0u, line);
+    CHECK(line[0] == os9_coco3_to_rgb565(0x09u), "top border should be CoCo blue (pal[1])");
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(w1->gfx.y_offset + 100u), line);
+    CHECK(line[150] == os9_coco3_to_rgb565(0x2Du), "panel center should be magenta");
+    CHECK(line[100] == os9_coco3_to_rgb565(0x24u), "panel box edge should be red");
+
+    /* Arc test: upper semicircle only (clip line from (-40, 0) to (40, 0)). */
+    const uint8_t arc_seq[] = {
+        0x1B, 0x35, 0x00,                   /* ScaleSw OFF (1:1 pixels) */
+        0x1B, 0x32, 7,                      /* FColor 7 (cyan)          */
+        0x1B, 0x40, 0x00, 50, 0x00, 100,    /* SetDPtr (50, 100)        */
+        0x1B, 0x52,                         /* Arc                      */
+        0x00, 20, 0x00, 20,                 /* Rx=20, Ry=20             */
+        0xFF, 0xEC, 0x00, 0x00,             /* Xo1=-20, Yo1=0           */
+        0x00, 0x14, 0x00, 0x00,             /* Xo2=+20, Yo2=0           */
+    };
+    win_send(w1, arc_seq, sizeof(arc_seq));
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 50, 120) == 7u ||
+          os9_gfx_get_pixel(&w1->gfx, 50, 80)  == 7u, "Arc should draw visible half");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 50, 120) != os9_gfx_get_pixel(&w1->gfx, 50, 80),
+          "Arc should clip opposite half");
+
+    /* GetBlk / PutBlk / LSet XOR test (ScaleSw=OFF). */
+    const uint8_t gp_seq[] = {
+        /* GetBlk grp=10 buf=1 at (100, 50) size (16, 16) */
+        0x1B, 0x2C, 10, 1, 0x00, 100, 0x00, 50, 0x00, 16, 0x00, 16,
+        /* PutBlk grp=10 buf=1 at (10, 10) with LSet=NONE */
+        0x1B, 0x2F, OS9_LSET_NONE,
+        0x1B, 0x2D, 10, 1, 0x00, 10, 0x00, 10,
+    };
+    win_send(w1, gp_seq, sizeof(gp_seq));
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 10, 10) == 4u, "PutBlk corner should be red (4)");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 15, 15) == 3u, "PutBlk interior should be green (3)");
+
+    /* XOR PutBlk over itself cancels pixels to 0! */
+    const uint8_t xor_seq[] = {
+        0x1B, 0x2F, OS9_LSET_XOR,
+        0x1B, 0x2D, 10, 1, 0x00, 10, 0x00, 10,
+        0x1B, 0x2F, OS9_LSET_NONE,
+    };
+    win_send(w1, xor_seq, sizeof(xor_seq));
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 10, 10) == 0u, "XOR PutBlk should zero corner");
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 15, 15) == 0u, "XOR PutBlk should zero interior");
+
+    /* GPLoad streaming test (grp=10 buf=2, STy 8, 4x2 pixels = 4 bytes). */
+    const uint8_t gpload_seq[] = {
+        0x1B, 0x2B, 10, 2, OS9_STY_GFX_320_16,
+        0x00, 4, 0x00, 2, 0x00, 4,
+        0x12, 0x34, 0x56, 0x78,
+        0x1B, 0x2D, 10, 2, 0x00, 2, 0x00, 2,
+    };
+    win_send(w1, gpload_seq, sizeof(gpload_seq));
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 2, 2) == 1u &&
+          os9_gfx_get_pixel(&w1->gfx, 3, 2) == 2u &&
+          os9_gfx_get_pixel(&w1->gfx, 4, 2) == 3u &&
+          os9_gfx_get_pixel(&w1->gfx, 5, 2) == 4u &&
+          os9_gfx_get_pixel(&w1->gfx, 2, 3) == 5u &&
+          os9_gfx_get_pixel(&w1->gfx, 5, 3) == 8u, "GPLoad + PutBlk mismatch");
+
+    /* OWSet / OWEnd overlay save & restore on graphics surface. */
+    uint16_t before_ov = os9_gfx_get_pixel(&w1->gfx, 150, 100);
+    const uint8_t ov_open[] = { 0x1B, 0x22, 1, 16, 10, 8, 6, 0, 7 }; /* save=1, bg=7 */
+    win_send(w1, ov_open, sizeof(ov_open));
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 150, 100) == 7u, "OWSet should clear overlay to bg=7");
+    const uint8_t ov_close[] = { 0x1B, 0x23 };
+    win_send(w1, ov_close, sizeof(ov_close));
+    CHECK(os9_gfx_get_pixel(&w1->gfx, 150, 100) == before_ov, "OWEnd must restore saved pixels");
+
+    /* KillBuf + DWEnd must free ALL VidRAM blocks back to free0! */
+    const uint8_t cleanup[] = { 0x1B, 0x2A, 10, 0, 0x1B, 0x24 };
+    win_send(w1, cleanup, sizeof(cleanup));
+    CHECK(!w1->defined && !w1->is_gfx, "DWEnd should undefine /w1");
+    CHECK(k.mem.free_blocks == free0,
+          "all VidRAM blocks must be freed after KillBuf+DWEnd (%u vs %u)",
+          k.mem.free_blocks, free0);
+
+    /* ---- Native PicoCalc 320x320 256-color (STy 21) & RGB565 (STy 22) ---- */
+    os9_win_t *w2 = os9_win_get(&wm, 2u);
+    const uint8_t dw21[] = {
+        0x1B, 0x20, OS9_STY_PC_256C, 0, 0, 40, 32, 200, 0, 0,
+        /* Custom Pal256[200] = RGB(0x20, 0xD0, 0x90) */
+        0x1B, 0x60, 200, 0x20, 0xD0, 0x90,
+        /* Bar (10, 10) .. (309, 309) in color 200 */
+        0x1B, 0x40, 0x00, 10, 0x00, 10,
+        0x1B, 0x4A, 0x01, 0x35, 0x01, 0x35,
+    };
+    win_send(w2, dw21, sizeof(dw21));
+    CHECK(w2->is_gfx && w2->sty == OS9_STY_PC_256C && w2->gfx.num_blks == 13u, "STy 21 alloc");
+    CHECK(os9_gfx_get_pixel(&w2->gfx, 100, 100) == 200u, "STy 21 bar pixel");
+    os9_win_select(&wm, 2u);
+    os9_win_render_panel_scanline(&wm, NULL, 100u, line);
+    CHECK(line[100] == OS9_RGB565(0x20, 0xD0, 0x90), "STy 21 custom Pal256 RGB565 mismatch");
+    CHECK(line[0]   == 0u, "STy 21 border pixel should be 0");
+
+    os9_win_t *w3 = os9_win_get(&wm, 3u);
+    uint16_t teal = OS9_RGB565(0x18, 0xE0, 0xC8);
+    const uint8_t dw22[] = {
+        0x1B, 0x20, OS9_STY_PC_RGB565, 0, 0, 40, 32, 15, 0, 0,
+        0x1B, 0x61, (uint8_t)(teal >> 8), (uint8_t)(teal & 0xFFu),
+        0x1B, 0x40, 0x00, 160, 0x00, 160,
+        0x1B, 0x53, 0x00, 60, /* Filled circle R=60 */
+    };
+    win_send(w3, dw22, sizeof(dw22));
+    CHECK(w3->is_gfx && w3->sty == OS9_STY_PC_RGB565 && w3->gfx.num_blks == 25u, "STy 22 alloc");
+    os9_win_select(&wm, 3u);
+    os9_win_render_panel_scanline(&wm, NULL, 160u, line);
+    CHECK(line[160] == teal && line[219] == teal && line[230] == 0u,
+          "STy 22 RGB565 filled circle mismatch");
+
+    /* Status bar composite check (renders cleanly without crashing, changes bottom 10 rows). */
+    os9_win_status_info_t st = { 85u, false, 19u, 45u, 7900u };
+    uint32_t h_no_bar = fnv1a_panel(&wm, &st);
+    os9_win_set_status_bar(&wm, true);
+    uint32_t h_bar = fnv1a_panel(&wm, &st);
+    CHECK(h_no_bar != h_bar, "status bar must visibly update bottom 10px");
+
+    /* Clean up w2, w3 and verify zero leaks. */
+    const uint8_t dwend[] = { 0x1B, 0x24 };
+    win_send(w2, dwend, sizeof(dwend));
+    win_send(w3, dwend, sizeof(dwend));
+    CHECK(k.mem.free_blocks == free0, "zero VidRAM leaks after STy 21+22 DWEnd");
+
+    /* Verify GetStt/SetStt (SS.ScTyp, SS.ScSiz, SS.Palet, SS.DfPal, SS.FBRgs, SS.Cursr, SS.MpGPB). */
+    os9_proc_t *p = &k.procs[0];
+    memset(p, 0, sizeof(*p));
+    p->pid = 2u;
+    os9_vm_init(&p->vm, OS9_VM_CPU_6309_NAT);
+    uint16_t pblk = os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, true);
+    os9_vm_map_slot(&p->vm, 0u, pblk, os9_mem_ptr(&k.mem, pblk), OS9_DAT_PROT_RW);
+
+    CHECK(os9_win_getstt(w0, p, OS9_SS_SCTYP) == OS9_E_OK && p->vm.cpu.a == OS9_STY_PC_53X32,
+          "SS.ScTyp on /term");
+    CHECK(os9_win_getstt(w0, p, OS9_SS_SCSIZ) == OS9_E_OK &&
+          p->vm.cpu.x == 53u && p->vm.cpu.y == 31u, "SS.ScSiz on /term with status bar");
+    p->vm.cpu.x = 0x0100u;
+    CHECK(os9_win_getstt(w0, p, OS9_SS_PALET) == OS9_E_OK, "SS.Palet GetStat");
+    uint8_t pal0 = 0u;
+    CHECK(os9_vm_read8(&p->vm, 0x0100u, &pal0) && pal0 == 0x3Fu, "SS.Palet[0] == 0x3F");
+    CHECK(os9_win_getstt(w0, p, OS9_SS_FBRGS) == OS9_E_OK &&
+          p->vm.cpu.a == 15u && p->vm.cpu.b == 0u, "SS.FBRgs on /term");
+    CHECK(os9_win_getstt(w0, p, OS9_SS_CURSR) == OS9_E_OK &&
+          p->vm.cpu.x >= 0x20u && p->vm.cpu.y >= 0x20u, "SS.Cursr on /term");
+
+    /* SS.MpGPB map + write + unmap round-trip! */
+    const uint8_t defgp[] = { 0x1B, 0x29, 20, 1, 0x01, 0x00 }; /* grp=20 buf=1 len=256 */
+    win_send(w0, defgp, sizeof(defgp));
+    p->vm.cpu.x = (uint16_t)((20u << 8) | 1u);
+    p->vm.cpu.y = 1u; /* map */
+    CHECK(os9_win_setstt(w0, p, OS9_SS_MPGPB, &k) == OS9_E_OK, "SS.MpGPB map");
+    uint16_t mapped_addr = p->vm.cpu.x;
+    CHECK(p->vm.cpu.y == 256u && (mapped_addr & 0x1FFFu) == 0u, "SS.MpGPB addr/len");
+    CHECK(os9_vm_write8(&p->vm, mapped_addr, 0xA5u), "write into mapped GP buffer");
+    os9_gp_buf_t *gpb = os9_gp_find(&wm.gp, 20u, 1u);
+    CHECK(gpb != NULL && gpb->data[0] == 0xA5u, "mapped GP buffer write reflected in backing");
+    p->vm.cpu.x = (uint16_t)((20u << 8) | 1u);
+    p->vm.cpu.y = 0u; /* unmap */
+    CHECK(os9_win_setstt(w0, p, OS9_SS_MPGPB, &k) == OS9_E_OK, "SS.MpGPB unmap");
+    os9_gp_kill(&wm.gp, &k.mem, 20u, 1u);
+    os9_mem_free(&k.mem, pblk);
+    CHECK(k.mem.free_blocks == free0, "zero leaks after SS.MpGPB test");
+    return 0;
+}
+
+/* ---- Part 2: Real NitrOS-9 3.3.0 wcreate + Concurrent Multi-Window Shells */
+
+typedef struct {
+    uint8_t *data;
+    uint32_t sectors;
+} mem_img_t;
+
+static bool mem_read(void *ctx, uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    mem_img_t *m = (mem_img_t *)ctx;
+    if (lsn >= m->sectors) return false;
+    memcpy(buf, &m->data[(size_t)lsn * OS9_SECTOR_SIZE], OS9_SECTOR_SIZE);
+    return true;
+}
+
+static bool mem_write(void *ctx, uint32_t lsn, const uint8_t buf[OS9_SECTOR_SIZE]) {
+    mem_img_t *m = (mem_img_t *)ctx;
+    if (lsn >= m->sectors) return false;
+    memcpy(&m->data[(size_t)lsn * OS9_SECTOR_SIZE], buf, OS9_SECTOR_SIZE);
+    return true;
+}
+
+static uint8_t *load_file_bytes(const char *path, size_t *out_len) {
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) return NULL;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
+    long sz = ftell(fp);
+    if (sz <= 0) { fclose(fp); return NULL; }
+    rewind(fp);
+    uint8_t *buf = malloc((size_t)sz);
+    if (buf == NULL) { fclose(fp); return NULL; }
+    if (fread(buf, 1, (size_t)sz, fp) != (size_t)sz) {
+        free(buf); fclose(fp); return NULL;
+    }
+    fclose(fp);
+    *out_len = (size_t)sz;
+    return buf;
+}
+
+static void pump_until_idle(os9_kernel_t *k, os9_io_t *io, os9_scf_dev_t *wait_dev,
+                            unsigned max_iters) {
+    unsigned idle = 0u;
+    for (unsigned i = 0; i < max_iters; i++) {
+        bool ran = os9_kernel_step(k, 4096u);
+        if ((i & 7u) == 0u) os9_kernel_tick(k);
+        if (!ran) {
+            if (wait_dev == NULL || os9_io_scf_has_waiter(io, wait_dev)) {
+                idle++;
+                if (idle >= 12u) break;
+            }
+        } else {
+            idle = 0u;
+        }
+    }
+}
+
+static void feed_cmd(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev, const char *cmd) {
+    for (size_t i = 0; cmd[i] != '\0'; i++) {
+        os9_io_scf_feed(io, k, dev, (uint8_t)cmd[i]);
+    }
+    pump_until_idle(k, io, dev, 6000u);
+}
+
+static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu_mode) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", PICO_OS9_ROMS_DIR, disk_name);
+    size_t img_len = 0u;
+    uint8_t *img_data = load_file_bytes(path, &img_len);
+    if (img_data == NULL) {
+        return 77; /* disk absent -> skip */
+    }
+
+    uint8_t       *ram = calloc(256u, OS9_BLOCK_SIZE);
+    os9_kernel_t  *k   = calloc(1, sizeof(*k));
+    os9_io_t      *io  = calloc(1, sizeof(*io));
+    os9_win_mgr_t *wm  = calloc(1, sizeof(*wm));
+    os9_rbf_vol_t *vol = calloc(1, sizeof(*vol));
+    CHECK(ram && k && io && wm && vol, "alloc host buffers");
+
+    os9_kernel_init(k, ram, 256u, cpu_mode);
+    os9_mem_mark_not_ram(&k->mem, 255u);
+    os9_io_init(io);
+    os9_io_attach_kernel(io, k);
+
+    os9_win_mgr_init(wm, &k->mem, k, OS9_STY_PC_53X32);
+    CHECK(os9_io_register_win_mgr(io, wm), "register window manager");
+
+    mem_img_t mimg = { img_data, (uint32_t)(img_len / OS9_SECTOR_SIZE) };
+    os9_block_dev_t bdev = {
+        .ctx = &mimg, .total_sectors = mimg.sectors, .read_only = false,
+        .read_sector = mem_read, .write_sector = mem_write, .flush = NULL,
+    };
+    CHECK(os9_rbf_mount(vol, &io->rbf_cache, 0u, 0u, &bdev) == OS9_E_OK, "mount /h0");
+    os9_io_register_rbf(io, "h0", vol, true);
+
+    int shell_mod = OS9_MOD_INVALID;
+    CHECK(os9_io_load_module_file(io, k, "/h0/cmds/shell", &shell_mod) == OS9_E_OK,
+          "load /h0/cmds/shell");
+    const os9_mod_entry_t *me = &k->moddir.entries[shell_mod];
+    char mod_name[OS9_MOD_NAME_MAX + 1u];
+    memcpy(mod_name, me->name, me->name_len);
+    mod_name[me->name_len] = '\0';
+
+    /* 1. Boot primary shell on /term. */
+    uint8_t err = OS9_E_OK;
+    uint8_t pid0 = os9_kernel_spawn(k, mod_name, 0u, 0u, "\r", 1u, &err);
+    CHECK(pid0 != 0u, "spawn /term shell");
+    CHECK(os9_io_init_proc(io, k, pid0, "/term", "/h0", "/h0/cmds") == OS9_E_OK, "init /term");
+    pump_until_idle(k, io, &wm->wins[0].scf, 6000u);
+    CHECK(text_contains(&wm->wins[0].text, "Shell+ v2.2a"), "/term shell banner missing");
+
+    /* 2. Spawn concurrent shells on /w4 and /w5! */
+    uint8_t pid4 = os9_kernel_spawn(k, mod_name, 0u, 0u, "\r", 1u, &err);
+    uint8_t pid5 = os9_kernel_spawn(k, mod_name, 0u, 0u, "\r", 1u, &err);
+    CHECK(pid4 != 0u && pid5 != 0u, "spawn /w4 and /w5 shells");
+    CHECK(os9_io_init_proc(io, k, pid4, "/w4", "/h0", "/h0/cmds") == OS9_E_OK, "init /w4");
+    CHECK(os9_io_init_proc(io, k, pid5, "/w5", "/h0", "/h0/cmds") == OS9_E_OK, "init /w5");
+    pump_until_idle(k, io, &wm->wins[4].scf, 6000u);
+    pump_until_idle(k, io, &wm->wins[5].scf, 6000u);
+    CHECK(text_contains(&wm->wins[4].text, "Shell+ v2.2a"), "/w4 shell banner missing");
+    CHECK(text_contains(&wm->wins[5].text, "Shell+ v2.2a"), "/w5 shell banner missing");
+    CHECK(wm->wins[4].has_unread && wm->wins[5].has_unread, "bg shells should set has_unread");
+
+    /* Feed independent commands into all 3 concurrent shells! */
+    feed_cmd(io, k, &wm->wins[0].scf, "echo ALPHA_TERM\r");
+    feed_cmd(io, k, &wm->wins[4].scf, "echo BETA_WIN4\r");
+    feed_cmd(io, k, &wm->wins[5].scf, "echo GAMMA_WIN5\r");
+
+    CHECK(text_contains(&wm->wins[0].text, "ALPHA_TERM"), "/term missing ALPHA_TERM");
+    CHECK(!text_contains(&wm->wins[0].text, "BETA_WIN4"), "/term leaked /w4 output");
+    CHECK(text_contains(&wm->wins[4].text, "BETA_WIN4"),  "/w4 missing BETA_WIN4");
+    CHECK(text_contains(&wm->wins[5].text, "GAMMA_WIN5"), "/w5 missing GAMMA_WIN5");
+
+    /* Verify launching a background shell via real OS-9 Shell+ syntax `shell i=/w6&`! */
+    feed_cmd(io, k, &wm->wins[0].scf, "shell i=/w6&\r");
+    pump_until_idle(k, io, &wm->wins[6].scf, 6000u);
+    CHECK(text_contains(&wm->wins[6].text, "Shell+ v2.2a"), "`shell i=/w6&` did not boot on /w6");
+    feed_cmd(io, k, &wm->wins[6].scf, "echo DELTA_BG\r");
+    CHECK(text_contains(&wm->wins[6].text, "DELTA_BG"), "/w6 background shell failed echo");
+    feed_cmd(io, k, &wm->wins[6].scf, "ex\r");
+    /* Undefine /w6 so dynamic /w test below picks /w6 cleanly. */
+    const uint8_t dwend6[] = { 0x1B, 0x24 };
+    win_send(&wm->wins[6], dwend6, sizeof(dwend6));
+
+    /* 3. Execute REAL NitrOS-9 `wcreate` binary from /term to create:
+     *    - /w1 as CoCo 3 STy 8 (320x192 16-color)
+     *    - /w2 as PicoCalc native STy 21 (320x320 256-color)
+     *    - /w3 as PicoCalc native STy 22 (320x320 RGB565) */
+    feed_cmd(io, k, &wm->wins[0].scf, "wcreate /w1 -s=8 0 0 40 24 4 2 1\r");
+    CHECK(wm->wins[1].defined && wm->wins[1].is_gfx &&
+          wm->wins[1].sty == OS9_STY_GFX_320_16,
+          "real wcreate /w1 -s=8 failed (defined=%d sty=%u)",
+          wm->wins[1].defined, wm->wins[1].sty);
+
+    /* Draw a red box + green fill on /w1 using REAL NitrOS-9 `display` command! */
+    feed_cmd(io, k, &wm->wins[0].scf,
+             "display 1b 40 00 64 00 32 1b 48 01 90 00 96 >/w1\r");
+    CHECK(os9_gfx_get_pixel(&wm->wins[1].gfx, 50, 50)   == 4u, "display Box corner (50,50)");
+    CHECK(os9_gfx_get_pixel(&wm->wins[1].gfx, 200, 150) == 4u, "display Box corner (200,150)");
+    CHECK(os9_gfx_get_pixel(&wm->wins[1].gfx, 100, 100) == 2u, "display Box interior untouched");
+
+    /* Native 256-color STy 21 via real wcreate + display! */
+    feed_cmd(io, k, &wm->wins[0].scf, "wcreate /w2 -s=21 0 0 40 32 196 0 0\r");
+    CHECK(wm->wins[2].defined && wm->wins[2].is_gfx &&
+          wm->wins[2].sty == OS9_STY_PC_256C,
+          "real wcreate /w2 -s=21 failed");
+    feed_cmd(io, k, &wm->wins[0].scf,
+             "display 1b 40 00 20 00 20 1b 4a 00 60 00 60 >/w2\r");
+    CHECK(os9_gfx_get_pixel(&wm->wins[2].gfx, 40, 40) == 196u, "STy 21 display Bar pixel");
+
+    /* Native RGB565 STy 22 via real wcreate + display! */
+    feed_cmd(io, k, &wm->wins[0].scf, "wcreate /w3 -s=22 0 0 40 32 15 0 0\r");
+    CHECK(wm->wins[3].defined && wm->wins[3].is_gfx &&
+          wm->wins[3].sty == OS9_STY_PC_RGB565,
+          "real wcreate /w3 -s=22 failed");
+    feed_cmd(io, k, &wm->wins[0].scf,
+             "display 1b 61 f8 00 1b 40 00 50 00 50 1b 53 00 1e >/w3\r");
+    CHECK(os9_gfx_get_pixel(&wm->wins[3].gfx, 80, 80) == 0xF800u, "STy 22 display FCircle pixel");
+
+    /* Verify Alt+Tab cycling visits all active windows cleanly. */
+    CHECK(wm->active_win == 0u, "initial active window is /term");
+    CHECK(os9_win_cycle(wm) == 1u, "cycle 0 -> 1");
+    CHECK(os9_win_cycle(wm) == 2u, "cycle 1 -> 2");
+    CHECK(os9_win_cycle(wm) == 3u, "cycle 2 -> 3");
+    CHECK(os9_win_cycle(wm) == 4u, "cycle 3 -> 4");
+    CHECK(os9_win_cycle(wm) == 5u, "cycle 4 -> 5");
+    CHECK(os9_win_cycle(wm) == 0u, "cycle 5 -> 0");
+
+    /* Verify dynamic /w allocates next free window (/w6, since /w1../w5 are active). */
+    CHECK(os9_win_alloc_dynamic(wm) == 6u, "dynamic /w should pick /w6");
+
+    /* Cleanly exit all 3 shells. */
+    feed_cmd(io, k, &wm->wins[4].scf, "ex\r");
+    feed_cmd(io, k, &wm->wins[5].scf, "ex\r");
+    feed_cmd(io, k, &wm->wins[0].scf, "ex\r");
+
+    os9_rbf_unmount(vol);
+    free(vol);
+    free(wm);
+    free(io);
+    free(k);
+    free(ram);
+    free(img_data);
+    return 0;
+}
+
+int main(void) {
+    if (test_graphics_and_windows_unit() != 0) return 1;
+
+    int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
+                                          OS9_VM_CPU_6809);
+    if (rc6809 == 1) return 1;
+    int rc6309 = test_nitros9_multiwindow("nos96309l2v030300coco3_40d_1.dsk",
+                                          OS9_VM_CPU_6309_NAT);
+    if (rc6309 == 1) return 1;
+    if (rc6809 == 77 || rc6309 == 77) {
+        fprintf(stderr, "test_os9_win: NitrOS-9 3.3.0 disks missing in %s "
+                        "(run tools/fetch-os9.sh)\n", PICO_OS9_ROMS_DIR);
+        return 77;
+    }
+
+    TEST_DONE();
+}

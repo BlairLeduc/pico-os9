@@ -19,6 +19,7 @@
 #include "fm_scf.h"
 #include "os9_defs.h"
 #include "os9_kernel.h"
+#include "os9_win.h"
 
 #define OS9_DEV_NAME_MAX 16u
 
@@ -69,6 +70,11 @@ typedef struct {
 
     os9_path_t      paths[OS9_MAX_PATHS];
     os9_io_wait_t   waits[OS9_MAX_PROCS];
+
+    /* Optional multi-window manager (/term, /w, /w1../w7). */
+    os9_win_mgr_t  *win_mgr;
+    int             win_dev_idx[OS9_MAX_WINDOWS];
+    int             dyn_w_dev_idx;         /* /w wildcard allocator slot     */
 } os9_io_t;
 
 /* Initialize I/O manager (auto-registers /pipe and /nil). */
@@ -82,6 +88,7 @@ int  os9_io_register_rbf(os9_io_t *io, const char *name, os9_rbf_vol_t *vol,
                          bool set_default_dd);
 int  os9_io_register_scf(os9_io_t *io, const char *name, os9_scf_dev_t *dev);
 int  os9_io_register_pcf(os9_io_t *io, const char *name, os9_pcf_vol_t *vol);
+bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm);
 void os9_io_set_default_dd(os9_io_t *io, int dev_idx);
 
 /* Initialize a root process (e.g. initial shell): opens `term_dev` on local

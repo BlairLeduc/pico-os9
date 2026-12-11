@@ -14,6 +14,8 @@ set(PICO_OS9_CORE_SOURCES
     src/core/font_6x10.c
     src/core/font_8x10.c
     src/core/console_fb.c
+    src/core/os9_gfx.c
+    src/core/os9_win.c
     src/core/os9_keymap.c
     src/core/mc6809.c
     src/core/hd6309.c

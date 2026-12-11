@@ -13,10 +13,21 @@ static uint8_t to_upper_ascii(uint8_t c) {
     return c;
 }
 
-static void dev_tx_raw(os9_scf_dev_t *dev, uint8_t ch) {
-    if (dev != NULL && !dev->is_null && dev->tx_byte != NULL) {
+static uint8_t dev_tx_raw_ex(os9_scf_dev_t *dev, os9_proc_t *proc, uint8_t ch) {
+    if (dev == NULL || dev->is_null) {
+        return OS9_E_OK;
+    }
+    if (dev->tx_byte_ex != NULL) {
+        return dev->tx_byte_ex(dev->drv_ctx, proc, ch);
+    }
+    if (dev->tx_byte != NULL) {
         dev->tx_byte(dev->tx_ctx, ch);
     }
+    return OS9_E_OK;
+}
+
+static void dev_tx_raw(os9_scf_dev_t *dev, uint8_t ch) {
+    (void)dev_tx_raw_ex(dev, NULL, ch);
 }
 
 static void dev_tx_cr(os9_scf_dev_t *dev, const uint8_t opts[OS9_PD_OPT_SIZE]) {
@@ -433,8 +444,12 @@ uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,
         }
         if (!line_mode) {
             /* Raw I$Write: emit verbatim (scf.asm:1091). */
-            dev_tx_raw(dev, ch);
+            uint8_t err = dev_tx_raw_ex(dev, proc, ch);
             done++;
+            if (err != OS9_E_OK) {
+                *out_put = done;
+                return err;
+            }
             continue;
         }
 
@@ -443,19 +458,24 @@ uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,
         if (p->opts[OS9_SCF_UPC] != 0u) {
             out_ch = to_upper_ascii(out_ch);
         }
+        uint8_t werr = OS9_E_OK;
         if (out_ch == OS9_C_LF) {
             if (p->opts[OS9_SCF_ALF] != 0u) {
                 dev_tx_cr(dev, p->opts);
             } else {
-                dev_tx_raw(dev, OS9_C_CR);
-                dev_tx_raw(dev, OS9_C_LF);
+                werr = dev_tx_raw_ex(dev, proc, OS9_C_CR);
+                if (werr == OS9_E_OK) werr = dev_tx_raw_ex(dev, proc, OS9_C_LF);
             }
         } else if (out_ch == OS9_C_CR) {
             dev_tx_cr(dev, p->opts);
         } else {
-            dev_tx_raw(dev, out_ch);
+            werr = dev_tx_raw_ex(dev, proc, out_ch);
         }
         done++;
+        if (werr != OS9_E_OK) {
+            *out_put = done;
+            return werr;
+        }
         if (ch != 0u && ch == p->opts[OS9_SCF_EOR]) {
             break;
         }
@@ -495,6 +515,10 @@ uint8_t os9_scf_getstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code) {
         return OS9_E_OK;
 
     case OS9_SS_SCSIZ:
+        if (dev->on_getstt != NULL) {
+            uint8_t r = dev->on_getstt(dev->drv_ctx, proc, code);
+            if (r != OS9_E_UNKSVC) return r;
+        }
         /* Width in X, height in Y (dir.asm:111, defs/cocovtio.d). */
         proc->vm.cpu.x = dev->cols;
         proc->vm.cpu.y = dev->rows;
@@ -510,6 +534,9 @@ uint8_t os9_scf_getstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code) {
         return OS9_E_OK;
 
     default:
+        if (dev->on_getstt != NULL) {
+            return dev->on_getstt(dev->drv_ctx, proc, code);
+        }
         return OS9_E_UNKSVC;
     }
 }
@@ -599,6 +626,9 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
     }
 
     default:
+        if (dev->on_setstt != NULL) {
+            return dev->on_setstt(dev->drv_ctx, proc, code, k);
+        }
         return OS9_E_UNKSVC;
     }
 }

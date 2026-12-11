@@ -52,6 +52,7 @@ set(PICO_OS9_HOST_TESTS
     test_fm_pcf
     test_fm_scf
     test_fm_pipe
+    test_os9_win
     test_nitros9_shell
 )
 

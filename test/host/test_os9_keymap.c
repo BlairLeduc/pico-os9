@@ -87,12 +87,23 @@ int main(void) {
     (void)os9_keymap_feed(&km, OS9_KBD_RELEASE, ' ', true);
     CHECK((km.kysns & OS9_KYSNS_SPACE) == 0u, "Space release must clear bit 7");
 
-    /* System hotkeys: Alt+1..4, Alt+Up/Down, Ctrl+Alt+Del, and VTIO Alt+letter. */
+    /* System hotkeys: Alt+1..8 (windows), Alt+Tab (cycle), Alt+F1..F4 (modes),
+     * Alt+S / Alt+F5 (status bar), Alt+Up/Down (bkl), Ctrl+Alt+Del (reboot). */
     (void)os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_ALT, false);
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, '1', false);
-    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MODE_53, "Alt+1 hotkey failed");
-    r = os9_keymap_feed(&km, OS9_KBD_PRESS, '4', false);
-    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MODE_80, "Alt+4 hotkey failed");
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_WIN_0, "Alt+1 window hotkey failed");
+    r = os9_keymap_feed(&km, OS9_KBD_PRESS, '8', false);
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_WIN_7, "Alt+8 window hotkey failed");
+    r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_TAB, false);
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_WIN_NEXT, "Alt+Tab hotkey failed");
+    r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_F1, false);
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MODE_53, "Alt+F1 mode hotkey failed");
+    r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_F4, false);
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MODE_80, "Alt+F4 mode hotkey failed");
+    r = os9_keymap_feed(&km, OS9_KBD_PRESS, 'S', false);
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_STATUS_BAR, "Alt+S status bar hotkey failed");
+    r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_F5, false);
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_STATUS_BAR, "Alt+F5 status bar hotkey failed");
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_UP, false);
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_BKL_UP, "Alt+Up hotkey failed");
     (void)os9_keymap_feed(&km, OS9_KBD_RELEASE, OS9_PCKEY_UP, false);

@@ -37,7 +37,11 @@
 
 #define OS9_PANEL_W           320u
 #define OS9_PANEL_H           320u
+#define OS9_STATUS_BAR_H      10u     /* 10 px toggleable PicoCalc status bar */
 #define OS9_MAX_WINDOWS       8u      /* /term (0) + /w1../w7 (1..7)          */
+#define OS9_MAX_OVERLAYS      4u      /* nested OWSet overlays per window     */
+#define OS9_MAX_GP_BUFS       32u     /* system Get/Put buffers (os9_mem)     */
+#define OS9_FFILL_STACK       256u    /* scanline flood-fill stack entries    */
 #define OS9_TEXT_MAX_COLS     80u
 #define OS9_TEXT_MAX_ROWS     32u
 

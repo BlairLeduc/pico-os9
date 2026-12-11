@@ -321,10 +321,65 @@
 #define OS9_SS_COMST    0x28u   /* Serial baud/parity                      */
 #define OS9_SS_OPEN     0x29u   /* Internal driver open                    */
 #define OS9_SS_CLOSE    0x2Au   /* Internal driver close                   */
+#define OS9_SS_HNGUP    0x2Bu   /* Hang up phone                           */
 #define OS9_SS_FSIG     0x2Cu   /* Send signal on file write               */
 #define OS9_SS_RENAME   0x2Du   /* Rename within open parent dir           */
 #define OS9_SS_READDIR  0x2Eu   /* Portable next directory entry           */
+
+/* Level 2 Windowing / Graphics / CoCo 3 SS.* codes (defs/os9.d lines 399-437) */
+#define OS9_SS_AAGBF    0x80u   /* Allocate additional graphic buffer      */
+#define OS9_SS_SLGBF    0x81u   /* Select graphic buffer                   */
+#define OS9_SS_MPGPB    0x84u   /* Map/unmap Get/Put buffer into user map  */
+#define OS9_SS_WNSET    0x86u   /* High-level window setup (CoWin)         */
+#define OS9_SS_MNSEL    0x87u   /* Menu select (CoWin)                     */
+#define OS9_SS_SBAR     0x88u   /* Scroll bar position (CoWin)             */
+#define OS9_SS_MOUSE    0x89u   /* Get 32-byte mouse packet (Pt.*)         */
+#define OS9_SS_MSSIG    0x8Au   /* Send signal on mouse event              */
+#define OS9_SS_ASCRN    0x8Bu   /* Allocate application screen             */
+#define OS9_SS_DSCRN    0x8Cu   /* Display application screen              */
+#define OS9_SS_FSCRN    0x8Du   /* Free application screen                 */
+#define OS9_SS_PSCRN    0x8Eu   /* Polymorph application screen            */
+#define OS9_SS_SCINF    0x8Fu   /* Get current screen block/geometry info  */
+#define OS9_SS_PALET    0x91u   /* Get 16 palette bytes                    */
+#define OS9_SS_MONTR    0x92u   /* Get/Set monitor type (0=CMP,1=RGB,2=MN) */
+#define OS9_SS_SCTYP    0x93u   /* Get screen type (STy)                   */
+#define OS9_SS_GIP      0x94u   /* Global Input Parameters                 */
+#define OS9_SS_UMBAR    0x95u   /* Update menu bar                         */
+#define OS9_SS_FBRGS    0x96u   /* Get fg (A), bg (B), border (X)          */
+#define OS9_SS_DFPAL    0x97u   /* Get/Set 16 default palette bytes        */
+#define OS9_SS_TONE     0x98u   /* Generate 6-bit tone                     */
+#define OS9_SS_GIP2     0x99u   /* Global Input Parameters #2              */
+#define OS9_SS_ANPAL    0x9Au   /* Animate palettes                        */
+#define OS9_SS_FNDBF    0x9Bu   /* Find named buffer                       */
 #define OS9_SS_FILL     0xA0u   /* Pre-load SCF input buffer               */
+#define OS9_SS_HIST     0xA1u   /* History control                         */
+
+/* ---- Screen Types (STy, cowin.asm L07F9 + design.md §6.1) ------------- */
+
+#define OS9_STY_CUR_PROC  0x00u /* Share current process screen            */
+#define OS9_STY_TXT_40    0x01u /* CoCo 3 40x24 text (8 fg / 8 bg)         */
+#define OS9_STY_TXT_80    0x02u /* CoCo 3 80x24 text (8 fg / 8 bg)         */
+#define OS9_STY_GFX_640_2 0x05u /* CoCo 3 640x192 2-color (1 bpp)          */
+#define OS9_STY_GFX_320_4 0x06u /* CoCo 3 320x192 4-color (2 bpp)          */
+#define OS9_STY_GFX_640_4 0x07u /* CoCo 3 640x192 4-color (2 bpp)          */
+#define OS9_STY_GFX_320_16 0x08u /* CoCo 3 320x192 16-color (4 bpp)        */
+
+/* PicoCalc-native extended screen types (design.md §6.1) */
+#define OS9_STY_PC_40X32  0x10u /* 16: 40x32 native text (8x10 font)       */
+#define OS9_STY_PC_53X32  0x11u /* 17: 53x32 native text (6x10 font)       */
+#define OS9_STY_PC_64X32  0x12u /* 18: 64x32 native text (5x10 font)       */
+#define OS9_STY_PC_80X32  0x13u /* 19: 80x32 native text (4x10 font)       */
+#define OS9_STY_PC_16C    0x14u /* 20: 320x320 16-color (4 bpp)            */
+#define OS9_STY_PC_256C   0x15u /* 21: 320x320 256-color (8 bpp)           */
+#define OS9_STY_PC_RGB565 0x16u /* 22: 320x320 65536-color (RGB565 16 bpp) */
+#define OS9_STY_CUR_DISP  0xFFu /* Share currently displayed screen        */
+
+/* ---- Graphics Logic Modes (LSet $1B $2F, grfdrv.asm L06BC) ------------ */
+
+#define OS9_LSET_NONE     0x00u /* Replace (normal put)                    */
+#define OS9_LSET_AND      0x01u /* Bitwise AND                             */
+#define OS9_LSET_OR       0x02u /* Bitwise OR                              */
+#define OS9_LSET_XOR      0x03u /* Bitwise XOR                             */
 
 /* ---- Path Descriptor Option Sizes & Offsets (defs/scf.d, defs/rbf.d) -- */
 

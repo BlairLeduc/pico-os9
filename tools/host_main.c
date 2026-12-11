@@ -225,9 +225,10 @@ int main(int argc, char **argv) {
     }
 
     uint8_t *ram = calloc((size_t)ram_blocks, OS9_BLOCK_SIZE);
-    os9_kernel_t *k  = calloc(1, sizeof(*k));
-    os9_io_t     *io = calloc(1, sizeof(*io));
-    if (ram == NULL || k == NULL || io == NULL) {
+    os9_kernel_t  *k  = calloc(1, sizeof(*k));
+    os9_io_t      *io = calloc(1, sizeof(*io));
+    os9_win_mgr_t *wm = calloc(1, sizeof(*wm));
+    if (ram == NULL || k == NULL || io == NULL || wm == NULL) {
         fprintf(stderr, "pico-os9-host: out of host memory\n");
         return 1;
     }
@@ -240,9 +241,10 @@ int main(int argc, char **argv) {
     os9_io_init(io);
     os9_io_attach_kernel(io, k);
 
-    os9_scf_dev_t term_dev;
-    os9_scf_dev_init(&term_dev, host_tx_byte, NULL, 80u, 24u, false);
-    os9_io_register_scf(io, "term", &term_dev);
+    os9_win_mgr_init(wm, &k->mem, k, OS9_STY_TXT_80);
+    wm->wins[0].raw_tx = host_tx_byte;
+    (void)os9_io_register_win_mgr(io, wm);
+    os9_scf_dev_t *term_dev = &wm->wins[0].scf;
 
     host_img_t    imgs[5];
     os9_rbf_vol_t vols[5];
@@ -402,11 +404,11 @@ int main(int argc, char **argv) {
                         if (ch == '\n') {
                             ch = '\r';
                         }
-                        os9_io_scf_feed(io, k, &term_dev, ch);
+                        os9_io_scf_feed(io, k, term_dev, ch);
                     }
                 } else if (n == 0) {
                     stdin_eof = true;
-                    os9_io_scf_feed_eof(io, k, &term_dev);
+                    os9_io_scf_feed_eof(io, k, term_dev);
                 }
             } else if (!ran) {
                 os9_kernel_tick(k);
@@ -437,6 +439,7 @@ int main(int argc, char **argv) {
         }
     }
     int rc = (int)k->last_root_exit_status;
+    free(wm);
     free(io);
     free(k);
     free(ram);

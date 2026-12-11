@@ -29,13 +29,20 @@ typedef struct {
     os9_cfb_mode_t    mode;
     uint8_t  cols;
     uint8_t  rows;
-    uint8_t  cx;
-    uint8_t  cy;
+    /* Current Working Area (CWArea, cowin.asm): defaults to (0, 0, cols, rows). */
+    uint8_t  cw_x;
+    uint8_t  cw_y;
+    uint8_t  cw_w;
+    uint8_t  cw_h;
+    uint8_t  cx;            /* absolute column (cw_x .. cw_x+cw_w-1)         */
+    uint8_t  cy;            /* absolute row    (cw_y .. cw_y+cw_h-1)         */
     uint8_t  fg;            /* palette index 0..15 */
     uint8_t  bg;            /* palette index 0..15 */
+    uint8_t  border;        /* border palette index 0..15 */
     bool     cursor_on;
     bool     reverse;
     bool     underline;
+    bool     blink;
     uint32_t dirty_rows;    /* bit r set => character row r needs redraw */
     uint16_t palette[16];
     uint8_t  ch[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS];
@@ -43,7 +50,7 @@ typedef struct {
     uint8_t  ul[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* underline bits */
 
     /* Multi-byte OS-9 VTIO control / escape parser state. */
-    uint8_t  esc_state;     /* 0=idle, 1=0x02(x), 2=0x02(y), 3=0x05(arg), 4=0x1B(cmd), 5=0x1B(arg) */
+    uint8_t  esc_state;     /* 0=idle, 1=0x02(x), 2=0x02(y), 3=0x05(arg), 4=0x1B(cmd), 5=0x1B(arg), 6=0x1F(cmd) */
     uint8_t  esc_cmd;
     uint8_t  esc_need;
     uint8_t  esc_got;
@@ -56,10 +63,21 @@ typedef struct {
 
 void os9_cfb_init(os9_console_fb_t *fb, const os9_font_t *font);
 void os9_cfb_set_mode(os9_console_fb_t *fb, os9_cfb_mode_t mode);
+void os9_cfb_set_geometry(os9_console_fb_t *fb, const os9_font_t *font,
+                          uint8_t cols, uint8_t rows);
+bool os9_cfb_set_cwarea(os9_console_fb_t *fb, uint8_t x, uint8_t y,
+                        uint8_t w, uint8_t h);
 void os9_cfb_set_bell(os9_console_fb_t *fb, void (*on_bell)(void *ctx), void *ctx);
 void os9_cfb_clear(os9_console_fb_t *fb);
+void os9_cfb_clear_all(os9_console_fb_t *fb);
 void os9_cfb_set_color(os9_console_fb_t *fb, uint8_t fg, uint8_t bg);
 void os9_cfb_goto(os9_console_fb_t *fb, uint8_t col, uint8_t row);
+void os9_cfb_insert_line(os9_console_fb_t *fb);
+void os9_cfb_delete_line(os9_console_fb_t *fb);
+void os9_cfb_mark_all_dirty(os9_console_fb_t *fb);
+void os9_cfb_ctrl(os9_console_fb_t *fb, uint8_t ch);
+void os9_cfb_ctrl_1f(os9_console_fb_t *fb, uint8_t sub);
+void os9_cfb_put_printable(os9_console_fb_t *fb, uint8_t ch);
 
 /* Plain C / diagnostic text helpers (\n resets col to 0, \b erases). */
 void os9_cfb_putc(os9_console_fb_t *fb, char c);

@@ -67,10 +67,20 @@ typedef enum {
 
 typedef enum {
     OS9_HOTKEY_NONE = 0,
-    OS9_HOTKEY_MODE_53,        /* Alt+1 / Alt+F1: 53x32 (6x10 default)        */
-    OS9_HOTKEY_MODE_40,        /* Alt+2 / Alt+F2: 40x32 (8x10)                */
-    OS9_HOTKEY_MODE_64,        /* Alt+3 / Alt+F3: 64x32 (5x10)                */
-    OS9_HOTKEY_MODE_80,        /* Alt+4 / Alt+F4: 80x32 (4x10)                */
+    OS9_HOTKEY_WIN_0,          /* Alt+1: switch to /term (window 0)           */
+    OS9_HOTKEY_WIN_1,          /* Alt+2: switch to /w1                        */
+    OS9_HOTKEY_WIN_2,          /* Alt+3: switch to /w2                        */
+    OS9_HOTKEY_WIN_3,          /* Alt+4: switch to /w3                        */
+    OS9_HOTKEY_WIN_4,          /* Alt+5: switch to /w4                        */
+    OS9_HOTKEY_WIN_5,          /* Alt+6: switch to /w5                        */
+    OS9_HOTKEY_WIN_6,          /* Alt+7: switch to /w6                        */
+    OS9_HOTKEY_WIN_7,          /* Alt+8: switch to /w7                        */
+    OS9_HOTKEY_WIN_NEXT,       /* Alt+Tab: cycle to next active window        */
+    OS9_HOTKEY_MODE_53,        /* Alt+F1: 53x32 (6x10 default)                */
+    OS9_HOTKEY_MODE_40,        /* Alt+F2: 40x32 (8x10)                        */
+    OS9_HOTKEY_MODE_64,        /* Alt+F3: 64x32 (5x10)                        */
+    OS9_HOTKEY_MODE_80,        /* Alt+F4: 80x32 (4x10)                        */
+    OS9_HOTKEY_STATUS_BAR,     /* Alt+S / Alt+F5: toggle 10 px status bar     */
     OS9_HOTKEY_BKL_UP,         /* Alt+Up: increase LCD backlight              */
     OS9_HOTKEY_BKL_DOWN,       /* Alt+Down: decrease LCD backlight            */
     OS9_HOTKEY_REBOOT,         /* Ctrl+Alt+Del: clean soft reboot             */

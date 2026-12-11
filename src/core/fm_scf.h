@@ -28,6 +28,15 @@ typedef struct {
     void    *tx_ctx;
     void   (*tx_byte)(void *ctx, uint8_t ch);
 
+    /* Optional extended driver hooks (used by os9_win for WindInt/GrfDrv). */
+    void    *drv_ctx;
+    uint8_t (*tx_byte_ex)(void *ctx, os9_proc_t *proc, uint8_t ch);
+    uint8_t (*on_getstt)(void *ctx, os9_proc_t *proc, uint8_t code);
+    uint8_t (*on_setstt)(void *ctx, os9_proc_t *proc, uint8_t code,
+                         os9_kernel_t *k);
+    void   (*on_open)(void *ctx);
+    void   (*on_close)(void *ctx);
+
     uint16_t cols;             /* SS.ScSiz width (default 80 host, 53 board) */
     uint16_t rows;             /* SS.ScSiz height (default 24 host, 32 board)*/
 

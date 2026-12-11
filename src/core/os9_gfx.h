@@ -1,0 +1,161 @@
+/* os9_gfx.h — Portable 2D graphics engine, CoCo 3 GrfDrv primitives,
+ * Get/Put buffers (backed by os9_mem OS9_BLK_VID_RAM), and 320x320 RGB565
+ * scanline renderer (design.md §6.1, §7 M6, §8 #9).
+ *
+ * Pure C11, fixed capacities from config.h, zero malloc/free, zero SDK headers.
+ */
+#ifndef PICO_OS9_GFX_H
+#define PICO_OS9_GFX_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "config.h"
+#include "font.h"
+#include "os9_defs.h"
+#include "os9_mem.h"
+
+/* ---- Screen Type Descriptor Table ------------------------------------- */
+
+typedef struct {
+    uint8_t  sty;
+    bool     is_gfx;
+    bool     is_native;       /* true for PicoCalc STy 16..22              */
+    bool     default_scale;   /* true for CoCo 3 gfx STy 5..8              */
+    uint16_t width;           /* pixel width (gfx) or panel width (text)   */
+    uint16_t height;          /* pixel height (gfx) or panel height (text) */
+    uint8_t  bpp;             /* 1, 2, 4, 8, 16 for gfx; 0 for text        */
+    uint8_t  cols;            /* default text columns                      */
+    uint8_t  rows;            /* default text rows                         */
+    uint8_t  cell_w;          /* character cell pixel width                */
+    uint8_t  cell_h;          /* character cell pixel height               */
+} os9_sty_info_t;
+
+/* Look up screen type metadata; returns NULL for unsupported STy. */
+const os9_sty_info_t *os9_sty_lookup(uint8_t sty);
+
+/* CoCo 3 6-bit RGB (00 R1 G1 B1 R0 G0 B0) -> RGB565 conversion. */
+uint16_t os9_coco3_to_rgb565(uint8_t coco_rgb);
+
+/* Default CoCo 3 16-color palette bytes (cowin.asm L02F3/L02F7). */
+extern const uint8_t os9_coco3_default_pal[16];
+
+/* Initialize a 256-entry RGB565 palette (0..15 high-contrast, 16..231 6x6x6
+ * RGB cube, 232..255 grayscale ramp). */
+void os9_gfx_init_pal256(uint16_t pal256[256]);
+
+/* Initialize a 16-entry RGB565 palette from CoCo 3 6-bit RGB bytes. */
+void os9_gfx_pal16_from_coco3(uint16_t pal16[16], const uint8_t coco[16]);
+
+/* ---- Graphics Surface (backed by os9_mem OS9_BLK_VID_RAM) ------------- */
+
+typedef struct {
+    bool     allocated;
+    uint8_t  sty;
+    uint16_t width;           /* full surface width in pixels              */
+    uint16_t height;          /* full surface height in pixels             */
+    uint8_t  bpp;             /* 1, 2, 4, 8, or 16                         */
+    uint16_t stride;          /* bytes per scanline                        */
+    uint16_t first_blk;       /* first contiguous 8 KB block in os9_mem    */
+    uint16_t num_blks;        /* number of contiguous 8 KB blocks          */
+    uint8_t *pixels;          /* pointer into os9_mem backing store        */
+
+    /* Working area clip bounds (pixels, inclusive start, exclusive end). */
+    uint16_t clip_x0;
+    uint16_t clip_y0;
+    uint16_t clip_x1;
+    uint16_t clip_y1;
+
+    /* Panel vertical centering offset (e.g. 64 for 192px on 320px LCD). */
+    uint16_t y_offset;
+
+    /* 20-bit dirty band mask (bit b = 16-pixel panel band [b*16 .. b*16+15]). */
+    uint32_t dirty_bands;
+} os9_gfx_surface_t;
+
+bool os9_gfx_surface_alloc(os9_gfx_surface_t *s, os9_mem_t *mem, uint8_t sty);
+void os9_gfx_surface_free(os9_gfx_surface_t *s, os9_mem_t *mem);
+void os9_gfx_surface_set_clip(os9_gfx_surface_t *s,
+                              uint16_t x0, uint16_t y0,
+                              uint16_t x1, uint16_t y1);
+void os9_gfx_surface_clear(os9_gfx_surface_t *s, uint16_t color, bool clip_only);
+void os9_gfx_surface_mark_all_dirty(os9_gfx_surface_t *s);
+
+/* Single-pixel read/write (coordinates are surface-absolute). */
+uint16_t os9_gfx_get_pixel(const os9_gfx_surface_t *s, int32_t x, int32_t y);
+void     os9_gfx_put_pixel(os9_gfx_surface_t *s, int32_t x, int32_t y,
+                           uint16_t color, uint8_t logic);
+
+/* 2D Primitives (surface-absolute coordinates, clipped to clip_*). */
+void os9_gfx_line(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
+                  int32_t x1, int32_t y1, uint16_t color, uint8_t logic);
+void os9_gfx_box(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
+                 int32_t x1, int32_t y1, uint16_t color, uint8_t logic);
+void os9_gfx_bar(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
+                 int32_t x1, int32_t y1, uint16_t color, uint8_t logic);
+void os9_gfx_ellipse(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
+                     int32_t rx, int32_t ry, uint16_t color, uint8_t logic,
+                     bool filled);
+void os9_gfx_arc(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
+                 int32_t rx, int32_t ry,
+                 int32_t xo1, int32_t yo1, int32_t xo2, int32_t yo2,
+                 uint16_t color, uint8_t logic);
+void os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy, uint16_t color);
+
+/* Scroll clip region vertically by `dy` pixels (up), filling bottom with `bg`. */
+void os9_gfx_scroll_clip_up(os9_gfx_surface_t *s, uint16_t dy, uint16_t bg);
+
+/* Draw a character glyph onto a graphics surface at surface-absolute (px, py). */
+void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
+                       const os9_font_t *font, uint8_t ch,
+                       uint16_t fg, uint16_t bg,
+                       bool opaque, bool bold, bool underline);
+
+/* Render one 320-pixel RGB565 panel scanline `panel_y` (0..OS9_PANEL_H-1). */
+void os9_gfx_render_scanline(const os9_gfx_surface_t *s,
+                             const uint16_t pal16[16],
+                             const uint16_t pal256[256],
+                             uint16_t border_rgb565,
+                             uint16_t panel_y,
+                             uint16_t out[OS9_PANEL_W]);
+
+/* ---- Get/Put Buffer Manager (os9_mem OS9_BLK_VID_RAM backed) ---------- */
+
+typedef struct {
+    bool     in_use;
+    uint8_t  group;
+    uint8_t  buf_id;
+    uint8_t  sty;
+    uint8_t  bpp;
+    uint16_t width;
+    uint16_t height;
+    uint16_t stride;
+    uint32_t data_bytes;      /* allocated payload capacity in bytes       */
+    uint16_t first_blk;       /* first contiguous block in os9_mem         */
+    uint16_t num_blks;
+    uint8_t *data;
+} os9_gp_buf_t;
+
+typedef struct {
+    os9_gp_buf_t bufs[OS9_MAX_GP_BUFS];
+} os9_gp_mgr_t;
+
+void          os9_gp_init(os9_gp_mgr_t *mgr);
+os9_gp_buf_t *os9_gp_find(os9_gp_mgr_t *mgr, uint8_t group, uint8_t buf_id);
+uint8_t       os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
+                         uint8_t group, uint8_t buf_id, uint32_t byte_len,
+                         os9_gp_buf_t **out_buf);
+void          os9_gp_kill(os9_gp_mgr_t *mgr, os9_mem_t *mem,
+                          uint8_t group, uint8_t buf_id);
+void          os9_gp_kill_all(os9_gp_mgr_t *mgr, os9_mem_t *mem);
+
+uint8_t os9_gp_getblk(os9_gp_mgr_t *mgr, os9_mem_t *mem,
+                      const os9_gfx_surface_t *s,
+                      uint8_t group, uint8_t buf_id,
+                      int32_t x, int32_t y, uint16_t w, uint16_t h);
+uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
+                      uint8_t group, uint8_t buf_id,
+                      int32_t x, int32_t y, uint8_t logic);
+
+#endif /* PICO_OS9_GFX_H */

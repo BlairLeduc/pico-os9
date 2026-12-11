@@ -1,0 +1,211 @@
+/* os9_win.h — Native ARM OS-9 Level 2 Multi-Window Manager & WindInt/GrfDrv
+ * escape interpreter (/term, /w, /w1../w7; design.md §6.1, §7 M6, §8 #9).
+ *
+ * Pure C11, fixed capacities from config.h, zero malloc/free, zero SDK headers.
+ */
+#ifndef PICO_OS9_WIN_H
+#define PICO_OS9_WIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "config.h"
+#include "console_fb.h"
+#include "fm_scf.h"
+#include "os9_defs.h"
+#include "os9_gfx.h"
+#include "os9_kernel.h"
+#include "os9_mem.h"
+
+struct os9_win_mgr;
+
+/* Overlay stack entry (OWSet $1B $22 / OWEnd $1B $23). */
+typedef struct {
+    bool    active;
+    bool    saved;
+    uint8_t cw_x, cw_y, cw_w, cw_h;
+    uint8_t cx, cy;
+    uint8_t fg, bg;
+    uint8_t save_grp;
+    uint8_t save_buf;
+} os9_win_overlay_t;
+
+/* Per-window state (/term = 0, /w1../w7 = 1..7). */
+typedef struct {
+    struct os9_win_mgr *mgr;
+    uint8_t             win_id;       /* 0=/term, 1..7=/w1../w7              */
+    bool                defined;      /* true once DWSet or auto-init ran    */
+    bool                explicit_dw;  /* true if created via explicit DWSet  */
+    uint16_t            open_refs;    /* active open paths to this window    */
+
+    uint8_t             sty;          /* OS9_STY_*                           */
+    bool                is_gfx;       /* true for STy 5..8, 20..22           */
+    bool                scale_on;     /* ScaleSw ($1B $35)                   */
+    bool                dw_prot;      /* DWProtSw ($1B $36)                  */
+    bool                tchar_opaque; /* TCharSw ($1B $3C): 1=opaque bg      */
+    bool                bold;         /* BoldSw ($1B $3D)                    */
+    bool                prop;         /* PropSw ($1B $3F)                    */
+    uint8_t             logic;        /* LSet ($1B $2F): 0..3                */
+
+    /* Color & palette state. */
+    uint8_t             fg_idx;       /* 0..15 (or 0..255 in STy 21)         */
+    uint8_t             bg_idx;
+    uint8_t             border_idx;
+    uint16_t            fg_rgb565;    /* direct color for STy 22             */
+    uint16_t            bg_rgb565;
+    uint16_t            border_rgb565;
+    bool                border_rgb_custom;
+    uint8_t             coco_pal[16]; /* CoCo 3 6-bit RGB palette values     */
+    uint16_t            pal256[256];  /* 256-color RGB565 table (STy 21)     */
+
+    /* Graphics cursor / draw pointer (working-area relative, unscaled). */
+    int32_t             dp_x;
+    int32_t             dp_y;
+    int32_t             gc_x;
+    int32_t             gc_y;
+    uint8_t             gc_grp;
+    uint8_t             gc_buf;
+    uint8_t             pat_grp;
+    uint8_t             pat_buf;
+    uint8_t             font_grp;
+    uint8_t             font_buf;
+
+    /* Text working area & full window geometry (in character cells). */
+    uint8_t             full_cols;
+    uint8_t             full_rows;
+    uint8_t             cw_x;
+    uint8_t             cw_y;
+    uint8_t             cw_w;
+    uint8_t             cw_h;
+    uint8_t             gfx_cx;       /* text cursor on gfx surface (rel)    */
+    uint8_t             gfx_cy;
+
+    /* Embedded SCF device + text console + optional graphics surface. */
+    os9_scf_dev_t       scf;
+    os9_console_fb_t    text;
+    os9_gfx_surface_t   gfx;
+
+    /* Overlay stack. */
+    os9_win_overlay_t   overlays[OS9_MAX_OVERLAYS];
+    uint8_t             overlay_depth;
+
+    /* Multi-byte WindInt/GrfDrv escape state machine. */
+    uint8_t             esc_state;
+    uint8_t             esc_cmd;
+    uint8_t             esc_need;
+    uint8_t             esc_got;
+    uint8_t             esc_args[16];
+
+    /* Active GPLoad binary stream state. */
+    os9_gp_buf_t       *gpload_buf;
+    uint32_t            gpload_rem;
+    uint32_t            gpload_pos;
+
+    /* Unread background output indicator & S$Window signal. */
+    volatile bool       has_unread;
+    uint8_t             win_sig_pid;
+
+    /* Mouse signal hook (M8 Multi-Vue readiness). */
+    uint8_t             ms_sig_pid;
+    uint8_t             ms_sig_code;
+
+    /* Optional raw byte tee (e.g. host CLI stdout mirror for /term). */
+    void              (*raw_tx)(void *ctx, uint8_t ch);
+    void               *raw_tx_ctx;
+} os9_win_t;
+
+/* Live status bar telemetry supplied by platform (PicoCalc / host). */
+typedef struct {
+    uint8_t  battery_pct;    /* 0..100 (0xFF = unknown/host) */
+    bool     charging;
+    uint8_t  hour;
+    uint8_t  minute;
+    uint16_t free_kb;
+} os9_win_status_info_t;
+
+typedef struct os9_win_mgr {
+    os9_mem_t          *mem;
+    os9_kernel_t       *kernel;
+    uint8_t             default_sty;     /* default STy (e.g. OS9_STY_PC_53X32) */
+    volatile uint8_t    active_win;      /* 0..OS9_MAX_WINDOWS-1 foreground     */
+    volatile bool       status_bar;      /* 10 px bottom status bar visible     */
+    volatile bool       panel_dirty;     /* full panel redraw requested         */
+    volatile bool       status_dirty;    /* status bar 10px band needs redraw   */
+
+    uint8_t             monitor_type;    /* SS.Montr: 0=CMP, 1=RGB, 2=Mono      */
+    uint8_t             default_pal[16]; /* SS.DfPal 16-byte CoCo 3 defaults    */
+
+    os9_win_t           wins[OS9_MAX_WINDOWS];
+    os9_gp_mgr_t        gp;
+
+    /* Optional bell callback. */
+    void              (*on_bell)(void *ctx);
+    void               *bell_ctx;
+
+    /* Optional structural lock for dual-core (Core 0 writer vs Core 1 LCD). */
+    void              (*lock)(void *ctx);
+    void              (*unlock)(void *ctx);
+    void               *lock_ctx;
+} os9_win_mgr_t;
+
+/* Initialize window manager (pre-defines Window 0 /term in `default_sty`). */
+void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
+                      uint8_t default_sty);
+
+/* Set optional structural lock callbacks (e.g. RP2350 spinlock). */
+void os9_win_mgr_set_lock(os9_win_mgr_t *mgr,
+                          void (*lock)(void *ctx), void (*unlock)(void *ctx),
+                          void *ctx);
+
+/* Set optional bell callback for all windows. */
+void os9_win_mgr_set_bell(os9_win_mgr_t *mgr, void (*on_bell)(void *ctx), void *ctx);
+
+/* Access window by ID (0=/term, 1..7=/w1../w7). */
+os9_win_t *os9_win_get(os9_win_mgr_t *mgr, uint8_t win_id);
+os9_win_t *os9_win_active(os9_win_mgr_t *mgr);
+
+/* Switch foreground window (returns true if changed). */
+bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id);
+
+/* Cycle to the next defined/open window (Alt+Tab). */
+uint8_t os9_win_cycle(os9_win_mgr_t *mgr);
+
+/* Toggle or set the 10 px PicoCalc status bar. */
+void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled);
+
+/* Switch a text window's native PicoCalc font mode (Alt+F1..F4). */
+void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode);
+
+/* Allocate the first unused window 1..7 for dynamic `/w` open.
+ * Returns win_id (1..7) or 0 on exhaustion. */
+uint8_t os9_win_alloc_dynamic(os9_win_mgr_t *mgr);
+
+/* Track path open/close refcounts on a window. */
+void os9_win_on_open(os9_win_t *w);
+void os9_win_on_close(os9_win_t *w);
+
+/* Feed one OS-9 byte into window `w` (returns OS9_E_OK or OS-9 error code). */
+uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch);
+
+/* Window-specific GetStat / SetStat handlers (wired into os9_scf_dev_t). */
+uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code);
+uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
+                       os9_kernel_t *k);
+
+/* Render one panel scanline `panel_y` (0..OS9_PANEL_H-1) of the foreground
+ * window (plus optional 10 px status bar) into `out[OS9_PANEL_W]`.
+ * Acquires mgr->lock briefly if configured. */
+void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
+                                   const os9_win_status_info_t *status,
+                                   uint16_t panel_y,
+                                   uint16_t out[OS9_PANEL_W]);
+
+/* Atomically snapshot and clear dirty state for the foreground window.
+ * Sets `*out_full` if the entire panel needs redraw, `*out_status` if the
+ * status bar needs redraw, and returns a 20-bit dirty 16px-band mask for
+ * the content area (or 32-bit dirty text row mask if `*out_is_text`). */
+uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
+                               bool *out_full, bool *out_status);
+
+#endif /* PICO_OS9_WIN_H */

@@ -334,6 +334,9 @@ static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
             (void)os9_rbf_close(&pd->u.rbf, k ? &k->time : NULL);
         } else if (pd->dt_type == OS9_DT_PCF) {
             (void)os9_pcf_close(&pd->u.pcf);
+        } else if (pd->dt_type == OS9_DT_SCF && pd->u.scf.dev != NULL &&
+                   pd->u.scf.dev->on_close != NULL) {
+            pd->u.scf.dev->on_close(pd->u.scf.dev->drv_ctx);
         }
         memset(pd, 0, sizeof(*pd));
     }
@@ -384,6 +387,23 @@ static void io_open_or_create(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
     }
 
     os9_dev_entry_t *dev = &io->devs[dev_idx];
+    /* Dynamic /w allocator (cowin.asm SS.Open): rebind path to first free /w1../w7. */
+    if (io->win_mgr != NULL && dev_idx == io->dyn_w_dev_idx) {
+        if (rel[0] != '\0') {
+            memset(pd, 0, sizeof(*pd));
+            os9_sys_err(p, OS9_E_BPNAM);
+            return;
+        }
+        uint8_t wid = os9_win_alloc_dynamic(io->win_mgr);
+        if (wid == 0u || wid >= OS9_MAX_WINDOWS || io->win_dev_idx[wid] < 0) {
+            memset(pd, 0, sizeof(*pd));
+            os9_sys_err(p, OS9_E_MNF);
+            return;
+        }
+        dev_idx = io->win_dev_idx[wid];
+        dev     = &io->devs[dev_idx];
+    }
+
     pd->dev_idx = (uint8_t)dev_idx;
     pd->dt_type = dev->dt_type;
     pd->mode    = mode;
@@ -403,6 +423,9 @@ static void io_open_or_create(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
             err = OS9_E_BPNAM;
         } else {
             err = os9_scf_open(dev->fm.scf, mode, &pd->u.scf);
+            if (err == OS9_E_OK && dev->fm.scf->on_open != NULL) {
+                dev->fm.scf->on_open(dev->fm.scf->drv_ctx);
+            }
         }
         break;
 
@@ -1287,7 +1310,11 @@ static int alloc_dev_slot(os9_io_t *io, const char *name, uint8_t dt_type) {
 
 void os9_io_init(os9_io_t *io) {
     memset(io, 0, sizeof(*io));
-    io->dd_dev_idx = -1;
+    io->dd_dev_idx    = -1;
+    io->dyn_w_dev_idx = -1;
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        io->win_dev_idx[i] = -1;
+    }
     os9_rbf_cache_init(&io->rbf_cache);
     os9_pipeman_init(&io->pipeman);
     os9_scf_dev_init(&io->nil_dev, NULL, NULL, 80u, 24u, true);
@@ -1344,6 +1371,41 @@ int os9_io_register_pcf(os9_io_t *io, const char *name, os9_pcf_vol_t *vol) {
     return idx;
 }
 
+static void win_scf_on_open_cb(void *ctx) {
+    os9_win_on_open((os9_win_t *)ctx);
+}
+
+static void win_scf_on_close_cb(void *ctx) {
+    os9_win_on_close((os9_win_t *)ctx);
+}
+
+bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm) {
+    if (io == NULL || wm == NULL) return false;
+    io->win_mgr = wm;
+
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        os9_win_t *w = &wm->wins[i];
+        w->scf.on_open  = win_scf_on_open_cb;
+        w->scf.on_close = win_scf_on_close_cb;
+
+        char nm[8];
+        if (i == 0u) {
+            nm[0] = 't'; nm[1] = 'e'; nm[2] = 'r'; nm[3] = 'm'; nm[4] = '\0';
+        } else {
+            nm[0] = 'w'; nm[1] = (char)('0' + i); nm[2] = '\0';
+        }
+        int idx = os9_io_register_scf(io, nm, &w->scf);
+        if (idx < 0) return false;
+        io->win_dev_idx[i] = idx;
+    }
+
+    /* Register /w dynamic wildcard window allocator. */
+    int widx = os9_io_register_scf(io, "w", &wm->wins[0].scf);
+    if (widx < 0) return false;
+    io->dyn_w_dev_idx = widx;
+    return true;
+}
+
 void os9_io_set_default_dd(os9_io_t *io, int dev_idx) {
     if (dev_idx >= 0 && dev_idx < (int)OS9_MAX_DEVS && io->devs[dev_idx].in_use) {
         io->dd_dev_idx = dev_idx;
@@ -1378,6 +1440,9 @@ uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
         if (err != OS9_E_OK) {
             memset(pd, 0, sizeof(*pd));
             return err;
+        }
+        if (io->devs[dev_idx].fm.scf->on_open != NULL) {
+            io->devs[dev_idx].fm.scf->on_open(io->devs[dev_idx].fm.scf->drv_ctx);
         }
         p->paths[0] = pd->sys_id;
         p->paths[1] = pd->sys_id;
