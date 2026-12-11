@@ -24,9 +24,11 @@
 #define OS9_DEV_NAME_MAX 16u
 
 typedef struct {
-    bool    in_use;
-    uint8_t dt_type;                       /* OS9_DT_RBF / SCF / PIPE / PCF  */
-    char    name[OS9_DEV_NAME_MAX];        /* e.g. "h0", "sd", "term", "pipe"*/
+    bool     in_use;
+    uint8_t  dt_type;                      /* OS9_DT_RBF / SCF / PIPE / PCF  */
+    char     name[OS9_DEV_NAME_MAX];       /* e.g. "h0", "sd", "term", "pipe"*/
+    uint8_t *desc_opts;                    /* live M$Opt bytes in k->mem     */
+    uint8_t  desc_opt_len;                 /* length of M$Opt table          */
     union {
         os9_rbf_vol_t *rbf;
         os9_scf_dev_t *scf;
@@ -103,6 +105,11 @@ bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm);
 void        os9_io_set_default_dd(os9_io_t *io, int dev_idx);
 bool        os9_io_set_default_dd_by_name(os9_io_t *io, const char *dev_name);
 const char *os9_io_get_dd_target_name(const os9_io_t *io);
+
+/* Synthesize resident OS-9 Level 2 Device Descriptor modules (MT_DEVIC) for
+ * all registered devices into one shared 8 KB block in `k->moddir` so `mdir`,
+ * `xmode`, and `F$Link(Devic, ...)` see and update them. */
+bool os9_io_install_dev_descriptors(os9_io_t *io, os9_kernel_t *k);
 
 /* Initialize a root process (e.g. initial shell): opens `term_dev` on local
  * paths 0, 1, 2 and sets CWD=`cwd_path`, CXD=`cxd_path`. */

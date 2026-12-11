@@ -1461,6 +1461,9 @@ int main(void) {
     }
     log_printf("os9: /dd -> /%s\n", dd_active);
 
+    /* 5e. Publish resident OS-9 Device Descriptor modules in moddir (mdir / xmode). */
+    (void)os9_io_install_dev_descriptors(&s_io, &s_kernel);
+
     /* 6. Load /dd/cmds/shell, run /dd/startup if present, then spawn interactive shell. */
     int shell_mod = OS9_MOD_INVALID;
     uint8_t err = os9_io_load_module_file(&s_io, &s_kernel, "/dd/cmds/shell", &shell_mod);

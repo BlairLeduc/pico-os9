@@ -379,6 +379,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "pico-os9-host: failed to bind /dd to /%s\n", dd_target);
         return 1;
     }
+    (void)os9_io_install_dev_descriptors(io, k);
 
     int shell_mod = OS9_MOD_INVALID;
     err = os9_io_load_module_file(io, k, shell_path, &shell_mod);

@@ -292,6 +292,7 @@ static int test_dd_boot_and_startup(const char *img_name, os9_vm_cpu_mode_t cpu_
     CHECK(os9_io_get_dd_target_name(io) != NULL &&
           strcmp(os9_io_get_dd_target_name(io), "h0") == 0, "/dd -> h0");
     CHECK(os9_io_file_exists(io, "/dd/startup"), "/dd/startup exists");
+    CHECK(os9_io_install_dev_descriptors(io, k), "install device descriptors");
 
     int shell_mod = OS9_MOD_INVALID;
     CHECK(os9_io_load_module_file(io, k, "/dd/cmds/shell", &shell_mod) == OS9_E_OK,
@@ -317,6 +318,15 @@ static int test_dd_boot_and_startup(const char *img_name, os9_vm_cpu_mode_t cpu_
         "pwd\r",
         "chd /dd\r",
         "pwd\r",
+        "mdir\r",
+        "xmode /term\r",
+        "xmode /term pau=1\r",
+        "xmode /term\r",
+        "ident -m Term\r",
+        "xmode /dd\r",
+        "shell i=/term\r",
+        "tmode\r",
+        "ex\r",
         "ex\r",
     };
     const size_t num_cmds = sizeof(cmds) / sizeof(cmds[0]);
@@ -357,6 +367,14 @@ static int test_dd_boot_and_startup(const char *img_name, os9_vm_cpu_mode_t cpu_
           "pwd must report /dd");
     CHECK(strstr(log.buf, "/dd/CMDS") != NULL, "pxd must report /dd/CMDS");
     CHECK(strstr(log.buf, "}/h0:") != NULL, "chd /h0 must switch prompt to /h0");
+    CHECK(strstr(log.buf, "Term") != NULL && strstr(log.buf, "DD") != NULL,
+          "mdir must list Term and DD device descriptors");
+    CHECK(strstr(log.buf, "nam=Term mgr=SCF") != NULL, "xmode /term output missing");
+    CHECK(strstr(log.buf, "pau=01") != NULL, "xmode /term pau=1 did not update descriptor");
+    CHECK(strstr(log.buf, "Dev Dsc mod") != NULL && strstr(log.buf, "(Good)") != NULL &&
+          strstr(log.buf, "Edition:     $01") != NULL,
+          "ident -m Term after xmode edit must show Good CRC and Edition $01");
+    CHECK(strstr(log.buf, "Not an SCF descriptor!") != NULL, "xmode /dd check missing");
 
     os9_rbf_unmount(&vol_h0);
     free(log.buf);

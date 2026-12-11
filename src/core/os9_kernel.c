@@ -349,10 +349,12 @@ static uint8_t proc_map_module(os9_kernel_t *k, os9_proc_t *p, int mod_idx,
     }
 
     if (!already_mapped) {
-        /* Data modules, ModProt modules, and non-reentrant modules are R/W;
-         * shared reentrant code modules are write-protected R/O. */
+        /* Data modules, Device Descriptors (edited in place by `xmode`),
+         * ModProt modules, and non-reentrant modules are R/W; shared
+         * reentrant code modules are write-protected R/O. */
         uint8_t prot = OS9_DAT_PROT_RO;
-        if ((e->type_lang & OS9_TYPE_MASK) == OS9_MT_DATA ||
+        if ((e->type_lang & OS9_TYPE_MASK) == OS9_MT_DATA  ||
+            (e->type_lang & OS9_TYPE_MASK) == OS9_MT_DEVIC ||
             (e->attr_rev & OS9_MA_MODPROT) != 0u ||
             (e->attr_rev & OS9_MA_REENT) == 0u) {
             prot = OS9_DAT_PROT_RW;

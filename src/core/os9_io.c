@@ -349,6 +349,247 @@ static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
     }
 }
 
+/* ---- OS-9 Device Descriptor Module Synthesis (mdir / xmode) ----------- */
+
+/* Sync live SCF device defaults from its resident OS-9 Device Descriptor
+ * module (if installed) so changes made via `xmode` take effect on open. */
+static void sync_scf_from_desc(os9_dev_entry_t *dev) {
+    if (dev == NULL || dev->dt_type != OS9_DT_SCF || dev->fm.scf == NULL ||
+        dev->desc_opts == NULL || dev->desc_opt_len == 0u) {
+        return;
+    }
+    os9_scf_dev_t *scf = dev->fm.scf;
+    uint8_t old_par = scf->default_opts[OS9_SCF_PAR];
+    uint8_t old_bau = scf->default_opts[OS9_SCF_BAU];
+    uint8_t copy_n  = (dev->desc_opt_len < OS9_SCF_OPTCNT)
+                          ? dev->desc_opt_len
+                          : (uint8_t)OS9_SCF_OPTCNT;
+    memcpy(scf->default_opts, dev->desc_opts, copy_n);
+    scf->default_opts[OS9_SCF_DTP] = OS9_DT_SCF;
+    scf->int_char = scf->default_opts[OS9_SCF_INT];
+    scf->qut_char = scf->default_opts[OS9_SCF_QUT];
+    if ((scf->default_opts[OS9_SCF_PAR] != old_par ||
+         scf->default_opts[OS9_SCF_BAU] != old_bau) &&
+        scf->on_comst != NULL) {
+        scf->on_comst(scf->drv_ctx,
+                      scf->default_opts[OS9_SCF_PAR],
+                      scf->default_opts[OS9_SCF_BAU]);
+    }
+}
+
+static size_t write_hibit_name(uint8_t *dst, const char *src, bool os9_case) {
+    size_t n = strlen(src);
+    if (n == 0u) return 0u;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)src[i];
+        if (os9_case) {
+            if (n <= 2u || i == 0u) {
+                if (c >= 'a' && c <= 'z') c = (uint8_t)(c - ('a' - 'A'));
+            } else {
+                if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + ('a' - 'A'));
+            }
+        }
+        if (i + 1u == n) {
+            c |= 0x80u;
+        }
+        dst[i] = c;
+    }
+    return n;
+}
+
+static const os9_win_t *find_win_for_dev(const os9_io_t *io, int dev_idx) {
+    if (io == NULL || io->win_mgr == NULL) return NULL;
+    if (dev_idx == io->dyn_w_dev_idx) {
+        return os9_win_get(io->win_mgr, 0u);
+    }
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        if (io->win_dev_idx[i] == dev_idx) {
+            return os9_win_get(io->win_mgr, (uint8_t)i);
+        }
+    }
+    return NULL;
+}
+
+static size_t build_dev_descriptor(const os9_io_t *io, int dev_idx,
+                                   uint8_t *out, size_t cap,
+                                   uint8_t *out_opt_len) {
+    const os9_dev_entry_t *dev = &io->devs[dev_idx];
+    const os9_win_t       *win = find_win_for_dev(io, dev_idx);
+
+    const char *fmgr = "SCF";
+    const char *drvr = "Null";
+    uint8_t     mode = OS9_MODE_UPDAT;
+    uint8_t     opt_len = 0u;
+    uint8_t     opts[36];
+    memset(opts, 0, sizeof(opts));
+
+    switch (dev->dt_type) {
+    case OS9_DT_SCF:
+        fmgr = "SCF";
+        if (win != NULL) {
+            drvr    = "VTIO";
+            opt_len = 36u; /* $12..$35: full CoCo 3 WindInt/xmode option block */
+        } else if (dev->fm.scf != NULL && !dev->fm.scf->is_null) {
+            drvr    = "ACIA";
+            opt_len = (uint8_t)OS9_SCF_OPTCNT;
+        } else {
+            drvr    = "Null";
+            opt_len = (uint8_t)OS9_SCF_OPTCNT;
+        }
+        if (dev->fm.scf != NULL) {
+            memcpy(opts, dev->fm.scf->default_opts, OS9_SCF_OPTCNT);
+            if (win != NULL) {
+                opts[26] = (uint8_t)(dev->fm.scf->cols > 255u ? 255u : dev->fm.scf->cols);
+                opts[27] = (uint8_t)(dev->fm.scf->rows > 255u ? 255u : dev->fm.scf->rows);
+                opts[28] = win->win_id;
+                opts[29] = 0u;
+                opts[30] = win->sty;
+                opts[31] = 0u;
+                opts[32] = 0u;
+                opts[33] = win->fg_idx;
+                opts[34] = win->bg_idx;
+                opts[35] = win->border_idx;
+            }
+        }
+        opts[0] = OS9_DT_SCF;
+        break;
+
+    case OS9_DT_RBF:
+        fmgr    = "RBF";
+        drvr    = ascii_ieq_n("r0", dev->name, strlen(dev->name)) ? "RAMMer" : "RBFDrv";
+        mode    = 0xBFu; /* OS-9 RBF default mode: DIR/EXEC/READ/WRITE */
+        opt_len = 20u;
+        opts[0] = OS9_DT_RBF;
+        if (dev->fm.rbf != NULL) {
+            opts[1] = dev->fm.rbf->drive_num;
+        }
+        opts[3] = 0x80u; /* hard/RAM disk flag */
+        break;
+
+    case OS9_DT_PCF:
+        fmgr    = "PCF";
+        drvr    = "SDDrv";
+        mode    = 0xBFu;
+        opt_len = 20u;
+        opts[0] = OS9_DT_PCF;
+        break;
+
+    case OS9_DT_PIPE:
+        fmgr    = "PipeMan";
+        drvr    = "Piper";
+        mode    = OS9_MODE_UPDAT;
+        opt_len = 1u;
+        opts[0] = OS9_DT_PIPE;
+        break;
+
+    default:
+        return 0u;
+    }
+
+    size_t name_len = strlen(dev->name);
+    size_t fmgr_len = strlen(fmgr);
+    size_t drvr_len = strlen(drvr);
+    size_t name_off = 0x12u + (size_t)opt_len;
+    size_t fmgr_off = name_off + name_len + 1u; /* +1 edition byte after name */
+    size_t drvr_off = fmgr_off + fmgr_len;
+    size_t mod_len  = drvr_off + drvr_len + 3u; /* +3 trailing CRC-24 */
+    if (mod_len > cap || mod_len > 128u) {
+        return 0u;
+    }
+
+    memset(out, 0, mod_len);
+    out[0] = OS9_M_ID1;
+    out[1] = OS9_M_ID2;
+    os9_put_be16(&out[OS9_M_SIZE], (uint16_t)mod_len);
+    os9_put_be16(&out[OS9_M_NAME], (uint16_t)name_off);
+    out[OS9_M_TYPE] = (uint8_t)(OS9_MT_DEVIC | OS9_ML_OBJCT);
+    out[OS9_M_REVS] = (uint8_t)(OS9_MA_REENT | 0x01u);
+    uint8_t par = 0xFFu;
+    for (unsigned j = 0; j < 8u; j++) {
+        par ^= out[j];
+    }
+    out[OS9_M_PARITY] = par;
+
+    os9_put_be16(&out[0x09u], (uint16_t)fmgr_off); /* M$FMgr */
+    os9_put_be16(&out[0x0Bu], (uint16_t)drvr_off); /* M$PDev */
+    out[0x0Du] = mode;                             /* M$Mode */
+    out[0x0Eu] = 0u;                               /* M$Port (3 B) */
+    out[0x0Fu] = 0u;
+    out[0x10u] = 0u;
+    out[0x11u] = opt_len;                          /* M$Opt  */
+    memcpy(&out[0x12u], opts, opt_len);
+
+    (void)write_hibit_name(&out[name_off], dev->name, true);
+    out[name_off + name_len] = 1u; /* Edition #1 (read by `ident -m`) */
+    (void)write_hibit_name(&out[fmgr_off], fmgr, false);
+    (void)write_hibit_name(&out[drvr_off], drvr, false);
+
+    uint8_t crc[3] = { 0xFFu, 0xFFu, 0xFFu };
+    os9_crc_update(crc, out, mod_len - 3u);
+    out[mod_len - 3u] = (uint8_t)~crc[0];
+    out[mod_len - 2u] = (uint8_t)~crc[1];
+    out[mod_len - 1u] = (uint8_t)~crc[2];
+
+    if (out_opt_len != NULL) {
+        *out_opt_len = opt_len;
+    }
+    return mod_len;
+}
+
+bool os9_io_install_dev_descriptors(os9_io_t *io, os9_kernel_t *k) {
+    if (io == NULL || k == NULL) {
+        return false;
+    }
+
+    /* Stage concatenated descriptors in one temporary 8 KB RAM block (zero stack/BSS). */
+    uint16_t tmp_blk = os9_mem_alloc_contig(&k->mem, 1u, OS9_BLK_RAM_IN_USE, false);
+    if (tmp_blk == OS9_DAT_FREE) {
+        return false;
+    }
+    uint8_t *buf  = os9_mem_ptr(&k->mem, tmp_blk);
+    size_t   used = 0u;
+    uint8_t  opt_lens[OS9_MAX_DEVS];
+    memset(opt_lens, 0, sizeof(opt_lens));
+
+    for (unsigned i = 0; i < OS9_MAX_DEVS; i++) {
+        if (!io->devs[i].in_use) continue;
+        size_t n = build_dev_descriptor(io, (int)i, buf + used,
+                                        OS9_BLOCK_SIZE - used, &opt_lens[i]);
+        if (n > 0u) {
+            used += n;
+        }
+    }
+
+    bool ok = false;
+    if (used > 0u) {
+        int primary = OS9_MOD_INVALID;
+        uint8_t err = os9_mod_load_buffer(&k->moddir, &k->mem, buf, used, true, &primary);
+        ok = (err == OS9_E_OK || err == OS9_E_KWNMOD);
+    }
+    os9_mem_release(&k->mem, tmp_blk);
+    if (!ok) {
+        return false;
+    }
+
+    /* Bind each device entry's live `desc_opts` pointer directly into the loaded
+     * resident descriptor module so `xmode` edits take effect automatically. */
+    for (unsigned i = 0; i < OS9_MAX_DEVS; i++) {
+        if (!io->devs[i].in_use || opt_lens[i] == 0u) continue;
+        size_t nlen = strlen(io->devs[i].name);
+        int midx = os9_mod_find(&k->moddir, (const uint8_t *)io->devs[i].name,
+                                (uint8_t)nlen, OS9_MT_DEVIC);
+        if (midx != OS9_MOD_INVALID) {
+            const os9_mod_entry_t *e = &k->moddir.entries[midx];
+            if (e->n_blocks == 1u &&
+                (uint32_t)e->offset + 0x12u + (uint32_t)opt_lens[i] <= OS9_BLOCK_SIZE) {
+                io->devs[i].desc_opts    = os9_mem_ptr(&k->mem, e->blocks[0]) + e->offset + 0x12u;
+                io->devs[i].desc_opt_len = opt_lens[i];
+            }
+        }
+    }
+    return true;
+}
+
 /* ---- Core I$* Syscall Handlers ---------------------------------------- */
 
 static void io_open_or_create(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
@@ -425,6 +666,7 @@ static void io_open_or_create(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
         if (rel[0] != '\0') {
             err = OS9_E_BPNAM;
         } else {
+            sync_scf_from_desc(dev);
             err = os9_scf_open(dev->fm.scf, mode, &pd->u.scf);
             if (err == OS9_E_OK && dev->fm.scf->on_open != NULL) {
                 dev->fm.scf->on_open(dev->fm.scf->drv_ctx);
@@ -1574,6 +1816,7 @@ uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
         pd->dt_type  = OS9_DT_SCF;
         pd->mode     = OS9_MODE_UPDAT;
         pd->refcount = 3u;
+        sync_scf_from_desc(&io->devs[dev_idx]);
         uint8_t err = os9_scf_open(io->devs[dev_idx].fm.scf, OS9_MODE_UPDAT, &pd->u.scf);
         if (err != OS9_E_OK) {
             memset(pd, 0, sizeof(*pd));
