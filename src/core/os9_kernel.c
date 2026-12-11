@@ -540,7 +540,11 @@ static void detach_child_from_parent(os9_kernel_t *k, os9_proc_t *parent,
 }
 
 static void proc_exit(os9_kernel_t *k, os9_proc_t *p, uint8_t exit_status) {
-    /* 0. Clean up any per-process F$TimAlm and F$VIRQ entries owned by this PID. */
+    /* 0. Clean up any alarms/VIRQs owned by or targeting this exiting PID. */
+    if (k->alarm_pid_sig != 0u && k->alarm_pid_sig != 1u &&
+        k->alarm_pid_sig != 0xFFFFu && (uint8_t)(k->alarm_pid_sig >> 8) == p->pid) {
+        k->alarm_pid_sig = 0u;
+    }
     for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
         if (k->timalms[i].active && k->timalms[i].pid == p->pid) {
             k->timalms[i].active = false;
@@ -1684,10 +1688,21 @@ static void sys_timalm(os9_kernel_t *k, os9_proc_t *p) {
             os9_sys_err(p, OS9_E_TBLFUL);
             return;
         }
-        k->next_timalm_id++;
-        if (k->next_timalm_id == 0u) {
-            k->next_timalm_id = 1u;
+        /* Allocate a unique non-zero ID that does not collide with active alarms. */
+        uint16_t cand = k->next_timalm_id;
+        for (unsigned tries = 0; tries < 65535u; tries++) {
+            cand++;
+            if (cand == 0u) cand = 1u;
+            bool in_use = false;
+            for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
+                if (k->timalms[i].active && k->timalms[i].id == cand) {
+                    in_use = true;
+                    break;
+                }
+            }
+            if (!in_use) break;
         }
+        k->next_timalm_id = cand;
         k->timalms[free_idx].active       = true;
         k->timalms[free_idx].cyclic       = (op == 2u);
         k->timalms[free_idx].pid          = p->pid;
@@ -1734,14 +1749,24 @@ static void sys_virq(os9_kernel_t *k, os9_proc_t *p) {
         return;
     }
 
-    int free_idx = -1;
+    /* If this (pid, pkt_addr) is already installed, update Vi.Cnt in place. */
+    int target_idx = -1;
     for (unsigned i = 0; i < OS9_MAX_VIRQS; i++) {
-        if (!k->virqs[i].active) {
-            free_idx = (int)i;
+        if (k->virqs[i].active && k->virqs[i].pid == p->pid &&
+            k->virqs[i].pkt_addr == pkt_addr) {
+            target_idx = (int)i;
             break;
         }
     }
-    if (free_idx < 0) {
+    if (target_idx < 0) {
+        for (unsigned i = 0; i < OS9_MAX_VIRQS; i++) {
+            if (!k->virqs[i].active) {
+                target_idx = (int)i;
+                break;
+            }
+        }
+    }
+    if (target_idx < 0) {
         os9_sys_err(p, OS9_E_POLL);
         return;
     }
@@ -1752,9 +1777,9 @@ static void sys_virq(os9_kernel_t *k, os9_proc_t *p) {
         return;
     }
 
-    k->virqs[free_idx].active   = true;
-    k->virqs[free_idx].pid      = p->pid;
-    k->virqs[free_idx].pkt_addr = pkt_addr;
+    k->virqs[target_idx].active   = true;
+    k->virqs[target_idx].pid      = p->pid;
+    k->virqs[target_idx].pkt_addr = pkt_addr;
     os9_sys_ok(p);
 }
 

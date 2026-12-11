@@ -18,7 +18,7 @@
 #include "config.h"
 
 typedef struct {
-    uint16_t freq_hz;       /* 20..16000 Hz (0 = silence)                 */
+    uint32_t phase_inc;     /* precomputed (freq_hz << 32) / sample_rate  */
     uint8_t  vol;           /* 0..63 (CoCo 3 6-bit volume)                */
     uint8_t  decay;         /* 0 = sustained (SS.Tone), 1 = bell chime    */
     uint32_t samples;       /* total output frames at synth sample_rate   */
@@ -26,6 +26,7 @@ typedef struct {
 
 typedef struct {
     uint32_t sample_rate;
+    uint32_t tail_len;      /* precomputed sample_rate / 300 (3 ms fade)  */
 
     /* Lock-free SPSC command ring (Core 0 producer -> DMA IRQ consumer). */
     os9_audio_cmd_t   queue[OS9_TONE_QUEUE_LEN];

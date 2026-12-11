@@ -32,6 +32,7 @@ static inline int32_t vol_to_amp(uint8_t vol) {
 void os9_audio_init(os9_audio_synth_t *s, uint32_t sample_rate) {
     memset(s, 0, sizeof(*s));
     s->sample_rate = (sample_rate > 0u) ? sample_rate : 36621u;
+    s->tail_len    = s->sample_rate / 300u;
 }
 
 uint16_t os9_audio_tone_freq_hz(uint16_t pitch) {
@@ -74,10 +75,10 @@ bool os9_audio_push_tone(os9_audio_synth_t *s, uint8_t vol, uint8_t dur_ticks,
     if (samples == 0u) samples = 1u;
 
     os9_audio_cmd_t cmd = {
-        .freq_hz = hz,
-        .vol     = vol,
-        .decay   = 0u,
-        .samples = samples,
+        .phase_inc = (uint32_t)(((uint64_t)hz << 32) / s->sample_rate),
+        .vol       = vol,
+        .decay     = 0u,
+        .samples   = samples,
     };
     if (push_cmd(s, &cmd)) {
         s->tones_queued++;
@@ -88,15 +89,16 @@ bool os9_audio_push_tone(os9_audio_synth_t *s, uint8_t vol, uint8_t dur_ticks,
 
 bool os9_audio_push_bell(os9_audio_synth_t *s) {
     if (s == NULL) return false;
-    /* NormBell in snddrv_cc3.asm: pitch=4000 (~1,128 Hz), vol=62, ~110 ms decay. */
+    /* NormBell in snddrv_cc3.asm: pitch=4000 (~1,128 Hz), soft vol=52, ~110 ms decay. */
     uint32_t samples = (s->sample_rate * 110u) / 1000u;
     if (samples == 0u) samples = 1u;
+    uint16_t hz = os9_audio_tone_freq_hz(4000u);
 
     os9_audio_cmd_t cmd = {
-        .freq_hz = os9_audio_tone_freq_hz(4000u),
-        .vol     = 52u,
-        .decay   = 1u,
-        .samples = samples,
+        .phase_inc = (uint32_t)(((uint64_t)hz << 32) / s->sample_rate),
+        .vol       = 52u,
+        .decay     = 1u,
+        .samples   = samples,
     };
     if (push_cmd(s, &cmd)) {
         s->bells_queued++;
@@ -118,7 +120,7 @@ static inline void OS9_HOT1(synth_pop_next)(os9_audio_synth_t *s) {
 
     s->active        = true;
     s->phase         = 0u;
-    s->phase_inc     = (uint32_t)(((uint64_t)cmd.freq_hz << 32) / s->sample_rate);
+    s->phase_inc     = cmd.phase_inc;
     s->samples_rem   = cmd.samples;
     s->samples_total = (cmd.samples > 0u) ? cmd.samples : 1u;
     s->peak_amp      = vol_to_amp(cmd.vol);
@@ -140,7 +142,7 @@ static inline int16_t OS9_HOT1(synth_next_sample)(os9_audio_synth_t *s) {
             target_amp = (int32_t)(((uint32_t)s->peak_amp * ((frac * frac) >> 8)) >> 8);
         } else {
             /* Short 3 ms fade-out tail on sustained tones to eliminate click. */
-            uint32_t tail_len = s->sample_rate / 300u;
+            uint32_t tail_len = s->tail_len;
             if (tail_len > 0u && s->samples_rem < tail_len) {
                 target_amp = (int32_t)(((uint32_t)s->peak_amp * s->samples_rem) / tail_len);
             } else {

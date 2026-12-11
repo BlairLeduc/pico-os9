@@ -850,15 +850,34 @@ static bool io_write_common(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
     }
 
     if (pd->dt_type == OS9_DT_SCF) {
-        uint16_t put = 0u;
-        uint8_t  err = os9_scf_write(&pd->u.scf, p, buf_addr, req, line_mode, &put);
-        if (err == OS9_E_OK) {
-            p->vm.cpu.y = put;
-            os9_sys_ok(p);
-        } else {
-            os9_sys_err(p, err);
+        uint16_t done = 0u;
+        uint8_t  err  = OS9_E_OK;
+        os9_scf_step_t st = os9_scf_write_step(&pd->u.scf, p, buf_addr, req,
+                                               line_mode, &done, &err);
+        if (st == OS9_SCF_STEP_DONE) {
+            if (err == OS9_E_OK) {
+                p->vm.cpu.y = done;
+                os9_sys_ok(p);
+            } else {
+                os9_sys_err(p, err);
+            }
+            return true;
         }
-        return true;
+        int slot = proc_slot_index(k, p);
+        if (slot < 0) {
+            os9_sys_err(p, OS9_E_WRITE);
+            return true;
+        }
+        os9_io_wait_t *w = &io->waits[slot];
+        w->active    = true;
+        w->sys_path  = pd->sys_id;
+        w->is_write  = true;
+        w->line_mode = line_mode;
+        w->buf_addr  = buf_addr;
+        w->req       = req;
+        w->done      = done;
+        p->state     = OS9_PROC_WAIT_IO;
+        return false;
     }
 
     if (pd->dt_type == OS9_DT_PIPE) {
@@ -1536,6 +1555,35 @@ void os9_io_scf_feed_eof(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev) {
     os9_scf_push_eof(dev);
     if (k != NULL) {
         pump_scf_waiters(io, k, dev);
+    }
+}
+
+void os9_io_scf_pump_tx(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev) {
+    if (io == NULL || k == NULL || dev == NULL) return;
+    for (unsigned i = 0; i < OS9_MAX_PROCS; i++) {
+        os9_io_wait_t *w = &io->waits[i];
+        if (!w->active || !w->is_write) {
+            continue;
+        }
+        os9_proc_t *p = &k->procs[i];
+        if (p->state != OS9_PROC_WAIT_IO) {
+            w->active = false;
+            continue;
+        }
+        os9_path_t *pd = get_sys_path(io, w->sys_path);
+        if (pd == NULL || pd->dt_type != OS9_DT_SCF || pd->u.scf.dev != dev) {
+            continue;
+        }
+        uint8_t err = OS9_E_OK;
+        os9_scf_step_t st = os9_scf_write_step(&pd->u.scf, p, w->buf_addr,
+                                               w->req, w->line_mode,
+                                               &w->done, &err);
+        if (st == OS9_SCF_STEP_DONE) {
+            finish_waiter(p, w, err);
+        }
+        if (dev->tx_ready != NULL && !dev->tx_ready(dev->tx_ctx)) {
+            break;
+        }
     }
 }
 

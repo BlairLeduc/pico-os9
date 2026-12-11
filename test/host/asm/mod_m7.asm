@@ -15,6 +15,9 @@ alm_pkt equ     $10             ; 6 bytes
 get_pkt equ     $18             ; 6 bytes
 vrq_pkt equ     $20             ; 5 bytes (Vi.Cnt, Vi.Rst, Vi.Stat)
 bel_buf equ     $28             ; 1 byte
+opt_buf equ     $30             ; 32 bytes (SS.Opt)
+vrq_arr equ     $60             ; 17 x 5 = 85 bytes for E$Poll table-full test
+tmp_cnt equ     $07             ; loop counter
 
 start   clr     sig_cnt,u
         clr     sig_lst,u
@@ -166,17 +169,62 @@ cyc_lp  ldx     #0
         cmpa    #3
         lbne    fail16
 
+        * 2e. F$TimAlm table-full (16 slots -> 17th returns E$TblFul=193) + delete-all (A=0,X=0)
+        lda     #16
+        sta     tmp_cnt,u
+ta_fill lda     #1
+        ldb     #52
+        ldx     #5000
+        os9     $26             ; F$TimAlm
+        lbcs    fail33
+        dec     tmp_cnt,u
+        bne     ta_fill
+        * 17th must fail with E$TblFul (193)
+        lda     #1
+        ldb     #52
+        ldx     #5000
+        os9     $26
+        lbcc    fail33
+        cmpb    #193
+        lbne    fail33
+        * Delete all (A=0, X=0) -> next install must succeed, then delete-all again
+        lda     #0
+        ldx     #0
+        os9     $26
+        lbcs    fail34
+        lda     #1
+        ldb     #52
+        ldx     #5000
+        os9     $26
+        lbcs    fail34
+        lda     #0
+        ldx     #0
+        os9     $26
+        lbcs    fail34
+
         * ---- 3. F$VIRQ ($27) ----
         * 3a. One-shot VIRQ: Vi.Cnt=4, Vi.Rst=0, Vi.Stat=0
+        *     Also test duplicate install updates Vi.Cnt in place (no double decrement!)
         ldd     #0
         std     vrq_pkt+2,u
         clr     vrq_pkt+4,u
         ldx     #1              ; non-zero = install
-        ldd     #4              ; 4 ticks
+        ldd     #2              ; initial 2 ticks
         leay    vrq_pkt,u
         os9     $27             ; F$VIRQ
         lbcs    fail17
-        ldx     #6              ; sleep 5 ticks
+        * Re-install same packet with 4 ticks (updates in place)
+        ldx     #1
+        ldd     #4
+        leay    vrq_pkt,u
+        os9     $27
+        lbcs    fail17
+        ldx     #3              ; sleep 2 ticks -> Vi.Cnt must still be >0 (2, not 0!)
+        os9     $0A
+        lda     vrq_pkt+4,u
+        anda    #$01
+        lbne    fail18
+        ldx     #4              ; sleep 3 more ticks -> triggers & auto-deletes
         os9     $0A
         lda     vrq_pkt+4,u
         anda    #$01
@@ -220,6 +268,37 @@ cyc_lp  ldx     #0
         anda    #$01
         lbne    fail23
 
+        * 3c. F$VIRQ table-full (16 slots -> 17th returns E$Poll=202), then delete all 16
+        lda     #16
+        sta     tmp_cnt,u
+        leay    vrq_arr,u
+vq_fill clr     4,y
+        ldx     #1
+        ldd     #5000
+        os9     $27
+        lbcs    fail35
+        leay    5,y
+        dec     tmp_cnt,u
+        bne     vq_fill
+        * 17th must fail with E$Poll (202)
+        clr     4,y
+        ldx     #1
+        ldd     #5000
+        os9     $27
+        lbcc    fail35
+        cmpb    #202
+        lbne    fail35
+        * Clean up all 16 VIRQs
+        lda     #16
+        sta     tmp_cnt,u
+        leay    vrq_arr,u
+vq_del  ldx     #0
+        os9     $27
+        lbcs    fail35
+        leay    5,y
+        dec     tmp_cnt,u
+        bne     vq_del
+
         * ---- 4. SS.Tone ($98) & BEL ($07) on path 1 (/term) ----
         * 4a. Invalid pitch Y=0 -> E$IllArg (187)
         lda     #1
@@ -252,6 +331,25 @@ cyc_lp  ldx     #0
         cmpx    #$3F05
         lbne    fail27
 
+        * 4c2. Early-signal wakeup during SS.Tone must ALSO preserve X == $3F14!
+        clr     sig_lst,u
+        lda     #1              ; one-shot TimAlm after 2 ticks -> sig 55
+        ldb     #55
+        ldx     #2
+        os9     $26
+        lbcs    fail36
+        lda     #1
+        ldb     #$98            ; SS.Tone for 20 ticks ($14), interrupted at tick 2
+        ldx     #$3F14
+        ldy     #3840
+        os9     $8E
+        lbcs    fail36
+        cmpx    #$3F14
+        lbne    fail36
+        lda     sig_lst,u
+        cmpa    #55
+        lbne    fail36
+
         * 4d. Write BEL ($07) to path 1 (/term)
         lda     #$07
         sta     bel_buf,u
@@ -261,7 +359,7 @@ cyc_lp  ldx     #0
         os9     $8A             ; I$Write
         lbcs    fail28
 
-        * ---- 5. /t1 SS.ComSt ($28) GetStat / SetStat ----
+        * ---- 5. /t1 SS.ComSt ($28) & SS.Opt ($00) baud/parity updates ----
         lda     #$03            ; UPDAT.
         leax    s_t1,pcr
         os9     $84             ; I$Open
@@ -286,9 +384,49 @@ cyc_lp  ldx     #0
         tstb
         lbne    fail31
 
+        * GetStat SS.Opt -> change PD.PAR ($14) = $20 (Odd), PD.BAU ($15) = $07 (19200) -> SetStat SS.Opt
+        lda     t1_path,u
+        ldb     #$00            ; SS.Opt
+        leax    opt_buf,u
+        os9     $8D             ; I$GetStt
+        lbcs    fail37
+        lda     #$20
+        sta     opt_buf+$14,u
+        lda     #$07
+        sta     opt_buf+$15,u
+        lda     t1_path,u
+        ldb     #$00            ; SS.Opt
+        leax    opt_buf,u
+        os9     $8E             ; I$SetStt (must invoke on_comst!)
+        lbcs    fail37
+
         lda     t1_path,u
         os9     $8F             ; I$Close
         lbcs    fail32
+
+        * ---- 6. Leave active F$Alarm, F$TimAlm & F$VIRQ on exit to verify proc_exit cleanup ----
+        lda     #126
+        sta     alm_pkt+0,u
+        lda     #12
+        sta     alm_pkt+1,u
+        lda     #31
+        sta     alm_pkt+2,u
+        lda     #23
+        sta     alm_pkt+3,u
+        lda     #59
+        sta     alm_pkt+4,u
+        lda     my_pid,u
+        ldb     #60
+        leax    alm_pkt,u
+        os9     $1E             ; F$Alarm for own PID
+        lda     #1
+        ldb     #61
+        ldx     #5000
+        os9     $26             ; F$TimAlm
+        ldx     #1
+        ldd     #5000
+        leay    vrq_pkt,u
+        os9     $27             ; F$VIRQ
 
         * All checks passed!
         clrb
@@ -303,68 +441,78 @@ s_t1    fcc     "/t1"
         fcb     $0D
 
 fail01  ldb     #1
-        bra     die
+        lbra    die
 fail02  ldb     #2
-        bra     die
+        lbra    die
 fail03  ldb     #3
-        bra     die
+        lbra    die
 fail04  ldb     #4
-        bra     die
+        lbra    die
 fail05  ldb     #5
-        bra     die
+        lbra    die
 fail06  ldb     #6
-        bra     die
+        lbra    die
 fail07  ldb     #7
-        bra     die
+        lbra    die
 fail08  ldb     #8
-        bra     die
+        lbra    die
 fail09  ldb     #9
-        bra     die
+        lbra    die
 fail10  ldb     #10
-        bra     die
+        lbra    die
 fail11  ldb     #11
-        bra     die
+        lbra    die
 fail12  ldb     #12
-        bra     die
+        lbra    die
 fail13  ldb     #13
-        bra     die
+        lbra    die
 fail14  ldb     #14
-        bra     die
+        lbra    die
 fail15  ldb     #15
-        bra     die
+        lbra    die
 fail16  ldb     #16
-        bra     die
+        lbra    die
 fail17  ldb     #17
-        bra     die
+        lbra    die
 fail18  ldb     #18
-        bra     die
+        lbra    die
 fail19  ldb     #19
-        bra     die
+        lbra    die
 fail20  ldb     #20
-        bra     die
+        lbra    die
 fail21  ldb     #21
-        bra     die
+        lbra    die
 fail22  ldb     #22
-        bra     die
+        lbra    die
 fail23  ldb     #23
-        bra     die
+        lbra    die
 fail24  ldb     #24
-        bra     die
+        lbra    die
 fail25  ldb     #25
-        bra     die
+        lbra    die
 fail26  ldb     #26
-        bra     die
+        lbra    die
 fail27  ldb     #27
-        bra     die
+        lbra    die
 fail28  ldb     #28
-        bra     die
+        lbra    die
 fail29  ldb     #29
-        bra     die
+        lbra    die
 fail30  ldb     #30
-        bra     die
+        lbra    die
 fail31  ldb     #31
-        bra     die
+        lbra    die
 fail32  ldb     #32
+        lbra    die
+fail33  ldb     #33
+        lbra    die
+fail34  ldb     #34
+        lbra    die
+fail35  ldb     #35
+        lbra    die
+fail36  ldb     #36
+        lbra    die
+fail37  ldb     #37
 die     os9     $06
 
         emod

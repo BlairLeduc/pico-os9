@@ -98,6 +98,37 @@ static int test_audio_synth(void) {
         CHECK(lo == hi && lo <= 4095u, "12-bit PWM out of range: %u/%u", lo, hi);
     }
 
+    /* Bell decay envelope monotonicity (early peak > late peak, returns to 0). */
+    os9_audio_init(&synth, 36621u);
+    CHECK(os9_audio_push_bell(&synth), "bell decay push");
+    int16_t bell_pcm[4800]; /* ~131 ms (> 110 ms bell duration) */
+    os9_audio_render_i16(&synth, bell_pcm, 4800u);
+    int32_t peak_early = 0, peak_mid = 0, peak_late = 0;
+    for (size_t i = 100u; i < 1000u; i++) {
+        int32_t v = bell_pcm[i] < 0 ? -bell_pcm[i] : bell_pcm[i];
+        if (v > peak_early) peak_early = v;
+    }
+    for (size_t i = 1800u; i < 2700u; i++) {
+        int32_t v = bell_pcm[i] < 0 ? -bell_pcm[i] : bell_pcm[i];
+        if (v > peak_mid) peak_mid = v;
+    }
+    for (size_t i = 3200u; i < 3900u; i++) {
+        int32_t v = bell_pcm[i] < 0 ? -bell_pcm[i] : bell_pcm[i];
+        if (v > peak_late) peak_late = v;
+    }
+    CHECK(peak_early > peak_mid && peak_mid > peak_late && peak_late > 0,
+          "bell decay not monotonic: early=%d mid=%d late=%d",
+          peak_early, peak_mid, peak_late);
+    CHECK(bell_pcm[4799] == 0, "bell tail not silent: %d", bell_pcm[4799]);
+
+    /* Queue-full drop tracking (OS9_TONE_QUEUE_LEN capacity). */
+    os9_audio_init(&synth, 36621u);
+    for (unsigned i = 0; i < OS9_TONE_QUEUE_LEN; i++) {
+        CHECK(os9_audio_push_tone(&synth, 40u, 2u, 3840u), "queue fill %u", i);
+    }
+    CHECK(!os9_audio_push_tone(&synth, 40u, 2u, 3840u), "17th tone must drop");
+    CHECK(synth.queue_drops == 1u, "queue_drops expected 1, got %u", synth.queue_drops);
+
     /* SCF baud/format decoder unit check. */
     CHECK(os9_scf_baud_hz(OS9_BAU_110) == 110u,       "110 baud");
     CHECK(os9_scf_baud_hz(OS9_BAU_9600) == 9600u,     "9600 baud");
@@ -106,6 +137,81 @@ static int test_audio_synth(void) {
     os9_scf_decode_format(OS9_PAR_EVEN, OS9_BAU_9600 | OS9_BAU_WORD7 | OS9_BAU_STOP2,
                           &db, &sb, &par);
     CHECK(db == 7u && sb == 2u && par == 2u, "format decode 7E2 got %u/%u/%u", db, sb, par);
+    return 0;
+}
+
+/* ---- Part 1b: Non-Blocking SCF TX Back-Pressure (H1) ------------------ */
+
+typedef struct {
+    uint8_t  ring[8];
+    unsigned count;
+    uint8_t  out[64];
+    unsigned out_len;
+} bp_tx_t;
+
+static bool bp_tx_ready(void *ctx) {
+    return ((bp_tx_t *)ctx)->count < 8u;
+}
+
+static void bp_tx_byte(void *ctx, uint8_t ch) {
+    bp_tx_t *b = (bp_tx_t *)ctx;
+    if (b->count < 8u) {
+        b->ring[b->count++] = ch;
+    }
+}
+
+static void bp_drain(bp_tx_t *b) {
+    for (unsigned i = 0; i < b->count; i++) {
+        if (b->out_len < sizeof(b->out)) {
+            b->out[b->out_len++] = b->ring[i];
+        }
+    }
+    b->count = 0u;
+}
+
+static int test_scf_tx_backpressure(void) {
+    static uint8_t      ram[8u * OS9_BLOCK_SIZE];
+    static os9_kernel_t k;
+    static os9_scf_dev_t dev;
+    os9_scf_path_t path;
+    bp_tx_t bp;
+    memset(&bp, 0, sizeof(bp));
+
+    os9_kernel_init(&k, ram, 8u, OS9_VM_CPU_6809);
+    os9_proc_t *p = &k.procs[0];
+    p->state = OS9_PROC_READY;
+    p->pid   = 2u;
+    os9_vm_init(&p->vm, OS9_VM_CPU_6809);
+    uint16_t blk = os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, true);
+    CHECK(blk != OS9_DAT_FREE, "alloc blk");
+    os9_vm_map_slot(&p->vm, 0u, blk, os9_mem_ptr(&k.mem, blk), OS9_DAT_PROT_RW);
+
+    const char *msg = "0123456789ABCDEFGHIJKLMN"; /* 24 bytes */
+    CHECK(os9_vm_copy_to_guest(&p->vm, 0x0100u, msg, 24u), "copy msg");
+
+    os9_scf_dev_init(&dev, bp_tx_byte, &bp, 80u, 24u, false);
+    dev.tx_ready = bp_tx_ready;
+    CHECK(os9_scf_open(&dev, OS9_MODE_UPDAT, &path) == OS9_E_OK, "open bp");
+
+    uint16_t done = 0u;
+    uint8_t  err  = OS9_E_OK;
+    CHECK(os9_scf_write_step(&path, p, 0x0100u, 24u, false, &done, &err) == OS9_SCF_STEP_BLOCK,
+          "must block at 8 bytes");
+    CHECK(done == 8u && err == OS9_E_OK, "done=%u err=%u", done, err);
+    bp_drain(&bp);
+
+    CHECK(os9_scf_write_step(&path, p, 0x0100u, 24u, false, &done, &err) == OS9_SCF_STEP_BLOCK,
+          "must block at 16 bytes");
+    CHECK(done == 16u && err == OS9_E_OK, "done=%u err=%u", done, err);
+    bp_drain(&bp);
+
+    CHECK(os9_scf_write_step(&path, p, 0x0100u, 24u, false, &done, &err) == OS9_SCF_STEP_DONE,
+          "must finish at 24 bytes");
+    CHECK(done == 24u && err == OS9_E_OK, "done=%u err=%u", done, err);
+    bp_drain(&bp);
+
+    CHECK(bp.out_len == 24u && memcmp(bp.out, msg, 24u) == 0,
+          "backpressure output mismatch (len=%u)", bp.out_len);
     return 0;
 }
 
@@ -231,13 +337,25 @@ static int test_m7_syscalls_6809(void) {
 
     /* Verify hardware callbacks fired accurately! */
     CHECK(st.bell_count == 2u, "expected 2 bells (F$Alarm bell + $07 BEL), got %u", st.bell_count);
-    CHECK(st.tone_count == 1u, "expected 1 SS.Tone call, got %u", st.tone_count);
-    CHECK(st.last_vol == 63u && st.last_dur == 5u && st.last_pitch == 3840u,
+    CHECK(st.tone_count == 2u, "expected 2 SS.Tone calls (timed + signal-interrupted), got %u", st.tone_count);
+    CHECK(st.last_vol == 63u && st.last_dur == 20u && st.last_pitch == 3840u,
           "SS.Tone params mismatch: vol=%u dur=%u pitch=%u",
           st.last_vol, st.last_dur, st.last_pitch);
-    CHECK(st.comst_count == 1u && st.last_par == 0x60u && st.last_bau == 0x06u,
-          "SS.ComSt callback mismatch: cnt=%u par=$%02X bau=$%02X",
+    /* SS.ComSt ($6006) + SS.Opt ($2007) both triggered on_comst, and default_opts stayed intact! */
+    CHECK(st.comst_count == 2u && st.last_par == 0x20u && st.last_bau == 0x07u,
+          "SS.ComSt/SS.Opt callback mismatch: cnt=%u par=$%02X bau=$%02X",
           st.comst_count, st.last_par, st.last_bau);
+    CHECK(t1.default_opts[OS9_SCF_PAR] == 0u && t1.default_opts[OS9_SCF_BAU] == 0u,
+          "per-path SS.ComSt/SS.Opt must not mutate default_opts");
+
+    /* Verify proc_exit cleaned up lingering F$Alarm, F$TimAlm, and F$VIRQ! */
+    CHECK(k.alarm_pid_sig == 0u, "lingering F$Alarm not cleared on proc_exit: $%04X", k.alarm_pid_sig);
+    for (unsigned i = 0; i < OS9_MAX_TIMALMS; i++) {
+        CHECK(!k.timalms[i].active, "lingering F$TimAlm slot %u not cleared on proc_exit", i);
+    }
+    for (unsigned i = 0; i < OS9_MAX_VIRQS; i++) {
+        CHECK(!k.virqs[i].active, "lingering F$VIRQ slot %u not cleared on proc_exit", i);
+    }
     return 0;
 }
 
@@ -421,14 +539,16 @@ static int test_nitros9_setime_and_t1_shell(void) {
 }
 
 int main(void) {
-    int rc = test_audio_synth();
-    if (rc != 0) return rc;
+    /* Pure-C unit tests always run and must fail loudly (never masked by skip 77). */
+    if (test_audio_synth() != 0) return 1;
+    if (test_scf_tx_backpressure() != 0) return 1;
 
-    rc = test_m7_syscalls_6809();
-    if (rc != 0) return rc;
+    int rc_asm = test_m7_syscalls_6809();
+    if (rc_asm != 0 && rc_asm != 77) return rc_asm;
 
-    rc = test_nitros9_setime_and_t1_shell();
-    if (rc != 0) return rc;
+    int rc_n9 = test_nitros9_setime_and_t1_shell();
+    if (rc_n9 != 0 && rc_n9 != 77) return rc_n9;
 
+    if (rc_asm == 77 || rc_n9 == 77) return 77;
     TEST_DONE();
 }

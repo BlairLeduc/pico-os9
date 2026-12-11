@@ -91,7 +91,9 @@ void log_core1(const char *fmt, ...) {
 #if !PICO_OS9_UART
     (void)fmt;
 #else
+    if (s_paused) return;
     while (s_mid_line && s_tail != s_head) log_pump();
+    if (s_paused) return;
     va_list ap;
     va_start(ap, fmt);
     vprintf(fmt, ap);

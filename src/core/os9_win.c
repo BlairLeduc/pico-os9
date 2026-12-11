@@ -1363,7 +1363,7 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
             if (w->mgr->on_tone != NULL) {
                 w->mgr->on_tone(w->mgr->tone_ctx, vol, dur, pitch);
             }
-            if (k != NULL) {
+            if (k != NULL && proc->pending_sig == 0u) {
                 proc->sleep_timed      = true;
                 proc->sleep_preserve_x = true;
                 proc->sleep_ticks      = dur;

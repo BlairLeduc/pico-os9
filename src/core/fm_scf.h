@@ -27,6 +27,7 @@ typedef struct {
     bool     is_null;          /* true for /nil (sink TX, EOF RX)            */
     void    *tx_ctx;
     void   (*tx_byte)(void *ctx, uint8_t ch);
+    bool   (*tx_ready)(void *ctx); /* optional: false -> block writer (OS9_PROC_WAIT_IO) */
 
     /* Optional extended driver hooks (used by os9_win for WindInt/GrfDrv). */
     void    *drv_ctx;
@@ -116,6 +117,12 @@ os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
                                  uint16_t buf_addr, uint16_t req,
                                  bool line_mode, uint16_t *io_done,
                                  uint8_t *out_err);
+
+/* Non-blocking step for I$Write / I$WritLn (blocks if dev->tx_ready returns false). */
+os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
+                                  uint16_t buf_addr, uint16_t req,
+                                  bool line_mode, uint16_t *io_done,
+                                  uint8_t *out_err);
 
 /* Write (`I$Write` when line_mode=false, `I$WritLn` when line_mode=true). */
 uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,

@@ -108,6 +108,9 @@ void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
                      uint8_t ch);
 void os9_io_scf_feed_eof(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
 
+/* Advance any process blocked on SCF write (when dev->tx_ready becomes true). */
+void os9_io_scf_pump_tx(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
+
 /* Check whether any process is currently blocked waiting on `dev`. */
 bool os9_io_scf_has_waiter(const os9_io_t *io, const os9_scf_dev_t *dev);
 

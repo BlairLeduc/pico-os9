@@ -27,7 +27,8 @@ host_clock_t g_clock;
 
 static uint32_t          s_base;
 static uint64_t          s_base_us;
-static volatile bool     s_set_pending;
+static volatile uint32_t s_set_req_seq;
+static uint32_t          s_set_done_seq;
 static volatile uint32_t s_set_secs;
 
 #if PICO_OS9_DS3231
@@ -44,13 +45,12 @@ static uint8_t to_bcd(unsigned v) {
 static bool write_ds3231(uint32_t secs) {
     os9_calendar_t t;
     os9_calendar_from_secs((int64_t)secs, &t);
-    if (t.year < 2000u || t.year > 2199u || !os9_calendar_valid(&t)) {
+    if (t.year < 2000u || t.year > 2099u || !os9_calendar_valid(&t)) {
         return false;
     }
-    /* Day-of-week: 2000-01-01 was Saturday (6); DS3231 uses 1..7. */
+    /* Day-of-week: 2000-01-01 was Saturday = 7 in DS3231 Sun=1..Sat=7 convention. */
     unsigned days = (unsigned)(secs / 86400u);
     uint8_t  dow  = (uint8_t)(((days + 6u) % 7u) + 1u);
-    uint8_t  cent = (t.year >= 2100u) ? 0x80u : 0x00u;
     uint8_t  yr   = (uint8_t)(t.year % 100u);
 
     uint8_t buf[8] = {
@@ -60,7 +60,7 @@ static bool write_ds3231(uint32_t secs) {
         to_bcd(t.hour), /* 24-hour mode (bit 6 = 0) */
         dow,
         to_bcd(t.day),
-        (uint8_t)(to_bcd(t.month) | cent),
+        to_bcd(t.month),
         to_bcd(yr),
     };
     if (i2c_write_timeout_us(RTC_I2C, RTC_ADDR, buf, sizeof(buf), false, RTC_TIMEOUT_US) != (int)sizeof(buf)) {
@@ -100,7 +100,7 @@ static bool read_ds3231(uint32_t *secs) {
         .minute = (uint8_t)unbcd(r[1] & 0x7Fu),
         .second = (uint8_t)unbcd(r[0] & 0x7Fu),
     };
-    if (t.year > 2059u || !os9_calendar_valid(&t)) {
+    if (t.year < 2000u || t.year > 2099u || !os9_calendar_valid(&t)) {
         g_clock.errors++;
         return false;
     }
@@ -155,16 +155,17 @@ void rtc_poll(void) {
 void rtc_request_set_secs(uint32_t secs) {
     s_set_secs = secs;
     __dmb();
-    s_set_pending = true;
+    s_set_req_seq++;
 }
 
 bool rtc_core1_service_set(void) {
-    if (!s_set_pending) {
+    uint32_t req = s_set_req_seq;
+    if (req == s_set_done_seq) {
         return false;
     }
     __dmb();
     uint32_t secs = s_set_secs;
-    s_set_pending = false;
+    s_set_done_seq = req;
 
     uint64_t now = time_us_64();
     s_base       = secs;
@@ -178,9 +179,8 @@ bool rtc_core1_service_set(void) {
         return true;
     }
 #endif
-    if (g_clock.source == RTC_NONE) {
-        g_clock.source = RTC_SOFT;
-    }
+    /* Fall back to software clock so rtc_poll() does not revert setime (L2). */
+    g_clock.source = RTC_SOFT;
     return true;
 }
 

@@ -360,7 +360,8 @@ static void core1_main(void) {
         /* 1. Clean reboot gate: stop all SD/I2C activity before watchdog reset (HW §6.1). */
         if (g_req_reboot) {
             (void)rtc_core1_service_set();
-            while (serial_t1_core1_poll()) {}
+            uint64_t drain_end = time_us_64() + 10000u; /* bounded 10 ms drain */
+            while (serial_t1_core1_poll() && time_us_64() < drain_end) {}
             sd_pcf_core1_shutdown();
             sd_blk_core1_shutdown();
             log_pump();
@@ -568,6 +569,7 @@ static void pump_serial_t1(void) {
     while (serial_t1_pop_rx(&ch)) {
         os9_io_scf_feed(&s_io, &s_kernel, &s_t1_dev, ch);
     }
+    os9_io_scf_pump_tx(&s_io, &s_kernel, &s_t1_dev);
 }
 
 static uint8_t spawn_root_shell(const char *shell_mod_name) {

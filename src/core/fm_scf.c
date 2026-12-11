@@ -422,33 +422,37 @@ os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
     }
 }
 
-uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,
-                      uint16_t buf_addr, uint16_t req,
-                      bool line_mode, uint16_t *out_put) {
-    *out_put = 0u;
+os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
+                                  uint16_t buf_addr, uint16_t req,
+                                  bool line_mode, uint16_t *io_done,
+                                  uint8_t *out_err) {
+    *out_err = OS9_E_OK;
     if (p == NULL || p->dev == NULL) {
-        return OS9_E_BPNUM;
+        *out_err = OS9_E_BPNUM;
+        return OS9_SCF_STEP_DONE;
     }
     os9_scf_dev_t *dev = p->dev;
-    if (req == 0u) {
-        return OS9_E_OK;
+    if (req == 0u || *io_done >= req) {
+        return OS9_SCF_STEP_DONE;
     }
     sync_dev_sig_chars(p, proc->pid);
 
-    uint16_t done = 0u;
-    for (uint16_t i = 0; i < req; i++) {
+    while (*io_done < req) {
+        if (dev->tx_ready != NULL && !dev->tx_ready(dev->tx_ctx)) {
+            return OS9_SCF_STEP_BLOCK;
+        }
         uint8_t ch = 0u;
-        if (!os9_vm_read8(&proc->vm, (uint16_t)(buf_addr + i), &ch)) {
-            *out_put = done;
-            return OS9_E_WRITE;
+        if (!os9_vm_read8(&proc->vm, (uint16_t)(buf_addr + *io_done), &ch)) {
+            *out_err = OS9_E_WRITE;
+            return OS9_SCF_STEP_DONE;
         }
         if (!line_mode) {
             /* Raw I$Write: emit verbatim (scf.asm:1091). */
             uint8_t err = dev_tx_raw_ex(dev, proc, ch);
-            done++;
+            (*io_done)++;
             if (err != OS9_E_OK) {
-                *out_put = done;
-                return err;
+                *out_err = err;
+                return OS9_SCF_STEP_DONE;
             }
             continue;
         }
@@ -471,17 +475,26 @@ uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,
         } else {
             werr = dev_tx_raw_ex(dev, proc, out_ch);
         }
-        done++;
+        (*io_done)++;
         if (werr != OS9_E_OK) {
-            *out_put = done;
-            return werr;
+            *out_err = werr;
+            return OS9_SCF_STEP_DONE;
         }
         if (ch != 0u && ch == p->opts[OS9_SCF_EOR]) {
             break;
         }
     }
+    return OS9_SCF_STEP_DONE;
+}
+
+uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,
+                      uint16_t buf_addr, uint16_t req,
+                      bool line_mode, uint16_t *out_put) {
+    uint16_t done = 0u;
+    uint8_t  err  = OS9_E_OK;
+    (void)os9_scf_write_step(p, proc, buf_addr, req, line_mode, &done, &err);
     *out_put = done;
-    return OS9_E_OK;
+    return err;
 }
 
 uint8_t os9_scf_getstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code) {
@@ -571,8 +584,6 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         }
         if ((p->opts[OS9_SCF_PAR] != old_par || p->opts[OS9_SCF_BAU] != old_bau) &&
             dev->on_comst != NULL) {
-            dev->default_opts[OS9_SCF_PAR] = p->opts[OS9_SCF_PAR];
-            dev->default_opts[OS9_SCF_BAU] = p->opts[OS9_SCF_BAU];
             dev->on_comst(dev->drv_ctx, p->opts[OS9_SCF_PAR], p->opts[OS9_SCF_BAU]);
         }
         sync_dev_sig_chars(p, proc->pid);
@@ -603,10 +614,8 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         return OS9_E_OK;
 
     case OS9_SS_COMST:
-        p->opts[OS9_SCF_PAR]           = (uint8_t)(proc->vm.cpu.y >> 8);
-        p->opts[OS9_SCF_BAU]           = (uint8_t)(proc->vm.cpu.y & 0xFFu);
-        dev->default_opts[OS9_SCF_PAR] = p->opts[OS9_SCF_PAR];
-        dev->default_opts[OS9_SCF_BAU] = p->opts[OS9_SCF_BAU];
+        p->opts[OS9_SCF_PAR] = (uint8_t)(proc->vm.cpu.y >> 8);
+        p->opts[OS9_SCF_BAU] = (uint8_t)(proc->vm.cpu.y & 0xFFu);
         if (dev->on_comst != NULL) {
             dev->on_comst(dev->drv_ctx, p->opts[OS9_SCF_PAR], p->opts[OS9_SCF_BAU]);
         }

@@ -169,6 +169,18 @@ void audio_shutdown(void) {
     irq_set_enabled(DMA_IRQ_0, false);
     dma_channel_set_irq0_enabled(AUDIO_DMA_CH0, false);
     dma_channel_set_irq0_enabled(AUDIO_DMA_CH1, false);
+    /* Break chaining on both channels before aborting so aborting one cannot
+     * re-trigger its partner and leave a non-zero DC level on PWM CC (L1). */
+    dma_channel_config stop0 = dma_channel_get_default_config(AUDIO_DMA_CH0);
+    channel_config_set_enable(&stop0, false);
+    channel_config_set_chain_to(&stop0, AUDIO_DMA_CH0);
+    dma_channel_set_config(AUDIO_DMA_CH0, &stop0, false);
+
+    dma_channel_config stop1 = dma_channel_get_default_config(AUDIO_DMA_CH1);
+    channel_config_set_enable(&stop1, false);
+    channel_config_set_chain_to(&stop1, AUDIO_DMA_CH1);
+    dma_channel_set_config(AUDIO_DMA_CH1, &stop1, false);
+
     dma_channel_abort(AUDIO_DMA_CH0);
     dma_channel_abort(AUDIO_DMA_CH1);
     pwm_set_both_levels(s_slice, 0u, 0u);

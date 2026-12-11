@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-/* Initialize PWM slice 5 + chained DMA channels 1 & 2 (Core 0 at boot). */
+/* Initialize PWM slice for GP26/GP27 + chained DMA channels 1 & 2 (Core 0 at boot). */
 void audio_init(void);
 
 /* Queue a console bell ($07 BEL) or F$Alarm bell chime (non-blocking). */
