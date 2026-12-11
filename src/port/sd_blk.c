@@ -354,6 +354,8 @@ void sd_blk_core1_init(const os9_ini_t *cfg, sd_blk_boot_t *out) {
     static const char *const k_boot_candidates[] = {
         "/os9/boot.vhd",
         "/os9/boot.dsk",
+        "/os9/dd.vhd",
+        "/os9/dd.dsk",
         "/os9/h0.vhd",
         "/os9/h0.dsk",
     };

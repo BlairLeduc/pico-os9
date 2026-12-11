@@ -77,10 +77,27 @@ void os9_ini_defaults(os9_ini_t *cfg) {
     cfg->clock_mhz    = 0u; /* use build default (150 MHz unless built at 300) */
     cfg->lcd_bkl      = 0u; /* keep MCU default */
     cfg->kbd_bkl      = OS9_INI_KBD_UNSET;
+    cfg->startup      = true;
     cfg->loaded       = false;
 }
 
 static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
+    if (streq_ci(key, "dd") || streq_ci(key, "default_drive")) {
+        const char *v = (val[0] == '/') ? (val + 1) : val;
+        if (v[0] == '\0' || streq_ci(v, "auto") || streq_ci(v, "default") ||
+            streq_ci(v, "h0")) {
+            cfg->dd_dev[0] = '\0';
+            return true;
+        }
+        if (streq_ci(v, "d0") || streq_ci(v, "d1") || streq_ci(v, "d2") ||
+            streq_ci(v, "d3") || streq_ci(v, "r0") || streq_ci(v, "sd")) {
+            cfg->dd_dev[0] = (char)tolower((unsigned char)v[0]);
+            cfg->dd_dev[1] = (char)tolower((unsigned char)v[1]);
+            cfg->dd_dev[2] = '\0';
+            return true;
+        }
+        return false;
+    }
     if (streq_ci(key, "boot_disk") || streq_ci(key, "h0")) {
         copy_path(cfg->boot_disk, val);
         return true;
@@ -192,6 +209,14 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
         bool b = false;
         if (parse_bool(val, &b)) {
             cfg->t1_shell = b;
+            return true;
+        }
+        return false;
+    }
+    if (streq_ci(key, "startup")) {
+        bool b = true;
+        if (parse_bool(val, &b)) {
+            cfg->startup = b;
             return true;
         }
         return false;
@@ -341,6 +366,9 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     size_t pos = 0u;
     fmt_append(out, cap, &pos, "# pico-os9 configuration (/os9/os9.ini)\n");
     fmt_append(out, cap, &pos, "[pico-os9]\n");
+    if (cfg->dd_dev[0] != '\0' && !streq_ci(cfg->dd_dev, "h0")) {
+        fmt_append(out, cap, &pos, "dd = %s\n", cfg->dd_dev);
+    }
     if (cfg->boot_disk[0] != '\0') {
         fmt_path_kv(out, cap, &pos, "boot_disk", cfg->boot_disk);
     }
@@ -375,6 +403,9 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     }
     if (cfg->t1_shell) {
         fmt_append(out, cap, &pos, "t1_shell = on\n");
+    }
+    if (!cfg->startup) {
+        fmt_append(out, cap, &pos, "startup = off\n");
     }
     return pos;
 }

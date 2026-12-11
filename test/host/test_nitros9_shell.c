@@ -260,6 +260,113 @@ static int run_script_on_image(const char *img_name, os9_vm_cpu_mode_t cpu_mode,
     return 0;
 }
 
+static int test_dd_boot_and_startup(const char *img_name, os9_vm_cpu_mode_t cpu_mode) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", PICO_OS9_ROMS_DIR, img_name);
+    mem_img_t h0_img;
+    if (!load_disk_to_mem(path, &h0_img)) {
+        exit(TEST_SKIP_CODE);
+    }
+
+    const uint16_t blocks = 256u;
+    uint8_t       *ram    = calloc((size_t)blocks, OS9_BLOCK_SIZE);
+    os9_kernel_t  *k      = calloc(1, sizeof(*k));
+    os9_io_t      *io     = calloc(1, sizeof(*io));
+    out_log_t      log    = { calloc(1, 65536u), 0u, 65536u };
+    CHECK(ram && k && io && log.buf, "alloc");
+
+    os9_kernel_init(k, ram, blocks, cpu_mode);
+    os9_mem_mark_not_ram(&k->mem, (uint16_t)(blocks - 1u));
+    os9_io_init(io);
+    os9_io_attach_kernel(io, k);
+
+    os9_scf_dev_t term;
+    os9_scf_dev_init(&term, log_tx_byte, &log, 80u, 24u, false);
+    os9_io_register_scf(io, "term", &term);
+
+    os9_block_dev_t bdev0 = { &h0_img, h0_img.sectors, true,
+                              img_read, img_write, NULL };
+    os9_rbf_vol_t vol_h0;
+    CHECK(os9_rbf_mount(&vol_h0, &io->rbf_cache, 0u, 0u, &bdev0) == OS9_E_OK, "mount /h0");
+    os9_io_register_rbf(io, "h0", &vol_h0, true);
+    CHECK(os9_io_get_dd_target_name(io) != NULL &&
+          strcmp(os9_io_get_dd_target_name(io), "h0") == 0, "/dd -> h0");
+    CHECK(os9_io_file_exists(io, "/dd/startup"), "/dd/startup exists");
+
+    int shell_mod = OS9_MOD_INVALID;
+    CHECK(os9_io_load_module_file(io, k, "/dd/cmds/shell", &shell_mod) == OS9_E_OK,
+          "load /dd/cmds/shell");
+    char mod_name[OS9_MOD_NAME_MAX + 1u];
+    const os9_mod_entry_t *me = &k->moddir.entries[shell_mod];
+    memcpy(mod_name, me->name, me->name_len);
+    mod_name[me->name_len] = '\0';
+
+    /* 1. Boot /dd/startup just like OS-9 SysGo (`shell startup\r`). */
+    uint8_t err = OS9_E_OK;
+    uint8_t startup_pid = os9_kernel_spawn(k, mod_name, 0u, 0u, "startup\r", 8u, &err);
+    CHECK(startup_pid != 0u && err == OS9_E_OK, "spawn startup shell");
+    CHECK(os9_io_init_proc(io, k, startup_pid, "/term", "/dd", "/dd/cmds") == OS9_E_OK,
+          "init startup proc");
+
+    /* Stock NitrOS-9 /dd/startup prompts `setime </1`, then interactive shell runs. */
+    static const char *const cmds[] = {
+        "2026/12/11 14:45:00\r",
+        "pwd\r",
+        "pxd\r",
+        "chd /h0\r",
+        "pwd\r",
+        "chd /dd\r",
+        "pwd\r",
+        "ex\r",
+    };
+    const size_t num_cmds = sizeof(cmds) / sizeof(cmds[0]);
+    size_t cmd_idx = 0u;
+    unsigned steps = 0u;
+    bool spawned_interactive = false;
+
+    while (os9_kernel_active_procs(k) > 0u && steps < 300000u) {
+        bool ran = os9_kernel_step(k, 4096u);
+        steps++;
+        if ((steps & 31u) == 0u) os9_kernel_tick(k);
+        if (startup_pid != 0u && os9_kernel_find_proc(k, startup_pid) == NULL) {
+            startup_pid = 0u;
+            uint8_t ipid = os9_kernel_spawn(k, mod_name, 0u, 0u, "\r", 1u, &err);
+            CHECK(ipid != 0u && err == OS9_E_OK, "spawn interactive shell after startup");
+            CHECK(os9_io_init_proc(io, k, ipid, "/term", "/dd", "/dd/cmds") == OS9_E_OK,
+                  "init interactive proc");
+            spawned_interactive = true;
+        }
+        if (!ran) {
+            if (cmd_idx < num_cmds && os9_io_scf_has_waiter(io, &term)) {
+                const char *line = cmds[cmd_idx++];
+                for (size_t i = 0; line[i] != '\0'; i++) {
+                    os9_io_scf_feed(io, k, &term, (uint8_t)line[i]);
+                }
+            } else {
+                os9_kernel_tick(k);
+            }
+        }
+    }
+
+    CHECK(spawned_interactive, "startup must finish and hand off to interactive shell");
+    CHECK(os9_kernel_active_procs(k) == 0u, "clean exit");
+    CHECK(strstr(log.buf, "Welcome to NitrOS-9 Level 2") != NULL, "missing startup echo");
+    CHECK(strstr(log.buf, "December 11, 2026") != NULL, "missing startup date -t");
+    CHECK(strstr(log.buf, "}/dd:") != NULL, "Shell+ prompt must show /dd: %s", log.buf);
+    CHECK(strstr(log.buf, "\r/dd\r") != NULL || strstr(log.buf, "\n/dd\r") != NULL,
+          "pwd must report /dd");
+    CHECK(strstr(log.buf, "/dd/CMDS") != NULL, "pxd must report /dd/CMDS");
+    CHECK(strstr(log.buf, "}/h0:") != NULL, "chd /h0 must switch prompt to /h0");
+
+    os9_rbf_unmount(&vol_h0);
+    free(log.buf);
+    free(io);
+    free(k);
+    free(ram);
+    free(h0_img.data);
+    return 0;
+}
+
 int main(void) {
     if (run_script_on_image("nos96809l2v030300coco3_40d_1.dsk",
                             OS9_VM_CPU_6809, "CPU: 6809") != 0) {
@@ -267,6 +374,10 @@ int main(void) {
     }
     if (run_script_on_image("nos96309l2v030300coco3_40d_1.dsk",
                             OS9_VM_CPU_6309_NAT, "CPU: 6309") != 0) {
+        return 1;
+    }
+    if (test_dd_boot_and_startup("nos96309l2v030300coco3_40d_1.dsk",
+                                 OS9_VM_CPU_6309_NAT) != 0) {
         return 1;
     }
     TEST_DONE();

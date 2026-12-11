@@ -362,6 +362,14 @@ static int test_real_nitros9_m8_suite(void) {
         M8_CHECK(os9_io_dev_is_busy(io, k, "d0"));
         M8_CHECK(os9_pcalc_unmount_drive(pc, 0u) == OS9_E_DEVBSY);
         io->paths[OS9_MAX_PATHS - 1u].in_use  = false;
+        /* /dd aliasing /d0 must also pin /d0 against unmount while /dd has an open path. */
+        M8_CHECK(os9_io_set_default_dd_by_name(io, "d0"));
+        io->paths[OS9_MAX_PATHS - 1u].in_use  = true;
+        io->paths[OS9_MAX_PATHS - 1u].dev_idx = (uint8_t)io->dd_dev_idx;
+        M8_CHECK(os9_io_dev_is_busy(io, k, "d0"));
+        M8_CHECK(os9_pcalc_unmount_drive(pc, 0u) == OS9_E_DEVBSY);
+        io->paths[OS9_MAX_PATHS - 1u].in_use  = false;
+        M8_CHECK(os9_io_set_default_dd_by_name(io, "h0"));
         M8_CHECK(os9_pcalc_unmount_drive(pc, 0u) == OS9_E_OK);
     }
 

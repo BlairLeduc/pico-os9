@@ -69,7 +69,8 @@ typedef struct {
 
 typedef struct {
     os9_dev_entry_t devs[OS9_MAX_DEVS];
-    int             dd_dev_idx;            /* target device for /dd alias    */
+    int             dd_dev_idx;            /* device slot for /dd itself     */
+    int             dd_target_idx;         /* target device aliased by /dd   */
 
     os9_rbf_cache_t rbf_cache;
     os9_pipeman_t   pipeman;
@@ -99,7 +100,9 @@ int  os9_io_register_rbf(os9_io_t *io, const char *name, os9_rbf_vol_t *vol,
 int  os9_io_register_scf(os9_io_t *io, const char *name, os9_scf_dev_t *dev);
 int  os9_io_register_pcf(os9_io_t *io, const char *name, os9_pcf_vol_t *vol);
 bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm);
-void os9_io_set_default_dd(os9_io_t *io, int dev_idx);
+void        os9_io_set_default_dd(os9_io_t *io, int dev_idx);
+bool        os9_io_set_default_dd_by_name(os9_io_t *io, const char *dev_name);
+const char *os9_io_get_dd_target_name(const os9_io_t *io);
 
 /* Initialize a root process (e.g. initial shell): opens `term_dev` on local
  * paths 0, 1, 2 and sets CWD=`cwd_path`, CXD=`cxd_path`. */
@@ -107,10 +110,13 @@ uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
                          const char *term_dev,
                          const char *cwd_path, const char *cxd_path);
 
-/* Load a module from storage (e.g. "/h0/cmds/shell") directly into `k->moddir`
+/* Load a module from storage (e.g. "/dd/cmds/shell") directly into `k->moddir`
  * before spawning the initial root process. */
 uint8_t os9_io_load_module_file(os9_io_t *io, os9_kernel_t *k,
                                 const char *abs_path, int *out_mod_idx);
+
+/* Return true if `abs_path` (e.g. "/dd/startup") exists as a readable regular file. */
+bool os9_io_file_exists(os9_io_t *io, const char *abs_path);
 
 /* Feed an input character (or EOF) to an SCF device, delivering Ctrl-C/E
  * signals and waking any blocked OS9_PROC_WAIT_IO reader or SS.SSig waiter. */

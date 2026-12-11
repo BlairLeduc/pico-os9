@@ -85,13 +85,6 @@ static bool read_guest_pathlist(const os9_vm_t *vm, uint16_t addr,
 }
 
 static int find_dev_by_name(const os9_io_t *io, const char *name, size_t len) {
-    if (ascii_ieq_n("dd", name, len)) {
-        if (io->dd_dev_idx >= 0 && io->dd_dev_idx < (int)OS9_MAX_DEVS &&
-            io->devs[io->dd_dev_idx].in_use) {
-            return io->dd_dev_idx;
-        }
-        return -1;
-    }
     for (unsigned i = 0; i < OS9_MAX_DEVS; i++) {
         if (io->devs[i].in_use && ascii_ieq_n(io->devs[i].name, name, len)) {
             return (int)i;
@@ -1400,6 +1393,7 @@ static int alloc_dev_slot(os9_io_t *io, const char *name, uint8_t dt_type) {
 void os9_io_init(os9_io_t *io) {
     memset(io, 0, sizeof(*io));
     io->dd_dev_idx    = -1;
+    io->dd_target_idx = -1;
     io->dyn_w_dev_idx = -1;
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
         io->win_dev_idx[i] = -1;
@@ -1436,8 +1430,8 @@ int os9_io_register_rbf(os9_io_t *io, const char *name, os9_rbf_vol_t *vol,
         return -1;
     }
     io->devs[idx].fm.rbf = vol;
-    if (set_default_dd || io->dd_dev_idx < 0) {
-        io->dd_dev_idx = idx;
+    if (set_default_dd || io->dd_target_idx < 0) {
+        os9_io_set_default_dd(io, idx);
     }
     return idx;
 }
@@ -1496,9 +1490,64 @@ bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm) {
 }
 
 void os9_io_set_default_dd(os9_io_t *io, int dev_idx) {
-    if (dev_idx >= 0 && dev_idx < (int)OS9_MAX_DEVS && io->devs[dev_idx].in_use) {
-        io->dd_dev_idx = dev_idx;
+    if (io == NULL || dev_idx < 0 || dev_idx >= (int)OS9_MAX_DEVS ||
+        !io->devs[dev_idx].in_use || dev_idx == io->dd_dev_idx) {
+        return;
     }
+    const os9_dev_entry_t *tgt = &io->devs[dev_idx];
+    if (tgt->dt_type != OS9_DT_RBF && tgt->dt_type != OS9_DT_PCF) {
+        return;
+    }
+    if (io->dd_dev_idx < 0) {
+        int slot = alloc_dev_slot(io, "dd", tgt->dt_type);
+        if (slot < 0) {
+            return;
+        }
+        io->dd_dev_idx = slot;
+    }
+    io->devs[io->dd_dev_idx].dt_type = tgt->dt_type;
+    io->devs[io->dd_dev_idx].fm      = tgt->fm;
+    io->dd_target_idx                = dev_idx;
+}
+
+bool os9_io_set_default_dd_by_name(os9_io_t *io, const char *dev_name) {
+    if (io == NULL || dev_name == NULL || dev_name[0] == '\0') {
+        return false;
+    }
+    if (dev_name[0] == '/') {
+        dev_name++;
+    }
+    size_t len = strlen(dev_name);
+    if (len == 0u || ascii_ieq_n("dd", dev_name, len)) {
+        return false;
+    }
+    int idx = find_dev_by_name(io, dev_name, len);
+    if (idx < 0) {
+        return false;
+    }
+    const os9_dev_entry_t *tgt = &io->devs[idx];
+    if (tgt->dt_type == OS9_DT_RBF) {
+        if (tgt->fm.rbf == NULL || !tgt->fm.rbf->mounted) {
+            return false;
+        }
+    } else if (tgt->dt_type == OS9_DT_PCF) {
+        if (tgt->fm.pcf == NULL || !tgt->fm.pcf->mounted) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    os9_io_set_default_dd(io, idx);
+    return (io->dd_dev_idx >= 0 && io->dd_target_idx == idx);
+}
+
+const char *os9_io_get_dd_target_name(const os9_io_t *io) {
+    if (io == NULL || io->dd_target_idx < 0 ||
+        io->dd_target_idx >= (int)OS9_MAX_DEVS ||
+        !io->devs[io->dd_target_idx].in_use) {
+        return NULL;
+    }
+    return io->devs[io->dd_target_idx].name;
 }
 
 uint8_t os9_io_init_proc(os9_io_t *io, os9_kernel_t *k, uint8_t pid,
@@ -1596,6 +1645,34 @@ uint8_t os9_io_load_module_file(os9_io_t *io, os9_kernel_t *k,
     return err;
 }
 
+bool os9_io_file_exists(os9_io_t *io, const char *abs_path) {
+    if (io == NULL || abs_path == NULL || abs_path[0] != '/') {
+        return false;
+    }
+    int         dev_idx   = -1;
+    uint32_t    start_lsn = 0u;
+    const char *rel       = NULL;
+    if (resolve_device_and_rel(io, NULL, abs_path, false,
+                               &dev_idx, &start_lsn, &rel) != OS9_E_OK) {
+        return false;
+    }
+    os9_dev_entry_t *dev = &io->devs[dev_idx];
+    if (dev->dt_type == OS9_DT_RBF && dev->fm.rbf != NULL) {
+        os9_rbf_path_t rp;
+        if (os9_rbf_open(dev->fm.rbf, start_lsn, rel, OS9_MODE_READ, &rp) == OS9_E_OK) {
+            (void)os9_rbf_close(&rp, NULL);
+            return true;
+        }
+    } else if (dev->dt_type == OS9_DT_PCF && dev->fm.pcf != NULL) {
+        os9_pcf_path_t pp;
+        if (os9_pcf_open(dev->fm.pcf, start_lsn, rel, OS9_MODE_READ, &pp) == OS9_E_OK) {
+            (void)os9_pcf_close(&pp);
+            return true;
+        }
+    }
+    return false;
+}
+
 void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
                      uint8_t ch) {
     uint8_t sig = 0u;
@@ -1691,19 +1768,30 @@ bool os9_io_dev_is_busy(const os9_io_t *io, const os9_kernel_t *k,
     int idx = find_dev_by_name(io, dev_name, strlen(dev_name));
     if (idx < 0) return false;
 
+    /* If /dd aliases this device, any open path or CWD/CXD on /dd also pins it. */
+    int alias_idx = (io->dd_dev_idx >= 0 && io->dd_target_idx == idx)
+                        ? io->dd_dev_idx
+                        : -1;
+
     for (unsigned i = 0; i < OS9_MAX_PATHS; i++) {
-        if (io->paths[i].in_use && io->paths[i].dev_idx == (uint8_t)idx) {
+        if (!io->paths[i].in_use) continue;
+        if (io->paths[i].dev_idx == (uint8_t)idx ||
+            (alias_idx >= 0 && io->paths[i].dev_idx == (uint8_t)alias_idx)) {
             return true;
         }
     }
     if (k != NULL) {
-        uint8_t enc = (uint8_t)(idx + 1);
+        uint8_t enc       = (uint8_t)(idx + 1);
+        uint8_t alias_enc = (alias_idx >= 0) ? (uint8_t)(alias_idx + 1) : 0u;
         for (unsigned i = 0; i < OS9_MAX_PROCS; i++) {
             const os9_proc_t *p = &k->procs[i];
             if (p->state == OS9_PROC_FREE || p->state == OS9_PROC_ZOMBIE) {
                 continue;
             }
             if (p->dio[0] == enc || p->dio[6] == enc) {
+                return true;
+            }
+            if (alias_enc != 0u && (p->dio[0] == alias_enc || p->dio[6] == alias_enc)) {
                 return true;
             }
         }

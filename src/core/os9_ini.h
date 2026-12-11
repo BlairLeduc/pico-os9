@@ -25,7 +25,8 @@ typedef enum {
 } os9_ramdisk_mode_t;
 
 typedef struct {
-    char               boot_disk[OS9_INI_PATH_MAX]; /* empty = auto-discover */
+    char               dd_dev[8];                     /* empty/"h0" = /h0, or d0..d3/r0/sd */
+    char               boot_disk[OS9_INI_PATH_MAX];   /* empty = auto-discover */
     char               drives[OS9_INI_DRIVES][OS9_INI_PATH_MAX];
     bool               drives_explicit[OS9_INI_DRIVES]; /* true if dN key was present */
     os9_vm_cpu_mode_t  cpu_mode;          /* default OS9_VM_CPU_6309_NAT     */
@@ -37,6 +38,7 @@ typedef struct {
     uint8_t            lcd_bkl;           /* 0 = unchanged, else 16..240     */
     uint8_t            kbd_bkl;           /* 0xFF = unchanged, else 0..240   */
     bool               t1_shell;          /* auto-spawn a shell on /t1       */
+    bool               startup;           /* run /dd/startup at boot (def on)*/
     bool               loaded;            /* true if parsed from disk        */
 } os9_ini_t;
 

@@ -173,19 +173,22 @@ static uint8_t exec_mount(os9_pcalc_t *pc, const char *args,
     (void)next_tok(rest, tok2, sizeof(tok2));
 
     if (tok1[0] == '\0') {
-        /* List /h0, /d0../d3, plus /r0 and /sd if registered (L6). */
+        /* List /h0, /d0../d3, plus /r0 and /sd if registered, tagging [/dd]. */
         static const char *const k_names[5] = { "/h0", "/d0", "/d1", "/d2", "/d3" };
+        const char *dd_tgt = (pc->io != NULL) ? os9_io_get_dd_target_name(pc->io) : NULL;
         for (unsigned slot = 0; slot < 5u; slot++) {
             os9_pcalc_drive_info_t info;
             memset(&info, 0, sizeof(info));
             if (pc->ops.get_drive_info != NULL) {
                 pc->ops.get_drive_info(pc->ops.ctx, slot, &info);
             }
+            bool is_dd = (dd_tgt != NULL && streq_ci(dd_tgt, k_names[slot] + 1));
             if (info.mounted) {
-                out_append(out, cap, len, "%-4s %-32s %luKB%s\n",
+                out_append(out, cap, len, "%-4s %-24s %luKB%s%s\n",
                            k_names[slot], info.path,
                            (unsigned long)(info.total_sectors / 4u),
-                           info.read_only ? " [RO]" : "");
+                           info.read_only ? " [RO]" : "",
+                           is_dd ? " [/dd]" : "");
             } else {
                 out_append(out, cap, len, "%-4s (empty)\n", k_names[slot]);
             }
@@ -196,11 +199,15 @@ static uint8_t exec_mount(os9_pcalc_t *pc, const char *args,
                 if (!d->in_use) continue;
                 if (d->dt_type == OS9_DT_RBF && streq_ci(d->name, "r0") &&
                     d->fm.rbf != NULL && d->fm.rbf->mounted) {
-                    out_append(out, cap, len, "/r0  RAMDISK (carrier PSRAM)          %luKB\n",
-                               (unsigned long)(d->fm.rbf->dev.total_sectors / 4u));
+                    bool is_dd = (dd_tgt != NULL && streq_ci(dd_tgt, "r0"));
+                    out_append(out, cap, len, "/r0  RAMDISK (PSRAM)          %luKB%s\n",
+                               (unsigned long)(d->fm.rbf->dev.total_sectors / 4u),
+                               is_dd ? " [/dd]" : "");
                 } else if (d->dt_type == OS9_DT_PCF && streq_ci(d->name, "sd") &&
                            d->fm.pcf != NULL && d->fm.pcf->mounted) {
-                    out_append(out, cap, len, "/sd  FAT32 (native SD card)\n");
+                    bool is_dd = (dd_tgt != NULL && streq_ci(dd_tgt, "sd"));
+                    out_append(out, cap, len, "/sd  FAT32 (native SD card)%s\n",
+                               is_dd ? " [/dd]" : "");
                 }
             }
         }

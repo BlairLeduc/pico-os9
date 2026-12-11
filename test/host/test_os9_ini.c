@@ -370,6 +370,38 @@ static int test_ramdisk_boot_bounds(void) {
     return 0;
 }
 
+static int test_dd_and_startup_keys(void) {
+    os9_ini_t cfg;
+    os9_ini_defaults(&cfg);
+    CHECK(cfg.dd_dev[0] == '\0', "default dd_dev should be empty (h0)");
+    CHECK(cfg.startup == true, "default startup should be on");
+
+    const char *txt =
+        "dd = /R0\n"
+        "startup = off\n";
+    unsigned n = os9_ini_parse(&cfg, txt, strlen(txt));
+    CHECK(n == 2u, "expected 2 keys (dd + startup), got %u", n);
+    CHECK(strcmp(cfg.dd_dev, "r0") == 0, "dd = /R0 should normalize to r0");
+    CHECK(cfg.startup == false, "startup = off mismatch");
+
+    char buf[OS9_INI_MAX_BYTES];
+    size_t len = os9_ini_format(&cfg, buf, sizeof(buf));
+    CHECK(strstr(buf, "dd = r0\n") != NULL, "formatted INI missing dd = r0");
+    CHECK(strstr(buf, "startup = off\n") != NULL, "formatted INI missing startup = off");
+
+    os9_ini_t rt;
+    os9_ini_defaults(&rt);
+    (void)os9_ini_parse(&rt, buf, len);
+    CHECK(strcmp(rt.dd_dev, "r0") == 0 && rt.startup == false, "dd/startup round-trip");
+
+    /* Invalid dd values are ignored; default_drive = h0 resets to default. */
+    const char *txt2 = "dd = term\ndefault_drive = /h0\nstartup = on\n";
+    unsigned n2 = os9_ini_parse(&rt, txt2, strlen(txt2));
+    CHECK(n2 == 2u, "expected 2 valid keys (term rejected), got %u", n2);
+    CHECK(rt.dd_dev[0] == '\0' && rt.startup == true, "reset to default h0/startup=on");
+    return 0;
+}
+
 int main(void) {
     if (test_defaults()) return 1;
     if (test_parse_full()) return 1;
@@ -377,6 +409,7 @@ int main(void) {
     if (test_os9_cr_line_endings()) return 1;
     if (test_small_buffer_truncation()) return 1;
     if (test_edge_cases_and_quoting()) return 1;
+    if (test_dd_and_startup_keys()) return 1;
     if (test_bench_determinism()) return 1;
     if (test_ramdisk_boot_bounds()) return 1;
     TEST_DONE();

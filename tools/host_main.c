@@ -168,17 +168,49 @@ static void init_wall_time(os9_kernel_t *k) {
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <dir>]\n"
-            "          [--6809|--6309] [--ro] [--shell </h0/cmds/shell>] [--ram-blocks N]\n",
+            "          [--dd <h0|d0..d3|r0|sd>] [--no-startup] [--6809|--6309] [--ro]\n"
+            "          [--shell </dd/cmds/shell>] [--ram-blocks N]\n",
             prog);
+}
+
+static uint8_t host_spawn_shell(os9_io_t *io, os9_kernel_t *k,
+                                const char *shell_path, const char *mod_name,
+                                const char *param) {
+    uint8_t  err  = OS9_E_OK;
+    uint16_t plen = (uint16_t)strlen(param);
+    uint8_t  pid  = os9_kernel_spawn(k, mod_name, 0u, 0u, param, plen, &err);
+    if (pid == 0u && err == OS9_E_MNF) {
+        if (os9_io_load_module_file(io, k, shell_path, NULL) == OS9_E_OK) {
+            pid = os9_kernel_spawn(k, mod_name, 0u, 0u, param, plen, &err);
+        }
+    }
+    if (pid == 0u) {
+        fprintf(stderr, "pico-os9-host: failed to spawn %s: OS-9 error #%u\n",
+                mod_name, (unsigned)err);
+        return 0u;
+    }
+    /* Set up paths 0..2 on /term, CWD=/dd, CXD=/dd/cmds (fallback to /dd). */
+    err = os9_io_init_proc(io, k, pid, "/term", "/dd", "/dd/cmds");
+    if (err != OS9_E_OK) {
+        err = os9_io_init_proc(io, k, pid, "/term", "/dd", "/dd");
+    }
+    if (err != OS9_E_OK) {
+        fprintf(stderr, "pico-os9-host: os9_io_init_proc failed: error #%u\n",
+                (unsigned)err);
+        return 0u;
+    }
+    return pid;
 }
 
 int main(int argc, char **argv) {
     const char *h0_path    = NULL;
     const char *d_paths[4] = { NULL, NULL, NULL, NULL };
     const char *sd_dir     = NULL;
-    const char *shell_path = "/h0/cmds/shell";
+    const char *dd_target  = "h0";
+    const char *shell_path = "/dd/cmds/shell";
     bool        enable_r0  = false;
     bool        read_only  = false;
+    bool        run_startup = true;
     uint16_t    ram_blocks = 256u; /* 2 MB default on host (up to 1024 = 8 MB) */
     os9_vm_cpu_mode_t cpu_mode = OS9_VM_CPU_6309_NAT;
 
@@ -189,8 +221,12 @@ int main(int argc, char **argv) {
             cpu_mode = OS9_VM_CPU_6309_NAT;
         } else if (strcmp(argv[i], "--ro") == 0) {
             read_only = true;
+        } else if (strcmp(argv[i], "--no-startup") == 0) {
+            run_startup = false;
         } else if (strcmp(argv[i], "--r0") == 0) {
             enable_r0 = true;
+        } else if (strcmp(argv[i], "--dd") == 0 && i + 1 < argc) {
+            dd_target = argv[++i];
         } else if (strcmp(argv[i], "--sd") == 0 && i + 1 < argc) {
             sd_dir = argv[++i];
         } else if (strcmp(argv[i], "--h0") == 0 && i + 1 < argc) {
@@ -339,6 +375,11 @@ int main(int argc, char **argv) {
         os9_io_register_pcf(io, "sd", sd_vol);
     }
 
+    if (!os9_io_set_default_dd_by_name(io, dd_target)) {
+        fprintf(stderr, "pico-os9-host: failed to bind /dd to /%s\n", dd_target);
+        return 1;
+    }
+
     int shell_mod = OS9_MOD_INVALID;
     err = os9_io_load_module_file(io, k, shell_path, &shell_mod);
     if (err != OS9_E_OK) {
@@ -352,24 +393,16 @@ int main(int argc, char **argv) {
     memcpy(mod_name, me->name, me->name_len);
     mod_name[me->name_len] = '\0';
 
-    const char *init_param = "\r";
-    uint8_t pid = os9_kernel_spawn(k, mod_name, 0u, 0u,
-                                   init_param, 1u, &err);
-    if (pid == 0u) {
-        fprintf(stderr, "pico-os9-host: failed to spawn %s: OS-9 error #%u\n",
-                mod_name, (unsigned)err);
-        return 1;
-    }
-
-    /* Set up paths 0..2 on /term, CWD=/h0, CXD=/h0/cmds (fallback to /h0). */
-    err = os9_io_init_proc(io, k, pid, "/term", "/h0", "/h0/cmds");
-    if (err != OS9_E_OK) {
-        err = os9_io_init_proc(io, k, pid, "/term", "/h0", "/h0");
-    }
-    if (err != OS9_E_OK) {
-        fprintf(stderr, "pico-os9-host: os9_io_init_proc failed: error #%u\n",
-                (unsigned)err);
-        return 1;
+    uint8_t startup_pid = 0u;
+    if (run_startup && os9_io_file_exists(io, "/dd/startup")) {
+        startup_pid = host_spawn_shell(io, k, shell_path, mod_name, "startup\r");
+        if (startup_pid == 0u) {
+            return 1;
+        }
+    } else {
+        if (host_spawn_shell(io, k, shell_path, mod_name, "\r") == 0u) {
+            return 1;
+        }
     }
 
     enable_raw_tty();
@@ -385,6 +418,12 @@ int main(int argc, char **argv) {
             step_count++;
             if ((step_count & 15u) == 0u) {
                 os9_kernel_tick(k);
+            }
+        }
+        if (startup_pid != 0u && os9_kernel_find_proc(k, startup_pid) == NULL) {
+            startup_pid = 0u;
+            if (host_spawn_shell(io, k, shell_path, mod_name, "\r") == 0u) {
+                break;
             }
         }
 

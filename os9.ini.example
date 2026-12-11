@@ -7,9 +7,14 @@
 # Paths containing '#', ';', quotes, or leading/trailing spaces should be
 # enclosed in double quotes, e.g. d0 = "/os9/my #1 disk.dsk".
 
-# Boot volume (/h0, default /dd).
-# Default (auto): checks /os9/boot.vhd, /os9/boot.dsk, /os9/h0.vhd, /os9/h0.dsk,
-# then the first .vhd/.dsk found in /os9/ or /.
+# Default boot drive (/dd): h0 (default), d0..d3, r0, or sd.
+# pico-os9 loads /dd/cmds/shell, runs /dd/startup (unless startup = off),
+# and starts interactive Shell+ with pwd=/dd and pxd=/dd/cmds.
+# dd = h0
+
+# Boot volume image (/h0).
+# Default (auto): checks /os9/boot.vhd, /os9/boot.dsk, /os9/dd.vhd, /os9/dd.dsk,
+# /os9/h0.vhd, /os9/h0.dsk, then the first .vhd/.dsk found in /os9/ or /.
 # boot_disk = /os9/boot.dsk
 
 # Optional secondary RBF drives (/d0../d3).
@@ -46,3 +51,6 @@ clock_mhz = 150
 
 # Auto-spawn an interactive OS-9 shell on USB-C serial /t1 (115200 8N1): on or off.
 t1_shell = off
+
+# Execute /dd/startup before spawning the interactive shell: on (default) or off.
+startup = on

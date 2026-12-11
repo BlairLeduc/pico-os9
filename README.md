@@ -60,12 +60,13 @@ Copy your disk images onto the microSD card:
 ```
 
 **Auto-discovery order:**
-- **`/h0`:** Uses `boot_disk` from `/os9/os9.ini` if set; otherwise checks `/os9/boot.vhd`, `/os9/boot.dsk`, `/os9/h0.vhd`, `/os9/h0.dsk`, then the first `.vhd`/`.dsk` in `/os9/`, then `/`.
+- **`/h0`:** Uses `boot_disk` from `/os9/os9.ini` if set; otherwise checks `/os9/boot.vhd`, `/os9/boot.dsk`, `/os9/dd.vhd`, `/os9/dd.dsk`, `/os9/h0.vhd`, `/os9/h0.dsk`, then the first `.vhd`/`.dsk` in `/os9/`, then `/`.
 - **`/d0`–`/d3`:** Uses `d0`–`d3` from `/os9/os9.ini` if explicitly set (`none` leaves a slot empty); otherwise auto-mounts `/os9/dN.vhd` or `/os9/dN.dsk` if present.
+- **`/dd` (default boot drive):** Defaults to `/h0` (configurable via `dd = h0|d0..d3|r0|sd` in `/os9/os9.ini`). Just like OS-9 `SysGo`, `pico-os9` loads `/dd/cmds/shell`, executes `/dd/startup` if present (disable with `startup = off`), and starts the interactive `Shell+` with `pwd` = `/dd` and `pxd` = `/dd/cmds`.
 
 ### 3. Boot
 
-Insert the microSD card and power on the PicoCalc. `pico-os9` boots directly to the NitrOS-9 `Shell+` prompt on `/term` in under 1 second.
+Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, runs `/dd/startup` (if present), and drops to the NitrOS-9 `Shell+` prompt (`{term|..}/dd:`) in under 1 second.
 
 ## Keyboard Shortcuts
 
@@ -117,8 +118,10 @@ Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, 
 
 | Key | Aliases | Values | Default |
 |---|---|---|---|
+| `dd` | `default_drive` | `h0`, `d0`–`d3`, `r0`, `sd` (with optional leading `/`) | `h0` |
 | `boot_disk` | `h0` | SD path to `.vhd`/`.dsk`, or `auto` | `auto` |
 | `d0`–`d3` | — | SD path, `none` (leave empty), or `auto` | `auto` |
+| `startup` | — | `on` / `off` (execute `/dd/startup` on boot) | `on` |
 | `cpu` | `cpu_mode` | `6809`, `6309`, `6309_emu` | `6309` |
 | `console_sty` | `font`, `console` | `40` (`16`), `53` (`17`), `64` (`18`), `80` (`19`) | `53` |
 | `status_bar` | `bar` | `on` / `off` (`true`/`false`/`1`/`0`) | `on` |
@@ -197,7 +200,8 @@ ctest --test-dir build-host --output-on-failure
 `pico-os9-host` flags:
 ```text
 pico-os9-host --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <dir>]
-              [--6809|--6309] [--ro] [--shell </h0/cmds/shell>] [--ram-blocks N]
+              [--dd <h0|d0..d3|r0|sd>] [--no-startup] [--6809|--6309] [--ro]
+              [--shell </dd/cmds/shell>] [--ram-blocks N]
 ```
 
 ## Documentation

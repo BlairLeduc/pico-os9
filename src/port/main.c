@@ -408,12 +408,16 @@ static void core1_main(void) {
                        (unsigned long)(g_qspi_psram.ok ? (g_qspi_psram.bytes / 1024u) : 0u),
                        (unsigned long)(g_carrier.ok ? (g_carrier.bytes / 1024u) : 0u),
                        (unsigned)(sb_bat[1] & 0x7Fu));
+    const char *dd_nm = (g_ini.dd_dev[0] != '\0') ? g_ini.dd_dev : "h0";
     if (g_sd_boot.slots[0].mounted) {
-        boot_banner_printf(fb0, 10u, "/h0:%s  /sd:%s\n",
-                           g_sd_boot.slots[0].path,
+        boot_banner_printf(fb0, 10u, "/dd->/%s (%s)  /sd:%s\n",
+                           dd_nm, g_sd_boot.slots[0].path,
                            (g_sd_boot.fat_rc == 0) ? "FAT32" : "off");
+    } else if (g_ini.dd_dev[0] != '\0') {
+        boot_banner_printf(fb0, 10u, "/dd->/%s  /sd:%s\n",
+                           dd_nm, (g_sd_boot.fat_rc == 0) ? "FAT32" : "off");
     } else {
-        boot_banner_printf(fb0, 12u, "/h0: NOT FOUND (SD det=%d fat=%d)\n",
+        boot_banner_printf(fb0, 12u, "/dd (/h0): NOT FOUND (SD det=%d fat=%d)\n",
                            (int)g_sd_boot.card_present, g_sd_boot.fat_rc);
     }
     boot_banner_printf(fb0, 8u, "Alt+1..8/Tab:Win  Alt+F1..4:Font  Alt+M:Menu\n");
@@ -1130,19 +1134,28 @@ static void pump_serial_t1(void) {
     os9_io_scf_pump_tx(&s_io, &s_kernel, &s_t1_dev);
 }
 
-static uint8_t spawn_shell_on(const char *shell_mod_name, const char *term_dev) {
-    uint8_t err = OS9_E_OK;
-    const char *init_param = "\r";
-    uint8_t pid = os9_kernel_spawn(&s_kernel, shell_mod_name, 0u, 0u,
-                                   init_param, 1u, &err);
+static uint8_t spawn_shell_with_param(const char *shell_mod_name,
+                                      const char *term_dev,
+                                      const char *param) {
+    uint8_t  err = OS9_E_OK;
+    uint16_t plen = (uint16_t)strlen(param);
+    uint8_t  pid = os9_kernel_spawn(&s_kernel, shell_mod_name, 0u, 0u,
+                                    param, plen, &err);
+    if (pid == 0u && err == OS9_E_MNF) {
+        /* Reload /dd/cmds/shell if a previous shell exited without `link shell`. */
+        if (os9_io_load_module_file(&s_io, &s_kernel, "/dd/cmds/shell", NULL) == OS9_E_OK) {
+            pid = os9_kernel_spawn(&s_kernel, shell_mod_name, 0u, 0u,
+                                   param, plen, &err);
+        }
+    }
     if (pid == 0u) {
         log_printf("os9: spawn '%s' on %s failed: err #%u\n",
                    shell_mod_name, term_dev, (unsigned)err);
         return 0u;
     }
-    err = os9_io_init_proc(&s_io, &s_kernel, pid, term_dev, "/h0", "/h0/cmds");
+    err = os9_io_init_proc(&s_io, &s_kernel, pid, term_dev, "/dd", "/dd/cmds");
     if (err != OS9_E_OK) {
-        err = os9_io_init_proc(&s_io, &s_kernel, pid, term_dev, "/h0", "/h0");
+        err = os9_io_init_proc(&s_io, &s_kernel, pid, term_dev, "/dd", "/dd");
     }
     if (err != OS9_E_OK) {
         log_printf("os9: init_proc pid=%u (%s) failed: err #%u\n",
@@ -1150,6 +1163,10 @@ static uint8_t spawn_shell_on(const char *shell_mod_name, const char *term_dev) 
         return 0u;
     }
     return pid;
+}
+
+static uint8_t spawn_shell_on(const char *shell_mod_name, const char *term_dev) {
+    return spawn_shell_with_param(shell_mod_name, term_dev, "\r");
 }
 
 static uint8_t spawn_root_shell(const char *shell_mod_name) {
@@ -1305,7 +1322,7 @@ int main(void) {
             if (err != OS9_E_OK) {
                 log_printf("os9: rbf_mount /%s (%s) failed: err #%u\n",
                            k_dev_names[i], g_sd_boot.slots[i].path, (unsigned)err);
-                if (i == 0u) {
+                if (i == 0u && g_ini.dd_dev[0] == '\0') {
                     halt_with_message("ERROR: /h0 image is not a valid OS-9 RBF disk.");
                 }
             } else {
@@ -1430,12 +1447,26 @@ int main(void) {
         }
     }
 
-    /* 6. Load & spawn /h0/cmds/shell. */
+    /* 5d. Bind /dd default drive (os9.ini `dd`, default /h0). */
+    const char *dd_req = (g_ini.dd_dev[0] != '\0') ? g_ini.dd_dev : "h0";
+    if (!os9_io_set_default_dd_by_name(&s_io, dd_req)) {
+        if (g_ini.dd_dev[0] != '\0') {
+            log_printf("os9: /dd target '/%s' unavailable, falling back to /h0\n", dd_req);
+            (void)os9_io_set_default_dd_by_name(&s_io, "h0");
+        }
+    }
+    const char *dd_active = os9_io_get_dd_target_name(&s_io);
+    if (dd_active == NULL) {
+        halt_with_message("ERROR: /dd boot drive not mounted (check SD /os9/boot.dsk).");
+    }
+    log_printf("os9: /dd -> /%s\n", dd_active);
+
+    /* 6. Load /dd/cmds/shell, run /dd/startup if present, then spawn interactive shell. */
     int shell_mod = OS9_MOD_INVALID;
-    uint8_t err = os9_io_load_module_file(&s_io, &s_kernel, "/h0/cmds/shell", &shell_mod);
+    uint8_t err = os9_io_load_module_file(&s_io, &s_kernel, "/dd/cmds/shell", &shell_mod);
     if (err != OS9_E_OK || shell_mod == OS9_MOD_INVALID) {
-        log_printf("os9: load /h0/cmds/shell failed: err #%u\n", (unsigned)err);
-        halt_with_message("ERROR: could not load /h0/cmds/shell from /h0.");
+        log_printf("os9: load /dd/cmds/shell failed: err #%u\n", (unsigned)err);
+        halt_with_message("ERROR: could not load /dd/cmds/shell from /dd.");
     }
 
     const os9_mod_entry_t *me = &s_kernel.moddir.entries[shell_mod];
@@ -1443,8 +1474,17 @@ int main(void) {
     memcpy(shell_name, me->name, me->name_len);
     shell_name[me->name_len] = '\0';
 
-    if (spawn_root_shell(shell_name) == 0u) {
-        halt_with_message("ERROR: failed to spawn initial OS-9 shell.");
+    uint8_t startup_pid = 0u;
+    if (g_ini.startup && os9_io_file_exists(&s_io, "/dd/startup")) {
+        startup_pid = spawn_shell_with_param(shell_name, "/term", "startup\r");
+        if (startup_pid != 0u) {
+            log_printf("os9: running /dd/startup (pid=%u)\n", (unsigned)startup_pid);
+        }
+    }
+    if (startup_pid == 0u) {
+        if (spawn_root_shell(shell_name) == 0u) {
+            halt_with_message("ERROR: failed to spawn initial OS-9 shell.");
+        }
     }
 
     g_free_kb = (uint16_t)(s_kernel.mem.free_blocks * (OS9_BLOCK_SIZE / 1024u));
@@ -1515,6 +1555,16 @@ int main(void) {
         if (cur_procs != last_procs) {
             log_printf("os9: procs %u -> %u\n", last_procs, cur_procs);
             last_procs = cur_procs;
+        }
+
+        /* OS-9 SysGo handoff: once /dd/startup shell exits, spawn interactive shell. */
+        if (startup_pid != 0u && os9_kernel_find_proc(&s_kernel, startup_pid) == NULL) {
+            log_printf("os9: /dd/startup finished (status=%u), spawning interactive shell\n",
+                       (unsigned)s_kernel.last_root_exit_status);
+            startup_pid = 0u;
+            if (spawn_root_shell(shell_name) == 0u) {
+                halt_with_message("ERROR: failed to spawn interactive OS-9 shell.");
+            }
         }
 
         /* Respawn shell if all processes exited (e.g. user ran `ex`). */
