@@ -41,6 +41,7 @@ set(PICO_OS9_HOST_TESTS
     test_skeleton
     test_calendar
     test_console_fb
+    test_os9_keymap
     test_vm_6809
     test_vm_6309
     test_vm_trap

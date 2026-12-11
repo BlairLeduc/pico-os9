@@ -1943,7 +1943,8 @@ bool os9_kernel_step(os9_kernel_t *k, uint32_t slice_cycles) {
         return true;
     }
 
-    (void)os9_vm_run(&p->vm, slice_cycles);
+    uint32_t ran_cycles = os9_vm_run(&p->vm, slice_cycles);
+    k->total_cycles += ran_cycles;
 
     if (p->state == OS9_PROC_READY) {
         switch (p->vm.stop_reason) {

@@ -1,9 +1,22 @@
-/* test_console_fb.c — unit tests for portable RGB565 text console renderer. */
+/* test_console_fb.c — unit tests for portable RGB565 text console renderer
+ * and OS-9 Level 2 VTIO / CoVDG control-code interpreter. */
 
 #include <string.h>
 
 #include "console_fb.h"
 #include "test_util.h"
+
+static unsigned g_bell_count = 0u;
+static void on_test_bell(void *ctx) {
+    (void)ctx;
+    g_bell_count++;
+}
+
+static void put_os9_str(os9_console_fb_t *fb, const char *s) {
+    while (*s) {
+        os9_cfb_put_os9(fb, (uint8_t)*s++);
+    }
+}
 
 int main(void) {
     os9_console_fb_t fb;
@@ -19,7 +32,7 @@ int main(void) {
     CHECK(fb.cy == 1u && fb.cx == 0u, "cursor after newline must be (0,1)");
     CHECK((fb.dirty_rows & 3u) == 3u, "rows 0 and 1 must be marked dirty");
 
-    /* Render scanline 0 of row 0 and verify non-background pixels for 'O'. */
+    /* Render scanline 1 of row 0 and verify non-background pixels for 'O'. */
     uint16_t line[OS9_PANEL_W];
     os9_cfb_render_scanline(&fb, 0u, 1u, line);
     unsigned lit = 0u;
@@ -28,7 +41,7 @@ int main(void) {
     }
     CHECK(lit > 0u, "glyph 'O' row 1 must have lit foreground pixels");
 
-    /* Backspace erases prior character. */
+    /* Backspace erases prior character in diagnostic os9_cfb_putc(). */
     os9_cfb_puts(&fb, "AB\bC");
     CHECK(fb.ch[1][0] == 'A' && fb.ch[1][1] == 'C', "backspace overwrite failed");
 
@@ -41,9 +54,94 @@ int main(void) {
     CHECK(fb.cy == 31u, "cursor must clamp to bottom row after scroll");
     CHECK(fb.ch[0][0] == 'D', "row 0 after 34 newlines should be 'D', got '%c'", fb.ch[0][0]);
 
-    /* 8x10 font -> 40x32 grid. */
-    os9_cfb_init(&fb, &os9_font_8x10);
+    /* Verify all 4 PicoCalc native console modes (M4). */
+    os9_cfb_init(&fb, &os9_font_6x10);
+    CHECK(fb.cols == 53u && fb.rows == 32u && fb.mode == OS9_CFB_53X32,
+          "6x10 grid must be 53x32, got %ux%u", fb.cols, fb.rows);
+    os9_cfb_set_mode(&fb, OS9_CFB_40X32);
     CHECK(fb.cols == 40u && fb.rows == 32u, "8x10 grid must be 40x32, got %ux%u", fb.cols, fb.rows);
+    os9_cfb_set_mode(&fb, OS9_CFB_64X32);
+    CHECK(fb.cols == 64u && fb.rows == 32u, "5x10 grid must be 64x32, got %ux%u", fb.cols, fb.rows);
+    os9_cfb_set_mode(&fb, OS9_CFB_80X32);
+    CHECK(fb.cols == 80u && fb.rows == 32u, "4x10 grid must be 80x32, got %ux%u", fb.cols, fb.rows);
+    /* Verify 4x10 renders visible pixels for 'A'. */
+    os9_cfb_clear(&fb);
+    os9_cfb_put_os9(&fb, 'A');
+    os9_cfb_render_scanline(&fb, 0u, 2u, line);
+    lit = 0u;
+    for (unsigned x = 0; x < 4u; x++) {
+        if (line[x] == fb.palette[15]) lit++;
+    }
+    CHECK(lit > 0u, "4x10 glyph 'A' must render lit pixels");
+
+    /* Verify OS-9 VTIO / CoVDG control codes. */
+    os9_cfb_set_mode(&fb, OS9_CFB_53X32);
+    os9_cfb_clear(&fb);
+    os9_cfb_set_bell(&fb, on_test_bell, NULL);
+
+    /* NUL ignored; CR + LF advances line and resets column. */
+    os9_cfb_put_os9(&fb, 0x00u);
+    put_os9_str(&fb, "HELLO");
+    CHECK(fb.cx == 5u && fb.cy == 0u, "HELLO cursor mismatch (%u,%u)", fb.cx, fb.cy);
+
+    /* $0A (LF) moves down keeping column; $0D (CR) moves to col 0. */
+    os9_cfb_put_os9(&fb, 0x0Au);
+    CHECK(fb.cx == 5u && fb.cy == 1u, "LF must keep column, got (%u,%u)", fb.cx, fb.cy);
+    os9_cfb_put_os9(&fb, 0x0Du);
+    CHECK(fb.cx == 0u && fb.cy == 1u, "CR must reset col to 0, got (%u,%u)", fb.cx, fb.cy);
+
+    /* $08 left (non-destructive), $06 right, $09 up, $01 home. */
+    put_os9_str(&fb, "XY");
+    os9_cfb_put_os9(&fb, 0x08u);
+    CHECK(fb.cx == 1u && fb.ch[1][1] == 'Y', "OS-9 $08 must be non-destructive");
+    os9_cfb_put_os9(&fb, 0x06u);
+    CHECK(fb.cx == 2u, "OS-9 $06 must move right");
+    os9_cfb_put_os9(&fb, 0x09u);
+    CHECK(fb.cy == 0u && fb.cx == 2u, "OS-9 $09 must move up");
+    os9_cfb_put_os9(&fb, 0x01u);
+    CHECK(fb.cx == 0u && fb.cy == 0u, "OS-9 $01 must home cursor");
+
+    /* $02 x y cursor positioning (offset by $20). */
+    os9_cfb_put_os9(&fb, 0x02u);
+    os9_cfb_put_os9(&fb, 0x20u + 10u);
+    os9_cfb_put_os9(&fb, 0x20u + 5u);
+    CHECK(fb.cx == 10u && fb.cy == 5u, "$02 x y failed: (%u,%u)", fb.cx, fb.cy);
+
+    /* $04 erase EOL and $03 erase line. */
+    put_os9_str(&fb, "ABCDEF");
+    os9_cfb_put_os9(&fb, 0x02u);
+    os9_cfb_put_os9(&fb, 0x20u + 12u);
+    os9_cfb_put_os9(&fb, 0x20u + 5u);
+    os9_cfb_put_os9(&fb, 0x04u);
+    CHECK(fb.ch[5][10] == 'A' && fb.ch[5][11] == 'B' && fb.ch[5][12] == ' ' && fb.ch[5][15] == ' ',
+          "$04 erase EOL failed");
+    os9_cfb_put_os9(&fb, 0x03u);
+    CHECK(fb.cx == 0u && fb.ch[5][10] == ' ', "$03 erase line failed");
+
+    /* $05 cursor off/on & $07 bell. */
+    os9_cfb_put_os9(&fb, 0x05u);
+    os9_cfb_put_os9(&fb, 0x20u);
+    CHECK(!fb.cursor_on, "$05 $20 must hide cursor");
+    os9_cfb_put_os9(&fb, 0x05u);
+    os9_cfb_put_os9(&fb, 0x21u);
+    CHECK(fb.cursor_on, "$05 $21 must show cursor");
+    os9_cfb_put_os9(&fb, 0x07u);
+    CHECK(g_bell_count == 1u, "$07 must invoke bell callback");
+
+    /* $1B color / reverse / underline / default escapes. */
+    os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x32u); os9_cfb_put_os9(&fb, 10u); /* FColor=10 */
+    os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x33u); os9_cfb_put_os9(&fb, 1u);  /* BColor=1  */
+    os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x3Au);                            /* RevOn     */
+    os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x3Cu);                            /* UndLnOn   */
+    os9_cfb_put_os9(&fb, 'Z');
+    CHECK(fb.attr[5][0] == ((10u << 4) | 1u), "reverse attr mismatch: 0x%02X", fb.attr[5][0]);
+    CHECK((fb.ul[5][0] & 1u) == 1u, "underline bit not set");
+    os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x30u);                            /* DefColr   */
+    CHECK(fb.fg == 15u && fb.bg == 0u && !fb.reverse && !fb.underline, "DefColr failed");
+
+    /* $0C clear screen & $0B erase EOS. */
+    os9_cfb_put_os9(&fb, 0x0Cu);
+    CHECK(fb.cx == 0u && fb.cy == 0u && fb.ch[0][0] == ' ' && fb.ch[5][0] == ' ', "$0C clear failed");
 
     TEST_DONE();
 }

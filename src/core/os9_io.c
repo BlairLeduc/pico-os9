@@ -1160,8 +1160,16 @@ static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
     }
     os9_path_t *pd = get_sys_path(io, w->sys_path);
     if (pd != NULL && pd->dt_type == OS9_DT_SCF && pd->u.scf.dev != NULL) {
-        pd->u.scf.dev->edit_in_progress = false;
-        pd->u.scf.dev->edit_len         = 0u;
+        os9_scf_dev_t *dev = pd->u.scf.dev;
+        if (w->line_mode && (sig == OS9_S_ABORT || sig == OS9_S_INTRPT) &&
+            pd->u.scf.opts[OS9_SCF_EKO] != 0u && dev->tx_byte != NULL) {
+            dev->tx_byte(dev->tx_ctx, OS9_C_CR);
+            if (pd->u.scf.opts[OS9_SCF_ALF] != 0u) {
+                dev->tx_byte(dev->tx_ctx, OS9_C_LF);
+            }
+        }
+        dev->edit_in_progress = false;
+        dev->edit_len         = 0u;
     }
     w->active = false;
     os9_sys_err(p, sig);

@@ -1,7 +1,7 @@
-/* console_fb.h — portable RGB565 text console framebuffer with dirty rows.
+/* console_fb.h — portable RGB565 text console framebuffer with dirty rows
+ * and OS-9 Level 2 VTIO / CoVDG control-code interpreter (design.md §6.1).
  *
- * Used by the M0 PicoCalc bring-up banner/echo and tested directly on the
- * host. Pure C11, fixed capacities from config.h, no malloc, no SDK headers.
+ * Pure C11, fixed capacities from config.h, no malloc, no SDK headers.
  */
 #ifndef PICO_OS9_CONSOLE_FB_H
 #define PICO_OS9_CONSOLE_FB_H
@@ -16,8 +16,17 @@
 #define OS9_RGB565(r, g, b) \
     ((uint16_t)((((uint16_t)(r) & 0xF8u) << 8) | (((uint16_t)(g) & 0xFCu) << 3) | (((uint16_t)(b) & 0xF8u) >> 3)))
 
+/* PicoCalc native text console modes (design.md §6.1, M4). */
+typedef enum {
+    OS9_CFB_53X32 = 0, /* 6x10 font, 53x32 (STy 17, recommended default) */
+    OS9_CFB_40X32 = 1, /* 8x10 font, 40x32 (STy 16)                      */
+    OS9_CFB_64X32 = 2, /* 5x10 font, 64x32 (STy 18)                      */
+    OS9_CFB_80X32 = 3, /* 4x10 font, 80x32 (STy 19)                      */
+} os9_cfb_mode_t;
+
 typedef struct {
     const os9_font_t *font;
+    os9_cfb_mode_t    mode;
     uint8_t  cols;
     uint8_t  rows;
     uint8_t  cx;
@@ -25,18 +34,39 @@ typedef struct {
     uint8_t  fg;            /* palette index 0..15 */
     uint8_t  bg;            /* palette index 0..15 */
     bool     cursor_on;
+    bool     reverse;
+    bool     underline;
     uint32_t dirty_rows;    /* bit r set => character row r needs redraw */
     uint16_t palette[16];
     uint8_t  ch[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS];
     uint8_t  attr[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS]; /* low nibble fg, high bg */
+    uint8_t  ul[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* underline bits */
+
+    /* Multi-byte OS-9 VTIO control / escape parser state. */
+    uint8_t  esc_state;     /* 0=idle, 1=0x02(x), 2=0x02(y), 3=0x05(arg), 4=0x1B(cmd), 5=0x1B(arg) */
+    uint8_t  esc_cmd;
+    uint8_t  esc_need;
+    uint8_t  esc_got;
+    uint8_t  esc_args[4];
+
+    /* Optional bell callback (invoked on $07 BEL). */
+    void   (*on_bell)(void *ctx);
+    void    *bell_ctx;
 } os9_console_fb_t;
 
 void os9_cfb_init(os9_console_fb_t *fb, const os9_font_t *font);
+void os9_cfb_set_mode(os9_console_fb_t *fb, os9_cfb_mode_t mode);
+void os9_cfb_set_bell(os9_console_fb_t *fb, void (*on_bell)(void *ctx), void *ctx);
 void os9_cfb_clear(os9_console_fb_t *fb);
 void os9_cfb_set_color(os9_console_fb_t *fb, uint8_t fg, uint8_t bg);
 void os9_cfb_goto(os9_console_fb_t *fb, uint8_t col, uint8_t row);
+
+/* Plain C / diagnostic text helpers (\n resets col to 0, \b erases). */
 void os9_cfb_putc(os9_console_fb_t *fb, char c);
 void os9_cfb_puts(os9_console_fb_t *fb, const char *s);
+
+/* OS-9 Level 2 VTIO / CoVDG byte stream ($00..$0D, $1B escapes, printable). */
+void os9_cfb_put_os9(os9_console_fb_t *fb, uint8_t ch);
 
 /* Render one pixel scanline (y_in_row = 0..font->height-1) of character row
  * `row` into `out[OS9_PANEL_W]` (RGB565). */

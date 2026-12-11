@@ -9,9 +9,12 @@ option(PICO_OS9_HOST "Build the portable core and host tests with no Pico SDK" O
 
 set(PICO_OS9_CORE_SOURCES
     src/core/calendar.c
+    src/core/font_4x10.c
     src/core/font_5x10.c
+    src/core/font_6x10.c
     src/core/font_8x10.c
     src/core/console_fb.c
+    src/core/os9_keymap.c
     src/core/mc6809.c
     src/core/hd6309.c
     src/core/os9_vm.c
@@ -143,6 +146,7 @@ else()
         src/port/southbridge.c
         src/port/kbd.c
         src/port/sd.c
+        src/port/sd_blk.c
         src/port/diskio.c
         src/port/storage.c
         src/port/rtc.c
@@ -162,6 +166,7 @@ else()
         PICO_OS9_RAM_TIER=${PICO_OS9_RAM_TIER}
         PICO_OS9_CLK_MHZ=${PICO_OS9_CLK_MHZ}
         PICO_CLOCK_ADJUST_PERI_CLOCK_WITH_SYS_CLOCK=1
+        PICO_STACK_SIZE=0x1000
         PICO_CORE1_STACK_SIZE=0x1000
         PICO_DEFAULT_UART=${PICO_OS9_UART_PORT}
         PICO_DEFAULT_UART_TX_PIN=${PICO_OS9_UART_TX}
@@ -183,6 +188,7 @@ else()
         hardware_spi
         hardware_uart
         hardware_vreg
+        hardware_watchdog
         hardware_xip_cache
     )
 

@@ -4,6 +4,74 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M4: PicoCalc interactive OS-9 Shell bring-up
+
+2026-12-10. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico
+Plus 2 W, RP2350B rev 2, `150 MHz`, `1100 mV`, 8 MB QSPI PSRAM, 8 MB carrier
+SPI PSRAM, ST7365P LCD, STM32 southbridge, SDHC card, DS3231 RTC) + host
+CTest (14/14).
+
+- **Settled `design.md` §8 #8** directly from upstream `nitros9project/nitros9`
+  (`main`: `level2/coco3/modules/vtio.asm`, `covdg.asm`, `level1/modules/scf.asm`,
+  `level1/cmds/shellplus.asm`):
+  - Exact CoCo 3 `VTIO` arrow/edit/Break/Clear/F1/F2/Alt codes and `SS.KySns`
+    bitmask (`$01` Shift, `$02` Ctrl, `$04` Alt, `$08` Up, `$10` Down, `$20` Left,
+    `$40` Right, `$80` Space).
+  - Exact `CoVDG`/`VTIO` control codes (`$00..$0D`, `$02 x y`, `$05`, `$1B`
+    color/reverse/underline).
+  - Real-hardware debugging against `Shell+ v2.2a` command history settled two
+    subtle SCF/VTIO invariants: `SS.Fill` loads `PD.BUF` (`last_line`) rather
+    than raw RX (`scf.asm:575–617`), and `VTIO` queues `PD.INT`/`PD.QUT` into
+    `ReadBuf` before sending `S$Intrpt`/`S$Abort` (`vtio.asm:847`) while
+    cancelled cooked `I$ReadLn` emits `CR+LF` (`scf.asm:1426–1431`).
+- **Portable core additions (`src/core/`, zero Pico SDK headers, zero `malloc`):**
+  - `src/core/font_6x10.c` (53×32 default, `STy 17`) and `src/core/font_4x10.c`
+    (80×32, `STy 19`) alongside existing `5x10` (64×32) and `8x10` (40×32).
+  - `src/core/console_fb.{h,c}`: mode switching (`53×32`, `40×32`, `64×32`,
+    `80×32`) and full OS-9 `VTIO`/`CoVDG` byte stream (`os9_cfb_put_os9`).
+  - `src/core/os9_keymap.{h,c}`: PicoCalc southbridge `[state, code]` → OS-9
+    `VTIO` character + `SS.KySns` tracker (guarding `HW §6.3` Shift+Left/Right
+    release swallow) + system hotkeys (`Alt+1..4` display modes, `Alt+Up/Down`
+    backlight, `Ctrl+Alt+Del` clean reboot).
+  - `src/core/fm_scf.{h,c}` & `src/core/os9_io.c`: wired `SS.KySns` GetStat/SetStat,
+    dynamic `os9_scf_set_size()`, exact `SS.Fill` `PD.BUF` semantics, `VTIO`
+    `ReadBuf` queuing, and `ClearCurrentLine` `CR+LF` on cancelled `I$ReadLn`.
+  - `src/core/os9_kernel.{h,c}`: `total_cycles` counter for live VM throughput
+    measurement (`§8 #12`).
+- **Dual-core PicoCalc runtime (`src/port/`):**
+  - `src/port/sd_blk.{h,c}`: Core 1 FatFs SD image block service (all FatFs
+    objects static in SRAM per `HW §2.3`) with lock-free Core 0 `os9_block_dev_t`
+    RPC, auto-discovering `/os9/boot.vhd`, `/os9/boot.dsk`, `/os9/h0.*`, or any
+    `.vhd`/`.dsk` in `/os9/`, plus optional `/os9/d0..d3`.
+  - `src/port/main.c`: Core 0 runs the native ARM OS-9 kernel in 8 MB QSPI
+    PSRAM (`1,024 × 8 KB` blocks, top block marked `NotRAM`), 60 Hz hardware
+    tick, DS3231-seeded wall clock, keyboard translation, and 10 s UART
+    telemetry; Core 1 owns ST7365P LCD (coalesced dirty-row DMA blits),
+    southbridge keyboard poll, SD RPCs, RTC, and UART log drain (zero `sleep_*`
+    on Core 1, zero `printf` on Core 0 after Core 1 launch).
+  - Bumped `PICO_STACK_SIZE=0x1000` (4 KB `SCRATCH_Y`) alongside
+    `PICO_CORE1_STACK_SIZE=0x1000` (4 KB `SCRATCH_X`).
+- **PicoCalc hardware verification (2026-12-10, `/os9/boot.dsk` = NitrOS-9 3.3.0
+  6309 `nos96309l2v030300coco3_40d_1.dsk`):**
+  - Booted unmodified `Shell+ v2.2a` to `{term|02}/h0:` in **976 ms** with
+    **8,168 KB free** (`1024` blocks), DS3231 UTC time, and zero errors
+    (`sb_err=0 kbd_ovf=0 log_drop=0`).
+  - Measured initial VM throughput (`§8 #12`): **3.56 MHz** effective 6309 VM
+    speed at `150 MHz` `clk_sys` with process RAM in QSPI PSRAM and Core 1
+    presenting (`stack=[1824/2048 -> bumped to 4096, 532/4096]`).
+  - Interactively verified on PicoCalc keyboard & LCD: `dir`, `dir -e`, `procs`,
+    `mdir`, `mfree`, `free`, `cputype`, `date`, `tmode`, `copy`, `list`, `del`,
+    pipelines (`dir ! tee`, `dir cmds ! dump`), Backspace, `Ctrl+C`, Up/Down
+    command history, `Alt+1..4` (`53×32`, `40×32`, `64×32`, `80×32`) mode
+    switching, and `Alt+Up/Down` LCD backlight control.
+- **Host CTest (`-DPICO_OS9_HOST=ON`):** **14/14 passed (0 skipped, 1.64 s)**
+  including expanded `test_console_fb` and new `test_os9_keymap`.
+- **RP2350B cross-build (`arm-none-eabi-gcc` 15.2.1):** zero warnings under
+  `-std=c11 -Wall -Wextra -Werror` (`pico-os9.uf2`, `text=216976, bss=106060`).
+- **Not yet checked (planned for M5–M9):** `/r0` carrier-PSRAM RAM disk, `/sd`
+  native FAT32 `PCF`, multi-window `/w1`–`/w7` + graphics, PWM5 audio, `/t1`
+  serial shell, and `300 MHz` overclock / multi-hour soak.
+
 ## M3: RBF, SCF, PipeMan & real NitrOS-9 3.3.0 Shell on Host
 
 2026-12-10. Host-verified milestone (`design.md` §7 M3) + RP2350B ARM

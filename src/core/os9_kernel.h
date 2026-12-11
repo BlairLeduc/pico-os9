@@ -124,6 +124,7 @@ typedef struct os9_kernel_s {
 
     os9_time_t        time;
     uint64_t          total_ticks;
+    uint64_t          total_cycles;
 
     /* Last abnormal VM fault (for diagnostics / tests). */
     uint8_t           last_fault_pid;

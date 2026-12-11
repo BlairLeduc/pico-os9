@@ -50,6 +50,10 @@ typedef struct {
     uint8_t  ssig_pid;
     uint8_t  ssig_code;
 
+    /* SS.KySns ($27) live key-sense bits and mode flag (vtio.asm, §8 #8). */
+    uint8_t  kysns_bits;
+    bool     kysns_mode;
+
     /* Line-editing state for active ReadLn on this device. */
     uint8_t  edit_buf[256];
     uint16_t edit_len;
@@ -68,6 +72,12 @@ typedef struct {
 /* Initialize an SCF character device (or /nil when is_null=true). */
 void os9_scf_dev_init(os9_scf_dev_t *dev, void (*tx_byte)(void *ctx, uint8_t ch),
                       void *tx_ctx, uint16_t cols, uint16_t rows, bool is_null);
+
+/* Update console dimensions reported by SS.ScSiz (e.g. after mode switch). */
+void os9_scf_set_size(os9_scf_dev_t *dev, uint16_t cols, uint16_t rows);
+
+/* Update live SS.KySns bitmask from keyboard state. */
+void os9_scf_set_kysns(os9_scf_dev_t *dev, uint8_t bits);
 
 /* Push one received byte into `dev`.
  * If the byte matches V.INTR or V.QUIT, it is NOT queued and `*out_sig` is set

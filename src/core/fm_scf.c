@@ -121,6 +121,18 @@ void os9_scf_dev_init(os9_scf_dev_t *dev, void (*tx_byte)(void *ctx, uint8_t ch)
     dev->qut_char = o[OS9_SCF_QUT];
 }
 
+void os9_scf_set_size(os9_scf_dev_t *dev, uint16_t cols, uint16_t rows) {
+    if (dev == NULL) return;
+    dev->cols = (cols != 0u) ? cols : 53u;
+    dev->rows = (rows != 0u) ? rows : 32u;
+    dev->default_opts[OS9_SCF_PAG] = (uint8_t)(dev->rows > 255u ? 255u : dev->rows);
+}
+
+void os9_scf_set_kysns(os9_scf_dev_t *dev, uint8_t bits) {
+    if (dev == NULL) return;
+    dev->kysns_bits = bits;
+}
+
 bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
     if (out_sig != NULL) {
         *out_sig = 0u;
@@ -134,6 +146,12 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
         if (out_sig != NULL) {
             *out_sig = OS9_S_INTRPT;
         }
+        /* vtio.asm:847 queues the char into ReadBuf before signalling. */
+        if (dev->rx_count < OS9_SCF_RX_SIZE) {
+            dev->rx_buf[dev->rx_head] = ch;
+            dev->rx_head = (uint16_t)((dev->rx_head + 1u) % OS9_SCF_RX_SIZE);
+            dev->rx_count++;
+        }
         return true;
     }
     if (dev->qut_char != 0u && ch == dev->qut_char) {
@@ -141,6 +159,11 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
         dev->edit_len         = 0u;
         if (out_sig != NULL) {
             *out_sig = OS9_S_ABORT;
+        }
+        if (dev->rx_count < OS9_SCF_RX_SIZE) {
+            dev->rx_buf[dev->rx_head] = ch;
+            dev->rx_head = (uint16_t)((dev->rx_head + 1u) % OS9_SCF_RX_SIZE);
+            dev->rx_count++;
         }
         return true;
     }
@@ -290,19 +313,23 @@ os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
             continue;
         }
 
-        /* Delete line. */
-        if (p->opts[OS9_SCF_DEL] != 0u && ch == p->opts[OS9_SCF_DEL]) {
-            if (p->opts[OS9_SCF_DLO] != 0u) {
-                if (p->opts[OS9_SCF_EKO] != 0u) {
-                    dev_tx_cr(dev, p->opts);
+        /* Delete line (also PD.INT / PD.QUT ClearCurrentLine, scf.asm:1405-1406). */
+        if ((p->opts[OS9_SCF_DEL] != 0u && ch == p->opts[OS9_SCF_DEL]) ||
+            (p->opts[OS9_SCF_INT] != 0u && ch == p->opts[OS9_SCF_INT]) ||
+            (p->opts[OS9_SCF_QUT] != 0u && ch == p->opts[OS9_SCF_QUT])) {
+            if (dev->edit_len > 0u) {
+                if (p->opts[OS9_SCF_DLO] != 0u) {
+                    if (p->opts[OS9_SCF_EKO] != 0u) {
+                        dev_tx_cr(dev, p->opts);
+                    }
+                } else {
+                    while (dev->edit_len > 0u) {
+                        dev->edit_len--;
+                        dev_echo_bs(dev, p->opts);
+                    }
                 }
-            } else {
-                while (dev->edit_len > 0u) {
-                    dev->edit_len--;
-                    dev_echo_bs(dev, p->opts);
-                }
+                dev->edit_len = 0u;
             }
-            dev->edit_len = 0u;
             continue;
         }
 
@@ -479,7 +506,7 @@ uint8_t os9_scf_getstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code) {
         return OS9_E_OK;
 
     case OS9_SS_KYSNS:
-        proc->vm.cpu.a = 0u;
+        proc->vm.cpu.a = dev->kysns_bits;
         return OS9_E_OK;
 
     default:
@@ -544,23 +571,30 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         p->opts[OS9_SCF_BAU] = (uint8_t)(proc->vm.cpu.y & 0xFFu);
         return OS9_E_OK;
 
+    case OS9_SS_KYSNS:
+        dev->kysns_mode = (proc->vm.cpu.x != 0u);
+        return OS9_E_OK;
+
     case OS9_SS_FILL: {
-        /* Pre-load input buffer (scf.asm:575-617). */
-        uint16_t src     = proc->vm.cpu.x;
-        bool     no_cr   = (proc->vm.cpu.y & 0x8000u) != 0u;
-        uint16_t count   = (uint16_t)(proc->vm.cpu.y & 0xFFu);
+        /* Pre-load PD.BUF (last_line duplicate buffer) without queuing into
+         * raw RX (scf.asm:575-617; used by Shell+ v2.2a command history). */
+        uint16_t src   = proc->vm.cpu.x;
+        bool     no_cr = (proc->vm.cpu.y & 0x8000u) != 0u;
+        uint16_t count = (uint16_t)(proc->vm.cpu.y & 0xFFu);
+        if (count > sizeof(dev->last_line)) {
+            count = (uint16_t)sizeof(dev->last_line);
+        }
         for (uint16_t i = 0; i < count; i++) {
             uint8_t b = 0u;
             if (!os9_vm_read8(&proc->vm, (uint16_t)(src + i), &b)) {
                 return OS9_E_READ;
             }
-            uint8_t sig = 0u;
-            (void)os9_scf_push_rx(dev, b, &sig);
+            dev->last_line[i] = b;
         }
-        if (!no_cr) {
-            uint8_t sig = 0u;
-            (void)os9_scf_push_rx(dev, OS9_C_CR, &sig);
+        if (!no_cr && count < sizeof(dev->last_line)) {
+            dev->last_line[count++] = OS9_C_CR;
         }
+        dev->last_len = count;
         return OS9_E_OK;
     }
 
