@@ -18,7 +18,7 @@ static int test_defaults(void) {
         CHECK(!cfg.drives_explicit[i], "default drive %u explicit should be false", i);
     }
     CHECK(cfg.cpu_mode == OS9_VM_CPU_6309_NAT, "default cpu_mode should be 6309_nat");
-    CHECK(cfg.console_sty == OS9_STY_PC_53X32, "default console_sty should be 53x32");
+    CHECK(cfg.console_sty == OS9_STY_PC_64X32, "default console_sty should be 64x32");
     CHECK(cfg.status_bar == true, "default status_bar should be on");
     CHECK(cfg.ramdisk_mode == OS9_RAMDISK_PRESERVE, "default ramdisk_mode should be preserve");
     CHECK(cfg.ramdisk_path[0] == '\0', "default ramdisk_path should be empty");
@@ -39,7 +39,7 @@ static int test_parse_full(void) {
         "d2 = /os9/apps.dsk ; trailing\n"
         "d3 = auto\n"
         "cpu = 6809\n"
-        "console_sty = 64\n"
+        "console_sty = 53\n"
         "status_bar = off\n"
         "ramdisk = /os9/ram_preload.dsk\n"
         "clock_mhz = 300\n"
@@ -65,7 +65,7 @@ static int test_parse_full(void) {
     CHECK(cfg.drives[3][0] == '\0', "d3 should be empty");
     CHECK(cfg.drives_explicit[3] == false, "d3=auto should not be explicit");
     CHECK(cfg.cpu_mode == OS9_VM_CPU_6809, "cpu_mode should be 6809");
-    CHECK(cfg.console_sty == OS9_STY_PC_64X32, "console_sty should be 64x32");
+    CHECK(cfg.console_sty == OS9_STY_PC_53X32, "console_sty should be 53x32");
     CHECK(cfg.status_bar == false, "status_bar should be off");
     CHECK(cfg.ramdisk_mode == OS9_RAMDISK_PRELOAD, "ramdisk_mode should be preload");
     CHECK(strcmp(cfg.ramdisk_path, "/os9/ram_preload.dsk") == 0, "ramdisk_path mismatch");

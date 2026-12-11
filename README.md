@@ -20,7 +20,7 @@ Instead of emulating a TRS-80 Color Computer 3's GIME/PIA hardware, `pico-os9` i
   - **`/sd`**: native FAT32 access (`DT.PCF`) directly from OS-9 commands (`dir /sd`, `copy /sd/file /r0/file`, etc.).
 - **Multi-window display & 2D graphics:**
   - 8 concurrent windows (`/term` + `/w1`–`/w7`) with a toggleable 10 px status bar.
-  - 4 native PicoCalc 320×320 text modes: **53×32** (default, 6×10), **40×32** (8×10), **64×32** (5×10), **80×32** (4×10).
+  - 4 native PicoCalc 320×320 text modes: **64×32** (default, 5×10), **53×32** (6×10), **40×32** (8×10), **80×32** (4×10).
   - CoCo 3 `WindInt`/`GrfDrv` graphics (`STy 1–8`) and PicoCalc native 320×320 graphics (`STy 16–22`) with `GFX2` support, Get/Put buffers, and keyboard-driven `SS.Mouse` / `SS.MsSig` pointer sprite.
 - **Peripherals & built-in tools:**
   - Stereo PWM5 DMA audio (`36.6 kHz`, 11/12-bit) for `$07` BEL and `SS.Tone`.
@@ -74,9 +74,9 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 |---|---|
 | `Alt+1` – `Alt+8` | Switch active window (`/term`, `/w1`–`/w7`) |
 | `Alt+Tab` | Cycle to next active window |
-| `Alt+F1` | Switch active window to **53×32** (6×10, default) |
+| `Alt+F1` | Switch active window to **53×32** (6×10) |
 | `Alt+F2` | Switch active window to **40×32** (8×10) |
-| `Alt+F3` | Switch active window to **64×32** (5×10) |
+| `Alt+F3` | Switch active window to **64×32** (5×10, default) |
 | `Alt+F4` | Switch active window to **80×32** (4×10) |
 | `Alt+S` / `Alt+F5` | Toggle 10 px status bar |
 | `Alt+Up` / `Alt+Down` | Adjust LCD backlight (or move mouse pointer when mouse mode is ON) |
@@ -123,7 +123,7 @@ Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, 
 | `d0`–`d3` | — | SD path, `none` (leave empty), or `auto` | `auto` |
 | `startup` | — | `on` / `off` (execute `/dd/startup` on boot) | `on` |
 | `cpu` | `cpu_mode` | `6809`, `6309`, `6309_emu` | `6309` |
-| `console_sty` | `font`, `console` | `40` (`16`), `53` (`17`), `64` (`18`), `80` (`19`) | `53` |
+| `console_sty` | `font`, `console` | `40` (`16`), `53` (`17`), `64` (`18`), `80` (`19`) | `64` |
 | `status_bar` | `bar` | `on` / `off` (`true`/`false`/`1`/`0`) | `on` |
 | `ramdisk` | `r0` | `preserve`, `format`, or SD path to preload into `/r0` | `preserve` |
 | `clock_mhz` | `clock` | `150`, `300`, or `default` | `150` |

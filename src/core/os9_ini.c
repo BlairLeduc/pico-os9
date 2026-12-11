@@ -71,7 +71,7 @@ void os9_ini_defaults(os9_ini_t *cfg) {
     if (cfg == NULL) return;
     memset(cfg, 0, sizeof(*cfg));
     cfg->cpu_mode     = OS9_VM_CPU_6309_NAT;
-    cfg->console_sty  = OS9_STY_PC_53X32;
+    cfg->console_sty  = OS9_STY_PC_64X32;
     cfg->status_bar   = true;
     cfg->ramdisk_mode = OS9_RAMDISK_PRESERVE;
     cfg->clock_mhz    = 0u; /* use build default (150 MHz unless built at 300) */
@@ -328,10 +328,10 @@ const char *os9_ini_cpu_name(os9_vm_cpu_mode_t mode) {
 unsigned os9_ini_sty_cols(uint8_t sty) {
     switch (sty) {
     case OS9_STY_PC_40X32: return 40u;
-    case OS9_STY_PC_64X32: return 64u;
+    case OS9_STY_PC_53X32: return 53u;
     case OS9_STY_PC_80X32: return 80u;
-    case OS9_STY_PC_53X32:
-    default:               return 53u;
+    case OS9_STY_PC_64X32:
+    default:               return 64u;
     }
 }
 

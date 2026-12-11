@@ -134,7 +134,7 @@ void os9_scf_dev_init(os9_scf_dev_t *dev, void (*tx_byte)(void *ctx, uint8_t ch)
 
 void os9_scf_set_size(os9_scf_dev_t *dev, uint16_t cols, uint16_t rows) {
     if (dev == NULL) return;
-    dev->cols = (cols != 0u) ? cols : 53u;
+    dev->cols = (cols != 0u) ? cols : 64u;
     dev->rows = (rows != 0u) ? rows : 32u;
     dev->default_opts[OS9_SCF_PAG] = (uint8_t)(dev->rows > 255u ? 255u : dev->rows);
 }

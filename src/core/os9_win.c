@@ -287,7 +287,7 @@ static void auto_define_if_needed(os9_win_t *w) {
     if (w->defined) return;
     const os9_sty_info_t *info = os9_sty_lookup(w->mgr->default_sty);
     if (info == NULL) {
-        info = os9_sty_lookup(OS9_STY_PC_53X32);
+        info = os9_sty_lookup(OS9_STY_PC_64X32);
     }
     uint8_t rows = effective_text_rows(w->mgr, info->sty, info->rows);
     uint8_t fcol = info->is_native ? 15u : 0u;
@@ -1530,7 +1530,7 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
     memset(mgr, 0, sizeof(*mgr));
     mgr->mem          = mem;
     mgr->kernel       = k;
-    mgr->default_sty  = os9_sty_lookup(default_sty) ? default_sty : OS9_STY_PC_53X32;
+    mgr->default_sty  = os9_sty_lookup(default_sty) ? default_sty : OS9_STY_PC_64X32;
     mgr->active_win   = 0u;
     mgr->status_bar   = false;
     mgr->panel_dirty  = true;

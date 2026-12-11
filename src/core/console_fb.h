@@ -18,10 +18,10 @@
 
 /* PicoCalc native text console modes (design.md §6.1, M4). */
 typedef enum {
-    OS9_CFB_53X32 = 0, /* 6x10 font, 53x32 (STy 17, recommended default) */
-    OS9_CFB_40X32 = 1, /* 8x10 font, 40x32 (STy 16)                      */
-    OS9_CFB_64X32 = 2, /* 5x10 font, 64x32 (STy 18)                      */
-    OS9_CFB_80X32 = 3, /* 4x10 font, 80x32 (STy 19)                      */
+    OS9_CFB_53X32 = 0, /* 6x10 font, 53x32 (STy 17)                   */
+    OS9_CFB_40X32 = 1, /* 8x10 font, 40x32 (STy 16)                   */
+    OS9_CFB_64X32 = 2, /* 5x10 font, 64x32 (STy 18, default console)  */
+    OS9_CFB_80X32 = 3, /* 4x10 font, 80x32 (STy 19)                   */
 } os9_cfb_mode_t;
 
 typedef struct {

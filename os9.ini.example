@@ -29,7 +29,7 @@
 cpu = 6309
 
 # Initial /term text mode (columns or PicoCalc STy): 40 (16), 53 (17), 64 (18), 80 (19).
-console_sty = 53
+console_sty = 64
 
 # 10 px bottom status bar: on or off (toggle at runtime with Alt+S / Alt+F5).
 status_bar = on
