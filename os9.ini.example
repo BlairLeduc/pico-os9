@@ -1,0 +1,48 @@
+# pico-os9 boot configuration — copy to /os9/os9.ini on your microSD card.
+#
+# Line endings: Unix LF, Windows CRLF, or native OS-9 bare CR ($0D) are all
+# accepted. You can also write/update this file directly from OS-9 via
+# `pcalc save` or the Alt+M System Menu ("Save /os9/os9.ini").
+#
+# Paths containing '#', ';', quotes, or leading/trailing spaces should be
+# enclosed in double quotes, e.g. d0 = "/os9/my #1 disk.dsk".
+
+# Boot volume (/h0, default /dd).
+# Default (auto): checks /os9/boot.vhd, /os9/boot.dsk, /os9/h0.vhd, /os9/h0.dsk,
+# then the first .vhd/.dsk found in /os9/ or /.
+# boot_disk = /os9/boot.dsk
+
+# Optional secondary RBF drives (/d0../d3).
+# Use a path, "auto" (default: mounts /os9/dN.vhd or /os9/dN.dsk if present),
+# or "none" (explicitly leave the drive empty).
+# d0 = auto
+# d1 = auto
+# d2 = none
+# d3 = none
+
+# Default VM CPU mode for newly forked processes: 6309 (native), 6309_emu, or 6809.
+cpu = 6309
+
+# Initial /term text mode (columns or PicoCalc STy): 40 (16), 53 (17), 64 (18), 80 (19).
+console_sty = 53
+
+# 10 px bottom status bar: on or off (toggle at runtime with Alt+S / Alt+F5).
+status_bar = on
+
+# Carrier SPI PSRAM RAM disk (/r0, 8 MB):
+#   preserve  - keep existing valid RBF filesystem across soft reboot (default)
+#   format    - always format a blank /r0 on boot
+#   <path>    - preload /r0 from an SD RBF image (e.g. /os9/ramdisk.dsk)
+ramdisk = preserve
+
+# RP2350B system clock: 150 (default, 1.10 V) or 300 (overclock, 1.20 V).
+# At 300 MHz, 6809 runs at ~9.35-11.46 MHz and /r0 reaches ~5.2 MB/s write.
+clock_mhz = 150
+
+# Initial LCD backlight (16..240) and keyboard backlight (0..240), or "default"
+# to keep the PicoCalc southbridge MCU power-on setting.
+# lcd_bkl = 160
+# kbd_bkl = 0
+
+# Auto-spawn an interactive OS-9 shell on USB-C serial /t1 (115200 8N1): on or off.
+t1_shell = off
