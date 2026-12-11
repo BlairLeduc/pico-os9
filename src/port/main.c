@@ -1531,7 +1531,8 @@ int main(void) {
     uint64_t next_hb_us   = time_us_64() + 10000000u;
     uint64_t hb_cycles    = 0u;
     uint64_t hb_busy_us   = 0u;
-    unsigned last_procs   = os9_kernel_active_procs(&s_kernel);
+    unsigned last_procs     = os9_kernel_active_procs(&s_kernel);
+    uint32_t last_fault_seq = 0u;
 
     for (;;) {
         pump_keyboard(true);
@@ -1569,6 +1570,20 @@ int main(void) {
         if (cur_procs != last_procs) {
             log_printf("os9: procs %u -> %u\n", last_procs, cur_procs);
             last_procs = cur_procs;
+        }
+
+        if (s_kernel.last_fault_seq != last_fault_seq) {
+            last_fault_seq = s_kernel.last_fault_seq;
+            log_printf("os9: FAULT #%lu pid=%u mod=%s+$%04X reason=%u PC=$%04X addr=$%04X S=$%04X U=$%04X\n",
+                       (unsigned long)last_fault_seq,
+                       (unsigned)s_kernel.last_fault_pid,
+                       s_kernel.last_fault_mod[0] ? s_kernel.last_fault_mod : "?",
+                       (unsigned)((uint16_t)(s_kernel.last_fault_pc - s_kernel.last_fault_mod_base)),
+                       (unsigned)s_kernel.last_fault_reason,
+                       (unsigned)s_kernel.last_fault_pc,
+                       (unsigned)s_kernel.last_fault_addr,
+                       (unsigned)s_kernel.last_fault_s,
+                       (unsigned)s_kernel.last_fault_u);
         }
 
         /* OS-9 SysGo handoff: once /dd/startup shell exits, spawn interactive shell. */

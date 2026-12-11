@@ -408,13 +408,28 @@ int main(int argc, char **argv) {
 
     enable_raw_tty();
 
-    bool     stdin_eof   = false;
-    uint32_t step_count  = 0u;
+    bool     stdin_eof      = false;
+    uint32_t step_count     = 0u;
+    uint32_t last_fault_seq = 0u;
 
     while (os9_kernel_active_procs(k) > 0u) {
         /* Poll stdin without blocking when processes are runnable, or wait
          * briefly when all processes are blocked on I/O or sleeping. */
         bool ran = os9_kernel_step(k, 4096u);
+        if (k->last_fault_seq != last_fault_seq) {
+            last_fault_seq = k->last_fault_seq;
+            fprintf(stderr,
+                    "[pico-os9-host] FAULT #%lu pid=%u mod=%s+$%04X reason=%u PC=$%04X addr=$%04X S=$%04X U=$%04X\n",
+                    (unsigned long)last_fault_seq,
+                    (unsigned)k->last_fault_pid,
+                    k->last_fault_mod[0] ? k->last_fault_mod : "?",
+                    (unsigned)((uint16_t)(k->last_fault_pc - k->last_fault_mod_base)),
+                    (unsigned)k->last_fault_reason,
+                    (unsigned)k->last_fault_pc,
+                    (unsigned)k->last_fault_addr,
+                    (unsigned)k->last_fault_s,
+                    (unsigned)k->last_fault_u);
+        }
         if (ran) {
             step_count++;
             if ((step_count & 15u) == 0u) {

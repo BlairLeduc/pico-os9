@@ -127,11 +127,20 @@ typedef struct os9_kernel_s {
     uint64_t          total_ticks;
     uint64_t          total_cycles;
 
-    /* Last abnormal VM fault (for diagnostics / tests). */
+    /* Last abnormal VM fault (for diagnostics / `pcalc fault` / tests). */
+    uint32_t          last_fault_seq;
     uint8_t           last_fault_pid;
     os9_vm_stop_t     last_fault_reason;
     uint16_t          last_fault_pc;
     uint16_t          last_fault_addr;
+    uint16_t          last_fault_s;
+    uint16_t          last_fault_u;
+    uint16_t          last_fault_x;
+    uint16_t          last_fault_y;
+    uint8_t           last_fault_dp;
+    uint8_t           last_fault_dat_prot[OS9_DAT_SLOTS];
+    uint16_t          last_fault_mod_base;
+    char              last_fault_mod[16];
 
     /* Last root-process (parent_pid == 0) exit code for host test runners. */
     uint8_t           last_root_exit_pid;

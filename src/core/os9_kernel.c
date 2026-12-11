@@ -2180,6 +2180,34 @@ unsigned os9_kernel_active_procs(const os9_kernel_t *k) {
     return n;
 }
 
+static void record_vm_fault(os9_kernel_t *k, const os9_proc_t *p) {
+    k->last_fault_seq++;
+    k->last_fault_pid      = p->pid;
+    k->last_fault_reason   = p->vm.stop_reason;
+    k->last_fault_pc       = p->vm.fault_pc;
+    k->last_fault_addr     = p->vm.fault_addr;
+    k->last_fault_s        = p->vm.cpu.s;
+    k->last_fault_u        = p->vm.cpu.u;
+    k->last_fault_x        = p->vm.cpu.x;
+    k->last_fault_y        = p->vm.cpu.y;
+    k->last_fault_dp       = p->vm.cpu.dp;
+    k->last_fault_mod_base = p->p_modul;
+    for (unsigned s = 0; s < OS9_DAT_SLOTS; s++) {
+        k->last_fault_dat_prot[s] = p->vm.dat.prot[s];
+    }
+    k->last_fault_mod[0] = '\0';
+    if (p->primary_mod_idx >= 0 && p->primary_mod_idx < (int)OS9_MAX_MODS &&
+        k->moddir.entries[p->primary_mod_idx].used) {
+        const os9_mod_entry_t *e = &k->moddir.entries[p->primary_mod_idx];
+        size_t n = e->name_len;
+        if (n >= sizeof(k->last_fault_mod)) {
+            n = sizeof(k->last_fault_mod) - 1u;
+        }
+        memcpy(k->last_fault_mod, e->name, n);
+        k->last_fault_mod[n] = '\0';
+    }
+}
+
 bool os9_kernel_step(os9_kernel_t *k, uint32_t slice_cycles) {
     /* Pick highest (priority + age) READY process with round-robin tie-break. */
     int best_slot = -1;
@@ -2243,24 +2271,15 @@ bool os9_kernel_step(os9_kernel_t *k, uint32_t slice_cycles) {
         case OS9_VM_STOP_YIELD:
             break;
         case OS9_VM_STOP_TRAP_DIV0:
-            k->last_fault_pid    = p->pid;
-            k->last_fault_reason = p->vm.stop_reason;
-            k->last_fault_pc     = p->vm.fault_pc;
-            k->last_fault_addr   = p->vm.fault_addr;
+            record_vm_fault(k, p);
             proc_exit(k, p, 45u); /* E$DivZer (krnp2.asm:110) */
             break;
         case OS9_VM_STOP_TRAP_ILL:
-            k->last_fault_pid    = p->pid;
-            k->last_fault_reason = p->vm.stop_reason;
-            k->last_fault_pc     = p->vm.fault_pc;
-            k->last_fault_addr   = p->vm.fault_addr;
+            record_vm_fault(k, p);
             proc_exit(k, p, 18u); /* E$IllOpr (krnp2.asm:105) */
             break;
         default:
-            k->last_fault_pid    = p->pid;
-            k->last_fault_reason = p->vm.stop_reason;
-            k->last_fault_pc     = p->vm.fault_pc;
-            k->last_fault_addr   = p->vm.fault_addr;
+            record_vm_fault(k, p);
             proc_exit(k, p, OS9_E_PRCABT);
             break;
         }

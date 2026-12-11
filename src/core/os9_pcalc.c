@@ -329,7 +329,8 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
                    "       pcalc cpu 6809|6309    default CPU\n"
                    "       pcalc clock 150|300    next boot MHz\n"
                    "       pcalc save             write os9.ini\n"
-                   "       pcalc bench            run VM bench\n");
+                   "       pcalc bench            run VM bench\n"
+                   "       pcalc fault            last VM fault\n");
         return OS9_E_OK;
     }
 
@@ -463,6 +464,42 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         }
         out_append(out, cap, len, "pcalc save: write failed\n");
         return OS9_E_WRITE;
+    }
+
+    if (streq_ci(tok1, "fault")) {
+        if (pc->kernel == NULL || pc->kernel->last_fault_seq == 0u) {
+            out_append(out, cap, len, "No VM faults recorded\n");
+            return OS9_E_OK;
+        }
+        const os9_kernel_t *k = pc->kernel;
+        const char *rsn = "OTHER";
+        switch (k->last_fault_reason) {
+        case OS9_VM_STOP_FAULT_RD:  rsn = "FAULT_RD";  break;
+        case OS9_VM_STOP_FAULT_WR:  rsn = "FAULT_WR";  break;
+        case OS9_VM_STOP_TRAP_ILL:  rsn = "TRAP_ILL";  break;
+        case OS9_VM_STOP_TRAP_DIV0: rsn = "TRAP_DIV0"; break;
+        case OS9_VM_STOP_SWI_UNSET: rsn = "SWI_UNSET"; break;
+        default: break;
+        }
+        out_append(out, cap, len, "Fault #%lu: pid=%u mod=%s+$%04X %s\n",
+                   (unsigned long)k->last_fault_seq,
+                   (unsigned)k->last_fault_pid,
+                   k->last_fault_mod[0] ? k->last_fault_mod : "?",
+                   (unsigned)((uint16_t)(k->last_fault_pc - k->last_fault_mod_base)),
+                   rsn);
+        out_append(out, cap, len, "PC=$%04X addr=$%04X S=$%04X U=$%04X X=$%04X Y=$%04X DP=$%02X\n",
+                   (unsigned)k->last_fault_pc, (unsigned)k->last_fault_addr,
+                   (unsigned)k->last_fault_s, (unsigned)k->last_fault_u,
+                   (unsigned)k->last_fault_x, (unsigned)k->last_fault_y,
+                   (unsigned)k->last_fault_dp);
+        out_append(out, cap, len, "DAT:");
+        for (unsigned s = 0; s < OS9_DAT_SLOTS; s++) {
+            const char *pr = (k->last_fault_dat_prot[s] == OS9_DAT_PROT_RW) ? "RW" :
+                             (k->last_fault_dat_prot[s] == OS9_DAT_PROT_RO) ? "RO" : "--";
+            out_append(out, cap, len, " %u:%s", s, pr);
+        }
+        out_append(out, cap, len, "\n");
+        return OS9_E_OK;
     }
 
     if (streq_ci(tok1, "bench")) {
