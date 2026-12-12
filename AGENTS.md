@@ -15,8 +15,8 @@ per-process VM whose `SWI2` system calls trap directly into ARM.
 
 **Status: M0–M9 complete (2026-12-11)** (`docs/design.md` §7,
 `docs/milestones.md`; all 14 rows of `docs/design.md` §8 settled). Host CTest
-(19/19, including real NitrOS-9 3.3.0 6809 & 6309 `Shell+ v2.2a`, `BASIC09` +
-`GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
+(23/23, including the CPU oracles against XRoar, real NitrOS-9 3.3.0
+6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
 `display`, `setime`, `date`, concurrent multi-window + `/t1` shells,
 `F$Alarm`/`F$TimAlm`/`F$VIRQ`, `SS.Tone`, keyboard `SS.Mouse`/`SS.MsSig`,
 resident `mount`/`pcalc`, `Alt+M` overlay, `/os9/os9.ini`, and VM benchmark
@@ -63,6 +63,39 @@ Carried over from `pico-coco` and `pico-coco3`:
 - **The VM is pure OS-9 Level 2 ABI (`SWI2` trap):** do not add CoCo 3
   GIME/PIA hardware emulation inside `pico-os9`. Software requiring
   direct CoCo 3 hardware access belongs on `pico-coco3`.
+
+- **A bug fix brings the test that fails without it.** Plant a bug to show
+  that a new test bites, one at a time, and wait a second before restoring
+  the file, or `make` will not see it (`EL §3.3`).
+- **A file copied from a sibling brings its tests and its `THIRD-PARTY.md`
+  entry with it.**
+
+## Build and test
+
+```sh
+tools/setup.sh                # once: lwasm, NitrOS-9's disks, XRoar; --check only reports
+tools/test.sh                 # host build and CTest, in build/host
+tools/test.sh fm_rbf          # only matching tests
+tools/test.sh --strict        # a skip is a failure, as in CI
+tools/test.sh --sanitize      # ASan and UBSan, in build/host-san
+tools/run-host.sh             # NitrOS-9's shell in this terminal, on a copy of the disk
+
+tools/build.sh                # firmware for the Plus 2, boot log on USB-C
+tools/build.sh all            # every variant: dev, dev-w, uart1, uart1-w, release-*
+tools/board-run.sh dev-w 60   # build, flash, log for 60 s and check the log
+tools/flash.sh dev-w          # flash what is built
+tools/uart-log.sh 60 out/x.log
+```
+
+- Every script has `--help`, and runs under macOS's bash 3.2. CI lints them
+  with `shellcheck`.
+- **Before a pull request:** `tools/test.sh --strict` and
+  `tools/build.sh all`. CI (`.github/workflows/ci.yml`) runs those, under
+  gcc and under clang with the sanitizers, on every pull request.
+- One branch and one pull request for each change; `main` is never pushed to.
+- **Flashing overwrites the board**: `board-run.sh` and `flash.sh` write from
+  the start of flash, over a UF2 Loader if there is one. Ask first.
+- Never boot a disk in `roms/` read/write: they are the tests' fixtures.
 
 ## Hardware invariants
 

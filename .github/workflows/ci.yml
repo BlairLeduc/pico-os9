@@ -1,0 +1,101 @@
+# Every pull request, and main: the scripts linted, the core's tests on
+# two compilers, and every firmware variant. The core building clean under
+# -Wall -Wextra -Werror on both targets is what keeps the Pico SDK out of
+# src/core/ (AGENTS.md), and this is where that is enforced.
+#
+# Each job runs the script a person would, so a failure here is one command
+# to see at home: tools/test.sh --strict, or tools/build.sh all.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scripts:
+    name: scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck
+        run: shellcheck tools/*.sh test/host/*.sh
+
+  host:
+    name: host tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+            args: ''
+          - name: clang, sanitizers
+            cc: clang
+            args: --sanitize
+    steps:
+      - uses: actions/checkout@v7
+
+      # What the tests need, each pinned by its script. Kept between runs, so
+      # that a pull request does not wait on three other people's servers.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            out/lwtools
+            out/os9-dl
+            reference/xroar
+          key: test-inputs-${{ runner.os }}-${{ hashFiles('tools/fetch-*.sh') }}
+
+      - name: Fetch the tests' inputs
+        run: tools/setup.sh
+
+      # --strict: a test that skips has not passed (AGENTS.md).
+      - name: Build and test
+        env:
+          CC: ${{ matrix.cc }}
+        run: tools/test.sh --strict ${{ matrix.args }}
+
+  firmware:
+    name: firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # git describe needs the history for the banner
+
+      # The release docs/design.md §4.2's figures were measured with.
+      - name: Install the Arm toolchain
+        uses: carlosperate/arm-none-eabi-gcc-action@49f4db4520f840e77ab1e99b24cfac2c540a21b1   # v1.14.1
+        with:
+          release: '15.2.Rel1'
+
+      - name: Fetch the Pico SDK
+        uses: actions/checkout@v7
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: 2.3.1
+          path: pico-sdk
+          submodules: true
+
+      - name: Build every variant
+        env:
+          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+        run: tools/build.sh all
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pico-os9-uf2
+          path: build/*/pico-os9.uf2
+          if-no-files-found: error

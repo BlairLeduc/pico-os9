@@ -4,6 +4,30 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The family's standards: CI, oracles and scripts
+
+2026-12-12. Host and firmware builds only; **nothing here has been run on
+the PicoCalc**, though two fixes below change what the firmware does.
+
+- **CI** on every pull request: `shellcheck`; the host tests under gcc, and
+  under clang with ASan and UBSan, a skip failing both; and all six firmware
+  variants.
+- **The CPU oracles** from pico-coco3 (`design.md` §4.2): 1,617,486
+  comparisons on the 6809, and 918,059 on the 6309 with 718,906 traps. They
+  found one fault: the VM read a trap's reason
+  back from `MD`, whose `D0` stays set, so an illegal opcode after a division
+  by zero was reported as another division by zero. The reason is now given.
+- **The UART1 build did not compile**: `rtc.c`'s time zone function has no
+  caller without the DS3231. Fixed, and CI builds it.
+- **The 6309 test disk had been written to.** The documented command booted
+  `roms/` read/write, and the tests had since run on that. 20 bytes
+  differed, in three sectors; restored, and every test passes
+  on the released disk. `tools/run-host.sh` boots a copy, and
+  `tools/test.sh` checks the disks first.
+- **`mount`, `pcalc` and the benchmark's loops** are now tested to be what
+  `src/core/mods` assembles to, and `src/core/` to allocate nothing and
+  include no SDK header. Each new test was shown to fail on a planted bug.
+
 ## M9: Measurement, Optimization, `/os9/os9.ini` & Soak
 
 2026-12-11. Verified on real ClockworkPi PicoCalc hardware (Pimoroni Pico

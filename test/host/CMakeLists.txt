@@ -103,7 +103,9 @@ set(PICO_OS9_XROAR_DIR ${PROJECT_SOURCE_DIR}/reference/xroar
 
 if (EXISTS ${PICO_OS9_XROAR_DIR}/src/mc6809/mc6809.c)
     foreach(cpu mc6809 hd6309)
-        # XRoar's own warnings are not ours to fix: no -Werror on its files.
+        # XRoar's own warnings are not ours to fix: no -Werror on its files,
+        # nor UBSan under tools/test.sh --sanitize (hd6309.c shifts into an
+        # int's sign).
         add_library(xroar_${cpu} STATIC
             ${PICO_OS9_XROAR_DIR}/src/mc6809/mc6809.c
             ${PICO_OS9_XROAR_DIR}/portalib/delegate.c
@@ -112,6 +114,7 @@ if (EXISTS ${PICO_OS9_XROAR_DIR}/src/mc6809/mc6809.c)
             ${PICO_OS9_XROAR_DIR} ${PICO_OS9_XROAR_DIR}/src
             ${PICO_OS9_XROAR_DIR}/portalib ${CMAKE_CURRENT_SOURCE_DIR})
         set_target_properties(xroar_${cpu} PROPERTIES C_EXTENSIONS ON)
+        target_compile_options(xroar_${cpu} PRIVATE -fno-sanitize=undefined)
 
         # Optimised in every build type: about a tenth of the time.
         add_executable(test_${cpu}_oracle test_mc6809_oracle.c traced_cpu.c)

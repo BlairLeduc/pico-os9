@@ -2,6 +2,8 @@
 
 # pico-os9
 
+[![ci](https://github.com/BlairLeduc/pico-os9/actions/workflows/ci.yml/badge.svg)](https://github.com/BlairLeduc/pico-os9/actions/workflows/ci.yml)
+
 A native **NitrOS-9 Level 2–compatible operating system** for the **ClockworkPi PicoCalc** (Pimoroni Pico Plus 2 / Plus 2 W, RP2350B), written in C11 against the Raspberry Pi Pico SDK.
 
 Instead of emulating a TRS-80 Color Computer 3's GIME/PIA hardware, `pico-os9` implements the OS-9 Level 2 kernel, preemptive scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`, `PipeMan`), multi-window graphics engine, and PicoCalc peripheral drivers **natively in ARM**. Each user process executes unmodified **MC6809 or HD6309 NitrOS-9 Level 2 binaries** inside a lightweight per-process VM whose `SWI2` system calls trap directly into ARM.
@@ -45,7 +47,7 @@ Download or build the release UF2 for your board (`pimoroni_pico_plus2_rp2350` o
 
 ### 2. Prepare the microSD Card
 
-Third-party NitrOS-9 disk images are not distributed in this repository. To obtain official **NitrOS-9 3.3.0 Level 2** CoCo 3 disks (6809 or 6309), download them from the [NitrOS-9 SourceForge releases](https://sourceforge.net/projects/nitros9/files/releases/v3.3.0/) or run `./tools/fetch-os9.sh` on a host machine (which fetches and SHA-1-verifies the official `nos96809l2v030300coco3_40d_1.dsk`, `nos96309l2v030300coco3_40d_1.dsk`, and `nos96309l2v030300coco3_80d.dsk` images into `roms/`).
+Third-party NitrOS-9 disk images are not distributed in this repository. To obtain official **NitrOS-9 3.3.0 Level 2** CoCo 3 disks (6809 or 6309), download them from the [NitrOS-9 SourceForge releases](https://sourceforge.net/projects/nitros9/files/releases/v3.3.0/) or run `./tools/fetch-os9.sh` on a host machine (which fetches and SHA-1-verifies the official disks listed in [roms/README.md](roms/README.md) into `roms/`).
 
 Copy your disk images onto the microSD card:
 
@@ -156,55 +158,47 @@ Measured on real ClockworkPi PicoCalc hardware (**Pimoroni Pico Plus 2 W**, RP23
 
 ## Building from Source
 
+Every script in `tools/` explains itself with `--help`.
+
+```bash
+tools/setup.sh        # once: fetch what the tests need, and say what is missing
+tools/test.sh         # build the portable core for this machine and test it
+tools/run-host.sh     # boot NitrOS-9's shell in this terminal
+tools/build.sh        # build the firmware: build/pico/pico-os9.uf2
+tools/board-run.sh    # build, flash over the Debug Probe, and check the boot log
+```
+
 ### Prerequisites
 
-- **Firmware:** Raspberry Pi Pico SDK (2.x, tested with 2.3.1), `arm-none-eabi-gcc`, `cmake`, `ninja`/`make`.
-- **Host CLI & Tests:** C11 compiler (`clang` or `gcc`), `cmake`, `ctest` (plus `python3` + `curl` for `tools/fetch-os9.sh`).
+- **Host tests and CLI:** a C11 compiler, `cmake`, `git`, `curl` and `python3`. `tools/setup.sh` fetches the rest into this tree: `lwasm`, NitrOS-9 3.3.0's disks, and XRoar for the CPU oracles.
+- **Firmware:** the Raspberry Pi Pico SDK (2.3.1) and `arm-none-eabi-gcc` (15.2), from the Pico VS Code extension's `~/.pico-sdk/`, or `PICO_SDK_PATH` and `PATH`.
+- **Flashing over SWD:** a Raspberry Pi Debug Probe and Raspberry Pi's fork of OpenOCD, which the same extension installs.
 
-### RP2350B PicoCalc Firmware
+### Firmware
 
-`tools/build.sh` auto-detects the Pico SDK and ARM toolchain under `~/.pico-sdk/` (or uses `PICO_SDK_PATH` / `PATH`):
+| Command | Board | Boot log | Output |
+|---|---|---|---|
+| `tools/build.sh` | Plus 2 | USB-C serial port | `build/pico/` |
+| `tools/build.sh dev-w` | Plus 2 W | USB-C serial port | `build/pico-w/` |
+| `tools/build.sh uart1` / `uart1-w` | Plus 2 / Plus 2 W | Debug Probe on GP4/GP5; no DS3231 | `build/pico-uart1/`, `build/pico-w-uart1/` |
+| `tools/build.sh release` | both | none | `build/release-plus2/`, `build/release-plus2w/` |
 
-```bash
-# Release UF2 for Pimoroni Pico Plus 2 (UART boot log disabled; USB-C /t1 & DS3231 enabled)
-./tools/build.sh -DPICO_BOARD=pimoroni_pico_plus2_rp2350 -DPICO_OS9_UART=OFF build/release-plus2
+`-D` options are passed to CMake; give each set of them its own directory, as in `tools/build.sh dev -DPICO_OS9_CLK_MHZ=300 build/300`. `tools/flash.sh VARIANT` flashes one already built, and `tools/uart-log.sh 60 out/run.log` captures the serial port by itself.
 
-# Release UF2 for Pimoroni Pico Plus 2 W
-./tools/build.sh -DPICO_BOARD=pimoroni_pico_plus2_w_rp2350 -DPICO_OS9_UART=OFF build/release-plus2w
+### Host tests and CLI
 
-# Development build with UART0 boot log enabled (default output: build/pico/pico-os9.uf2)
-./tools/build.sh
-
-# Development build with Debug Probe UART1 on GP4/GP5 (disables DS3231 i2c0)
-./tools/build.sh -DPICO_OS9_DEBUG_UART1=ON build/pico-uart1
-```
-
-Flash over SWD with a Raspberry Pi Debug Probe (OpenOCD):
+The kernel (`src/core/`) builds on macOS and Linux with no Pico SDK header and no `malloc`. Its tests boot real NitrOS-9 3.3.0 on both CPUs, and hold the two CPUs to [XRoar](https://www.6809.org.uk/xroar/)'s instruction by instruction.
 
 ```bash
-./tools/flash.sh build/pico/pico-os9.elf
+tools/test.sh fm_rbf        # only the tests whose name matches
+tools/test.sh --sanitize    # under AddressSanitizer and UBSan
+tools/run-host.sh --6809 -- --sd .    # what follows -- goes to pico-os9-host
 ```
 
-### Host CLI (`pico-os9-host`) & Test Suite
+CI runs the same scripts on every pull request, and fails if a test skips. `tools/run-host.sh` boots a copy of the released disk, kept in `out/host/`; to run `pico-os9-host` itself, do not give it a disk in `roms/`, which it would write to:
 
-The portable kernel (`src/core/`) builds natively on macOS/Linux with zero Pico SDK headers and zero `malloc`/`free`:
-
-```bash
-# Fetch SHA-1-verified official NitrOS-9 3.3.0 Level 2 disks for integration tests
-./tools/fetch-os9.sh
-
-# Build host CLI + 19-test CTest suite
-cmake -S . -B build-host -DPICO_OS9_HOST=ON
-cmake --build build-host -j
-ctest --test-dir build-host --output-on-failure
-
-# Boot an interactive NitrOS-9 3.3.0 shell in your host terminal
-./build-host/pico-os9-host --6309 --r0 --sd . --h0 roms/nos96309l2v030300coco3_40d_1.dsk
-```
-
-`pico-os9-host` flags:
 ```text
-pico-os9-host --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <dir>]
+build/host/pico-os9-host --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <dir>]
               [--dd <h0|d0..d3|r0|sd>] [--no-startup] [--6809|--6309] [--ro]
               [--shell </dd/cmds/shell>] [--ram-blocks N]
 ```
@@ -218,3 +212,7 @@ pico-os9-host --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <dir>]
 | [docs/emulator-lessons.md](docs/emulator-lessons.md) | Engineering lessons carried over from the `pico-atom` / `pico-coco` / `pico-coco3` family (`EL §N`) |
 | [docs/milestones.md](docs/milestones.md) | Dated hardware and host verification record for milestones M0–M9 |
 | [os9.ini.example](os9.ini.example) | Commented sample `/os9/os9.ini` configuration file |
+
+## Licence
+
+GPL-3.0: see [LICENSE](LICENSE). What is not this project's own, and its terms, is in [THIRD-PARTY.md](THIRD-PARTY.md). NitrOS-9 is not distributed here.
