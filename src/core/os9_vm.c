@@ -78,6 +78,12 @@ uint8_t OS9_HOT1(os9_vm_fault_read)(os9_vm_t *vm, uint16_t addr) {
 }
 
 void OS9_HOT1(os9_vm_fault_write)(os9_vm_t *vm, uint16_t addr) {
+    /* The CoCo 3 decodes $FF00-$FFFF as I/O whatever the DAT maps there, so a
+     * program's write never meets its own R/O module. There is no hardware
+     * here to take it: drop it (design.md §4, §8 #19). */
+    if (addr >= OS9_IO_PAGE) {
+        return;
+    }
     if (vm->stop_reason == OS9_VM_STOP_SLICE) {
         vm->stop_reason = OS9_VM_STOP_FAULT_WR;
         vm->fault_addr  = addr;

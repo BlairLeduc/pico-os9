@@ -21,6 +21,7 @@
 #include "mc6809.h"
 
 #define OS9_DAT_FREE      0xFFFFu
+#define OS9_IO_PAGE       0xFF00u  /* CoCo 3 I/O from here up, never a fault to write */
 #define OS9_DAT_PROT_RW   0u
 #define OS9_DAT_PROT_RO   1u
 

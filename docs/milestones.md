@@ -4,6 +4,20 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Koronis Rift stopped with error 228 on leaving the ship
+
+2026-12-12, fix checked on the host only; **not yet checked on the PicoCalc**.
+
+Koronis Rift sets a bit of the PIA at `$FF20` before it draws each rift. Its
+own write-protected module is mapped there, so the VM stopped it with
+`E$PrcAbt`. On a CoCo 3 the write goes to the hardware. The VM now drops a
+refused write to `$FF00`–`$FFFF` and lets the program go on (`design.md` §8
+#19); `test_vm_6809` fails without it.
+
+On the host, with EOU 1.0.1's disk, the game was played from the ship to
+rifts 1 and 2 and back with no fault. Rescue on Fractalus, which starts only
+from its own folder, flies and reaches its score screen.
+
 ## The window driver compared with real NitrOS-9
 
 2026-12-12, on the host only; **not yet checked on the PicoCalc**. The same
