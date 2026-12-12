@@ -6,8 +6,17 @@ file keeps the record (`EL §14.3`).
 
 ## The family's standards: CI, oracles and scripts
 
-2026-12-12. Host and firmware builds only; **nothing here has been run on
-the PicoCalc**, though two fixes below change what the firmware does.
+2026-12-12. Checked on the host, in CI, and on the PicoCalc by the owner
+with `tools/board-run.sh` (the `dev` build at `72b67b2`, 150 MHz, NitrOS-9
+from a 128 MB VHD): both PSRAMs passed, `/dd/startup` ran, the shell came up
+in 1,063 ms, and 60 s of log held no fault (`aud_late=0`, `sb_err=0`,
+`log_drop=0`, stacks 2,508 and 964 of 4,096 bytes). Not run on the board: the
+other five variants, the UART1 build among them, and the 6309 trap whose
+reason is corrected below.
+
+**Open, found in the same sitting:** in `gshell`, opening `/dd`, then
+`GAMES`, `LEVEL2` and `ARCADE`, streams text onto the window. Not yet
+looked into; for a pull request of its own.
 
 - **CI** on every pull request: `shellcheck`; the host tests under gcc, and
   under clang with ASan and UBSan, a skip failing both; and all six firmware
