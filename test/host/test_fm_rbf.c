@@ -153,6 +153,14 @@ static int test_format_and_crud(uint16_t cluster_size) {
     CHECK(os9_be24(&sec0[OS9_DD_TOT]) == MEM_DISK_SECS, "raw DD.TOT mismatch");
     CHECK(os9_rbf_close(&p, &now) == OS9_E_OK, "close @");
 
+    /* Multi-dot parent traversal ('...' = '../..', used by Shell+ prompt PWD). */
+    uint32_t up2_lsn = 0u;
+    CHECK(os9_rbf_chgdir(&vol, sub_lsn, "...", &up2_lsn) == OS9_E_OK, "chgdir ...");
+    CHECK(up2_lsn == vol.dd_dir, "... from depth 2 reaches root");
+    CHECK(os9_rbf_open(&vol, sub_lsn, ".../notes.txt", OS9_MODE_READ, &p) == OS9_E_OK,
+          "open .../notes.txt");
+    CHECK(os9_rbf_close(&p, &now) == OS9_E_OK, "close .../notes.txt");
+
     /* Delete file and verify directory deletion refuses DIR. */
     CHECK(os9_rbf_delete(&vol, work_lsn, "sub") == OS9_E_FNA, "delete dir refused");
     CHECK(os9_rbf_delete(&vol, work_lsn, "sub/data.bin") == OS9_E_OK, "delete file");

@@ -859,10 +859,21 @@ static bool dir_is_empty(os9_rbf_vol_t *vol, uint32_t dir_lsn, uint8_t *out_err)
     return true;
 }
 
+/* Return true if `s[0..len-1]` consists entirely of '.' characters. */
+static bool is_all_dots(const char *s, size_t len) {
+    if (len == 0u) return false;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] != '.') return false;
+    }
+    return true;
+}
+
 /* Walk `rel_path` from `start_dir_lsn`, stopping at the parent directory and
  * returning the final component slice (`*out_leaf`, `*out_leaf_len`).
  * If `rel_path` has no final component (empty or "/"), `*out_leaf_len = 0` and
- * `*out_parent_lsn = start_dir_lsn`. */
+ * `*out_parent_lsn = start_dir_lsn`.
+ * Supports OS-9 RBF multi-dot parent shorthands: "..." = "../..", "...." =
+ * "../../..", etc. (N dots = N-1 parent hops; used by Shell+ prompt PWD). */
 static uint8_t resolve_parent(os9_rbf_vol_t *vol, uint32_t start_dir_lsn,
                               const char *rel_path,
                               uint32_t *out_parent_lsn,
@@ -889,12 +900,37 @@ static uint8_t resolve_parent(os9_rbf_vol_t *vol, uint32_t start_dir_lsn,
             p++;
         }
         if (*p == '\0') {
+            if (len >= 3u && is_all_dots(start, len)) {
+                for (size_t hop = 0u; hop < len - 2u; hop++) {
+                    uint32_t next_fd = 0u;
+                    uint8_t err = dir_lookup(vol, cur_dir, "..", 2u, &next_fd, NULL, NULL);
+                    if (err != OS9_E_OK) {
+                        return err;
+                    }
+                    cur_dir = next_fd;
+                }
+                *out_parent_lsn = cur_dir;
+                *out_leaf       = "..";
+                *out_leaf_len   = 2u;
+                return OS9_E_OK;
+            }
             *out_parent_lsn = cur_dir;
             *out_leaf       = start;
             *out_leaf_len   = len;
             return OS9_E_OK;
         }
         /* Intermediate component: traverse into directory. */
+        if (len >= 3u && is_all_dots(start, len)) {
+            for (size_t hop = 0u; hop < len - 1u; hop++) {
+                uint32_t next_fd = 0u;
+                uint8_t err = dir_lookup(vol, cur_dir, "..", 2u, &next_fd, NULL, NULL);
+                if (err != OS9_E_OK) {
+                    return err;
+                }
+                cur_dir = next_fd;
+            }
+            continue;
+        }
         if (!valid_os9_filename(start, len)) {
             return OS9_E_BPNAM;
         }

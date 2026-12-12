@@ -176,18 +176,25 @@ static uint8_t pcf_resolve_path(const os9_pcf_vol_t *vol,
             p++;
         }
         size_t clen = (size_t)(p - start);
-        if (clen == 1u && start[0] == '.') {
-            continue;
+        bool all_dots = (clen > 0u);
+        for (size_t i = 0u; i < clen; i++) {
+            if (start[i] != '.') {
+                all_dots = false;
+                break;
+            }
         }
-        if (clen == 2u && start[0] == '.' && start[1] == '.') {
-            if (out_len > 0u) {
-                while (out_len > 0u && out[out_len - 1u] != '/') {
-                    out_len--;
+        if (all_dots) {
+            /* OS-9 dot shorthand: "." = cur, ".." = parent, "..." = ../.., etc. */
+            for (size_t hop = 1u; hop < clen; hop++) {
+                if (out_len > 0u) {
+                    while (out_len > 0u && out[out_len - 1u] != '/') {
+                        out_len--;
+                    }
+                    if (out_len > 0u && out[out_len - 1u] == '/') {
+                        out_len--;
+                    }
+                    out[out_len] = '\0';
                 }
-                if (out_len > 0u && out[out_len - 1u] == '/') {
-                    out_len--;
-                }
-                out[out_len] = '\0';
             }
             continue;
         }
