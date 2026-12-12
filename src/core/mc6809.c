@@ -7,7 +7,7 @@
  *
  * Written from the MC6809E datasheet. Where the datasheet leaves a flag
  * undefined the core does what XRoar does, since XRoar is the oracle it
- * is held to (D2, CoCo §7.4), and each such choice is marked "undefined:" in a
+ * is held to (CoCo3 D2, CoCo §7.4), and each such choice is marked "undefined:" in a
  * comment. XRoar's own choices there come from measurements of real
  * chips (hoglet67, tlindner), which it cites.
  *
@@ -17,7 +17,7 @@
  * reads before it writes, CLR included, and a 16-bit store writes its high
  * byte first.
  *
- * The HD6309 (design.md §6). hd6309.c includes this file with
+ * The HD6309 (design.md §4.2). hd6309.c includes this file with
  * OS9_HD6309 set, and gets a second interpreter, hd6309_run: the
  * 6809's opcodes as the 6309 runs them in emulation mode (MD's NM clear)
  * and native mode, its own in the slots the 6809 leaves undocumented,
@@ -25,8 +25,8 @@
  * picks the other half of each cycle table and indexed mode's extra
  * cycles, and stacks W with the entire state. The behaviour is XRoar's
  * model, which follows the datasheet and hoglet67's and Tim Lindner's
- * measurements of real chips, held by test_hd6309_oracle (D2, design.md
- * §7). The 6809's build carries none of this.
+ * measurements of real chips, held by test_hd6309_oracle (CoCo3
+ * D2, §7). The 6809's build carries none of this.
  */
 
 #include "mc6809.h"
@@ -64,7 +64,7 @@
  * prefixes $10 and $11, which go to their own pages. SYNC and CWAI count
  * up to the start of their wait, and HCF ($14, $15, $CD) to the start of
  * its lock. The undocumented opcodes' counts are XRoar's, held by the
- * oracle (D12). */
+ * oracle (CoCo3 D12). */
 static const uint8_t OS9_HOT2_DATA(cycles_p1)[256] = {
 /*      x0  x1  x2  x3  x4  x5  x6  x7  x8  x9  xA  xB  xC  xD  xE  xF */
 /*0x*/   6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  3,  6,
@@ -85,7 +85,7 @@ static const uint8_t OS9_HOT2_DATA(cycles_p1)[256] = {
 /*Fx*/   5,  5,  5,  7,  5,  5,  5,  5,  5,  5,  5,  5,  6,  6,  6,  6,
 };
 
-/* Page 1's undocumented opcodes, and the two prefixes (D12). */
+/* Page 1's undocumented opcodes, and the two prefixes (CoCo3 D12). */
 static bool p1_documented(uint8_t op) {
     switch (op) {
     case 0x01: case 0x02: case 0x05: case 0x0B:
@@ -147,7 +147,7 @@ static bool mc6809_documented(uint16_t op) {
  * a TFM's bytes, and what a division's data adds or saves; pages 2 and 3
  * with the prefix. An opcode the 6309 does not have counts its trap.
  * Printed by test/host/xroar_hd6309_cycles.c from XRoar's HD6309
- * (design.md §6, §7); the oracle holds every entry in both modes. */
+ * (CoCo3 §6, §7); the oracle holds every entry in both modes. */
 static const uint8_t OS9_HOT2_DATA(h_cycles_p1)[2][256] = {
   { /* emulation */
 /*      x0  x1  x2  x3  x4  x5  x6  x7  x8  x9  xA  xB  xC  xD  xE  xF */
@@ -521,7 +521,7 @@ INLINE uint8_t op_clr(mc6809_t *c, uint8_t v) {
     return 0;
 }
 
-/* The undocumented forms (D12), as XRoar has them from hoglet67's
+/* The undocumented forms (CoCo3 D12), as XRoar has them from hoglet67's
  * measurements: NGC, NEG with the carry in, $x2; DEC that sets C when it
  * borrows, $xB; CLR that leaves C, $4E and $5E. */
 INLINE uint8_t op_ngc(mc6809_t *c, uint8_t v) { return sub8(c, 0, v, c->cc & CC_C); }
@@ -689,7 +689,7 @@ static void OS9_HOT1(undocumented)(mc6809_t *c, uint16_t pc0, uint16_t op) {
 
 /* The indexed postbyte: the effective address, with the mode's cycles
  * added to *cyc. Undocumented postbytes are decoded as the chip decodes
- * them and counted (D12): $x7 as $x6, $xA as PC | $FF, $xE as $FFFF,
+ * them and counted (CoCo3 D12): $x7 as $x6, $xA as PC | $FF, $xE as $FFFF,
  * indirect ,R+ and ,-R, extended without indirection, and extended
  * indirect with register bits set. */
 /* PICO_OS9_IDX_OUTLINE, the default: one copy of the decoder, called, in
@@ -1017,7 +1017,7 @@ static void OS9_HOT2(regop)(mc6809_t *c, uint8_t lo, uint8_t pb) {
 
 /* The whole state, E set: an IRQ, an NMI, an SWI, CWAI. */
 /* Every register, as an interrupt stacks them, E as it stands: the
- * undocumented $3E, $103E and $113E (D12). */
+ * undocumented $3E, $103E and $113E (CoCo3 D12). */
 INLINE void push_entire(os9_vm_t *m, mc6809_t *c) {
     push16(m, &c->s, c->pc);
     push16(m, &c->s, c->u);
@@ -1081,17 +1081,13 @@ INLINE void vector_to(os9_vm_t *m, mc6809_t *c, uint8_t take) {
 #if OS9_HD6309
 /* ---- the HD6309's traps and TFM -------------------------------------- */
 
-/* An illegal opcode, or a division by zero (MD's IL or D0 set by the
- * caller): the entire state stacked, F and I set, and $FFF0's vector. */
-INLINE void trap(os9_vm_t *m, mc6809_t *c, uint16_t pc0) {
-    os9_vm_trap_hw(m, pc0, (c->md & HD6309_MD_D0) ? OS9_VM_STOP_TRAP_DIV0
-                                                   : OS9_VM_STOP_TRAP_ILL);
-}
-
+/* An illegal opcode: MD's IL set, and the process stopped where the chip
+ * would go through $FFF0 (design.md §4.3). A division by zero does the same
+ * with D0. The reason is given, not read back from MD, whose bits stay set. */
 static void OS9_HOT2(illegal)(os9_vm_t *m, mc6809_t *c, uint16_t pc0, uint16_t op) {
     undocumented(c, pc0, op);
     c->md |= HD6309_MD_IL;
-    trap(m, c, pc0);
+    os9_vm_trap_hw(m, pc0, OS9_VM_STOP_TRAP_ILL);
 }
 
 /* TFM's registers by postbyte code: D, X, Y, U or S. */
@@ -1189,7 +1185,7 @@ static uint32_t OS9_HOT1(attention)(os9_vm_t *m, uint32_t remaining) {
         return all;
     }
 
-    /* HCF: locked, every line ignored, until RESET (D12). */
+    /* HCF: locked, every line ignored, until RESET (CoCo3 D12). */
     if (c->wait == MC6809_HCF) {
         c->cycles += all;
         return all;
@@ -1388,7 +1384,7 @@ void CPU_(reset)(os9_vm_t *m) {
 /* Pages 2 and 3, after `n` prefix bytes, the first of which chose the
  * page: each later one is a cycle and nothing else. Each returns the
  * instruction's cycles, or 0 when the opcode is not the page's, and page
- * 1's instruction runs instead, a cycle later for each prefix (D12, as
+ * 1's instruction runs instead, a cycle later for each prefix (CoCo3 D12, as
  * XRoar has it). An opcode XRoar has neither page give is a dead cycle. */
 static uint32_t OS9_HOT2(page2)(os9_vm_t *m, mc6809_t *c, uint16_t pc0, uint8_t lo, uint32_t n) {
     uint16_t op = (uint16_t)(0x1000u | lo);
@@ -1528,7 +1524,7 @@ static uint32_t __attribute__((noinline)) divd(os9_vm_t *m, mc6809_t *c, uint16_
     if (divisor == 0) {
         c->md |= HD6309_MD_D0;
         c->cc = (uint8_t)((c->cc & ~(CC_N | CC_V)) | CC_Z);
-        trap(m, c, pc0);
+        os9_vm_trap_hw(m, pc0, OS9_VM_STOP_TRAP_DIV0);
         return pre + (NATIVE(c) ? 15u : 13u) + 4u;
     }
     uint16_t dividend = get_d(c);
@@ -1566,7 +1562,7 @@ static uint32_t __attribute__((noinline)) divq(os9_vm_t *m, mc6809_t *c, uint16_
     if (divisor == 0) {
         c->md |= HD6309_MD_D0;
         c->cc = (uint8_t)((c->cc & ~(CC_N | CC_V)) | CC_Z);
-        trap(m, c, pc0);
+        os9_vm_trap_hw(m, pc0, OS9_VM_STOP_TRAP_DIV0);
         return pre + (NATIVE(c) ? 15u : 13u) + 4u;
     }
     uint32_t dividend = ((uint32_t)get_d(c) << 16) | c->w;
@@ -1602,7 +1598,7 @@ static uint32_t __attribute__((noinline)) divq(os9_vm_t *m, mc6809_t *c, uint16_
 }
 
 /* Pages 2 and 3, after `n` prefix bytes, the first of which chose the
- * page and each later one a cycle (D12, as XRoar has it). An opcode the
+ * page and each later one a cycle (CoCo3 D12, as XRoar has it). An opcode the
  * page does not have traps. */
 static uint32_t OS9_HOT2(page2)(os9_vm_t *m, mc6809_t *c, uint16_t pc0, uint8_t lo, uint32_t n) {
     uint16_t op = (uint16_t)(0x1000u | lo);
@@ -1760,7 +1756,7 @@ static uint32_t OS9_HOT2(page3)(os9_vm_t *m, mc6809_t *c, uint16_t pc0, uint8_t 
         c->cc = (uint8_t)(c->cc & ~CC_Z);
         if ((pb >> 4) > 4u || (pb & 0x0Fu) > 4u) {      /* no IL: as XRoar */
             undocumented(c, pc0, op);
-            trap(m, c, pc0);
+            os9_vm_trap_hw(m, pc0, OS9_VM_STOP_TRAP_ILL);
             cyc += NATIVE(c) ? 19u : 17u;
             break;
         }
@@ -1916,7 +1912,7 @@ dispatch:
     INH(0xF, op_clr)
 
 #if !OS9_HD6309
-    /* ---- undocumented, as the NMOS chip runs them (D12) ------------- */
+    /* ---- undocumented, as the NMOS chip runs them (CoCo3 D12) ------------- */
     MEMU(0x01, op_neg)
     MEMU(0x02, op_ngc)
     MEMU(0x05, op_lsr)
