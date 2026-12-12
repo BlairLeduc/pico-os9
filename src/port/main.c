@@ -763,6 +763,27 @@ static uint8_t pcalc_unmount_drive(void *ctx, uint8_t drive_idx) {
     return OS9_E_OK;
 }
 
+static uint8_t pcalc_create_disk(void *ctx, const char *path, uint32_t total_sectors,
+                                 char *out_norm_path, size_t out_norm_cap) {
+    (void)ctx;
+    int fr = 0;
+    if (sd_blk_create_image(path, total_sectors, out_norm_path, out_norm_cap, &fr)) {
+        log_printf("mkdisk: created %s (%lu sectors)\n",
+                   (out_norm_path && out_norm_path[0]) ? out_norm_path : path,
+                   (unsigned long)total_sectors);
+        return OS9_E_OK;
+    }
+    log_printf("mkdisk: create '%s' (%lu sectors) failed (fr=%d)\n",
+               path, (unsigned long)total_sectors, fr);
+    /* Map FatFs FRESULT values (ff.h: FR_EXIST=8, FR_DENIED=7, FR_INVALID_NAME=6,
+     * FR_WRITE_PROTECTED=10). */
+    if (fr == 8)  return OS9_E_CEF;
+    if (fr == 7)  return OS9_E_FULL;
+    if (fr == 6)  return OS9_E_BPNAM;
+    if (fr == 10) return OS9_E_WP;
+    return OS9_E_WRITE;
+}
+
 static uint32_t s_vm_speed_khz = 0u; /* 0 = Max (unthrottled), else target kHz */
 static uint64_t s_pace_last_us = 0u;
 static int64_t  s_pace_budget  = 0;
@@ -1383,6 +1404,7 @@ int main(void) {
         .get_drive_info   = pcalc_get_drive_info,
         .mount_drive      = pcalc_mount_drive,
         .unmount_drive    = pcalc_unmount_drive,
+        .create_disk      = pcalc_create_disk,
         .get_hw_info      = pcalc_get_hw_info,
         .set_lcd_bkl      = req_set_lcd_bkl,
         .set_kbd_bkl      = req_set_kbd_bkl,

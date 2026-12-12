@@ -126,6 +126,9 @@ typedef struct {
     mem_disk_t *h0_disk;
     mem_disk_t *alt_disk;
     mem_disk_t *bad_disk;
+    mem_disk_t  created_disk;
+    bool        created_exists;
+    char        created_path[96];
     char        d_paths[4][96];
     bool        d_mounted[4];
     uint8_t     lcd_bkl;
@@ -142,8 +145,13 @@ static void mock_get_drive_info(void *ctx, unsigned slot, os9_pcalc_drive_info_t
         out->total_sectors = mp->h0_disk->sectors;
         snprintf(out->path, sizeof(out->path), "/os9/boot80d.dsk");
     } else if (slot >= 1u && slot <= 4u && mp->d_mounted[slot - 1u]) {
-        mem_disk_t *d = (strstr(mp->d_paths[slot - 1u], "bad.dsk") != NULL)
-                            ? mp->bad_disk : mp->alt_disk;
+        mem_disk_t *d = mp->alt_disk;
+        if (strstr(mp->d_paths[slot - 1u], "bad.dsk") != NULL) {
+            d = mp->bad_disk;
+        } else if (mp->created_exists &&
+                   strcmp(mp->d_paths[slot - 1u], mp->created_path) == 0) {
+            d = &mp->created_disk;
+        }
         out->mounted       = true;
         out->read_only     = d->read_only;
         out->total_sectors = d->sectors;
@@ -158,6 +166,11 @@ static uint8_t mock_mount_drive(void *ctx, uint8_t drv, const char *path,
     mem_disk_t *d = NULL;
     if (strstr(path, "swap.dsk") != NULL)     d = mp->alt_disk;
     else if (strstr(path, "bad.dsk") != NULL) d = mp->bad_disk;
+    else if (mp->created_exists &&
+             (strcmp(path, mp->created_path) == 0 ||
+              strstr(mp->created_path, path) != NULL)) {
+        d = &mp->created_disk;
+    }
     if (d == NULL) return OS9_E_PNNF; /* atomic: leave existing mount intact! */
     mp->d_mounted[drv] = true;
     snprintf(mp->d_paths[drv], sizeof(mp->d_paths[drv]), "%s", path);
@@ -175,6 +188,31 @@ static uint8_t mock_unmount_drive(void *ctx, uint8_t drv) {
     if (drv >= 4u) return OS9_E_ILLARG;
     mp->d_mounted[drv] = false;
     mp->d_paths[drv][0] = '\0';
+    return OS9_E_OK;
+}
+
+static uint8_t mock_create_disk(void *ctx, const char *path, uint32_t total_sectors,
+                                char *out_norm_path, size_t out_norm_cap) {
+    mock_plat_t *mp = (mock_plat_t *)ctx;
+    char norm[96];
+    if (path[0] == '/') snprintf(norm, sizeof(norm), "%.95s", path);
+    else                snprintf(norm, sizeof(norm), "/os9/%.90s", path);
+    if (mp->created_exists && strcmp(mp->created_path, norm) == 0) {
+        return OS9_E_CEF;
+    }
+    if (total_sectors > 1024u) {
+        return OS9_E_FULL;
+    }
+    static uint8_t s_created_buf[1024u * OS9_SECTOR_SIZE];
+    memset(s_created_buf, 0, (size_t)total_sectors * OS9_SECTOR_SIZE);
+    mp->created_disk.data      = s_created_buf;
+    mp->created_disk.sectors   = total_sectors;
+    mp->created_disk.read_only = false;
+    mp->created_exists         = true;
+    snprintf(mp->created_path, sizeof(mp->created_path), "%s", norm);
+    if (out_norm_path != NULL && out_norm_cap > 0u) {
+        snprintf(out_norm_path, out_norm_cap, "%s", norm);
+    }
     return OS9_E_OK;
 }
 
@@ -300,6 +338,7 @@ static int test_real_nitros9_m8_suite(void) {
         .get_drive_info = mock_get_drive_info,
         .mount_drive    = mock_mount_drive,
         .unmount_drive  = mock_unmount_drive,
+        .create_disk    = mock_create_disk,
         .get_hw_info    = mock_get_hw_info,
         .set_lcd_bkl    = mock_set_lcd_bkl,
         .set_kbd_bkl    = mock_set_kbd_bkl,
@@ -334,13 +373,16 @@ static int test_real_nitros9_m8_suite(void) {
     }
 
     /* H2 check: mount swap.dsk on /d0, then attempt missing.dsk -> old swap.dsk
-     * must remain mounted & readable; then attempt bad.dsk (E$BTyp) -> clean unmount. */
+     * must remain mounted & readable; mounting an unformatted image (bad.dsk)
+     * succeeds in raw mode (dd_dir == 0) with Core 0 and platform in sync. */
     M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/swap.dsk") == OS9_E_OK);
     M8_CHECK(d_vols_arr[0].mounted && mp.d_mounted[0]);
     M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/missing.dsk") == OS9_E_PNNF);
     M8_CHECK(d_vols_arr[0].mounted && mp.d_mounted[0]); /* H2: old disk preserved! */
-    M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/bad.dsk") == OS9_E_BTYP);
-    M8_CHECK(!d_vols_arr[0].mounted && !mp.d_mounted[0]); /* H2: no desync! */
+    M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/bad.dsk") == OS9_E_OK);
+    M8_CHECK(d_vols_arr[0].mounted && mp.d_mounted[0] && d_vols_arr[0].dd_dir == 0u);
+    M8_CHECK(os9_pcalc_unmount_drive(pc, 0u) == OS9_E_OK);
+    M8_CHECK(!d_vols_arr[0].mounted && !mp.d_mounted[0]);
 
     /* L2 check: open-path busy guard on /d0. */
     M8_CHECK(os9_pcalc_mount_drive(pc, 0u, "/os9/swap.dsk") == OS9_E_OK);
@@ -400,6 +442,16 @@ static int test_real_nitros9_m8_suite(void) {
         "pcalc mouse on\n"
         "pcalc bkl 192\n"
         "pcalc kbkl 64\n"
+        "pcalc mkdisk bad.txt 160\n"
+        "pcalc mkdisk work.dsk 4\n"
+        "pcalc mkdisk work.dsk 160\n"
+        "pcalc mkdisk work.dsk 160\n"
+        "mount /d1 /os9/work.dsk\n"
+        "mount\n"
+        "/h0/cmds/format /d1 r n=\"WORKDISK\"\n"
+        "makdir /d1/myproj\n"
+        "dir /d1\n"
+        "mount -u /d1\n"
         /* 2. Native OS-9 asm + execute */
         "build hi.a\n"
         " mod eom,nam,$11,$81,start,256\n"
@@ -489,6 +541,16 @@ static int test_real_nitros9_m8_suite(void) {
     M8_CHECK(os9_win_mouse_is_enabled(wm));
     M8_CHECK(mp.lcd_bkl == 192u);
     M8_CHECK(mp.kbd_bkl == 64u);
+
+    /* Verify pcalc mkdisk + raw mount + real NitrOS-9 format /d1 + makdir + dir */
+    M8_CHECK(strstr(snk->buf, "must end in .dsk or .vhd") != NULL);
+    M8_CHECK(strstr(snk->buf, "size must be 16..32768") != NULL);
+    M8_CHECK(strstr(snk->buf, "Created /os9/work.dsk (160KB, 640 sectors)") != NULL);
+    M8_CHECK(strstr(snk->buf, "file already exists") != NULL);
+    M8_CHECK(strstr(snk->buf, "Mounted /d1 -> /os9/work.dsk (160KB, raw - run format /d1)") != NULL);
+    M8_CHECK(strstr(snk->buf, "[RAW]") != NULL);
+    M8_CHECK(strstr(snk->buf, "myproj") != NULL);
+    M8_CHECK(strstr(snk->buf, "Unmounted /d1") != NULL);
 
     /* Verify asm + rename + edit + disasm */
     M8_CHECK(strstr(snk->buf, "00000 error(s)") != NULL);

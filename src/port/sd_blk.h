@@ -78,6 +78,11 @@ unsigned sd_blk_list_images(char paths[][96], unsigned max_imgs);
 /* Core 0: atomically write `/os9/os9.ini` on SD card via `.new` + rename. */
 bool sd_blk_save_ini(const char *text, size_t len);
 
+/* Core 0: create a new blank (zero-filled) `.dsk`/`.vhd` image on SD card
+ * without overwriting an existing file. `out_err` receives FatFs FRESULT. */
+bool sd_blk_create_image(const char *path, uint32_t total_sectors,
+                         char *out_norm_path, size_t out_norm_cap, int *out_err);
+
 /* Core 0: stream sectors in 4 KB batches from an SD image for `/r0` preload.
  * `out_err` receives the FatFs FRESULT on failure (L6). */
 bool sd_blk_preload_open(const char *path, uint32_t *out_sectors, int *out_err);

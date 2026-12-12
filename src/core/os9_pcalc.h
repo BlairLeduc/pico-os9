@@ -46,6 +46,10 @@ typedef struct {
                            os9_block_dev_t *out_bdev);
     /* Close backing file for drive `drive_idx` (0=/d0..3=/d3). */
     uint8_t (*unmount_drive)(void *ctx, uint8_t drive_idx);
+    /* Create a new blank (zero-filled) `.dsk`/`.vhd` image of `total_sectors`
+     * 256-byte sectors without overwriting an existing file (return OS9_E_CEF). */
+    uint8_t (*create_disk)(void *ctx, const char *path, uint32_t total_sectors,
+                           char *out_norm_path, size_t out_norm_cap);
     /* Hardware status & backlight setters (optional on host). */
     void (*get_hw_info)(void *ctx, os9_pcalc_hw_info_t *out);
     void (*set_lcd_bkl)(void *ctx, uint8_t val);

@@ -57,6 +57,48 @@ static bool streq_ci(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
+static bool ends_with_ci(const char *s, const char *suf) {
+    size_t slen = strlen(s);
+    size_t flen = strlen(suf);
+    if (slen < flen) return false;
+    const char *p = s + (slen - flen);
+    for (size_t i = 0; i < flen; i++) {
+        if (tolower((unsigned char)p[i]) != tolower((unsigned char)suf[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool parse_disk_size_kb(const char *tok, uint32_t *out_kb) {
+    if (tok == NULL || tok[0] == '\0') {
+        *out_kb = 720u; /* Default: 80-track DS floppy (720 KB = 2880 sectors) */
+        return true;
+    }
+    char *end = NULL;
+    unsigned long val = strtoul(tok, &end, 10);
+    if (end == tok || val == 0ul) {
+        return false;
+    }
+    uint32_t mult = 1u;
+    if (*end == '\0' || streq_ci(end, "k") || streq_ci(end, "kb")) {
+        mult = 1u;
+    } else if (streq_ci(end, "m") || streq_ci(end, "mb")) {
+        mult = 1024u;
+    } else {
+        return false;
+    }
+    if (val > 32768ul / mult) {
+        return false;
+    }
+    uint32_t kb = (uint32_t)val * mult;
+    if (kb < 16u || kb > 32768u) {
+        return false;
+    }
+    *out_kb = kb;
+    return true;
+}
+
 static void out_append(char *out, size_t cap, size_t *len, const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
 static void out_append(char *out, size_t cap, size_t *len, const char *fmt, ...) {
@@ -152,9 +194,9 @@ uint8_t os9_pcalc_mount_drive(os9_pcalc_t *pc, uint8_t drive_idx, const char *pa
 
     uint8_t vol_id = (uint8_t)(drive_idx + 1u); /* slot 0=/h0, 1..4=/d0../d3 */
     err = os9_rbf_mount(vol, &pc->io->rbf_cache, vol_id, drive_idx, &bdev);
-    if (err != OS9_E_OK) {
-        /* os9_rbf_mount leaves vol->mounted=true on E$BTyp for raw formatting;
-         * clear it before closing the backing file so Core 0/1 stay in sync. */
+    if (err != OS9_E_OK && err != OS9_E_BTYP) {
+        /* Clean up both Core 0 and platform backing slot on real I/O errors.
+         * OS9_E_BTYP (blank/unformatted image) stays mounted for raw `@` format. */
         os9_rbf_unmount(vol);
         if (pc->ops.unmount_drive != NULL) {
             (void)pc->ops.unmount_drive(pc->ops.ctx, drive_idx);
@@ -183,11 +225,16 @@ static uint8_t exec_mount(os9_pcalc_t *pc, const char *args,
                 pc->ops.get_drive_info(pc->ops.ctx, slot, &info);
             }
             bool is_dd = (dd_tgt != NULL && streq_ci(dd_tgt, k_names[slot] + 1));
+            bool is_raw = (slot >= 1u && slot <= OS9_PCALC_DRIVES &&
+                           pc->d_vols[slot - 1u] != NULL &&
+                           pc->d_vols[slot - 1u]->mounted &&
+                           pc->d_vols[slot - 1u]->dd_dir == 0u);
             if (info.mounted) {
-                out_append(out, cap, len, "%-4s %-24s %luKB%s%s\n",
+                out_append(out, cap, len, "%-4s %-24s %luKB%s%s%s\n",
                            k_names[slot], info.path,
                            (unsigned long)(info.total_sectors / 4u),
                            info.read_only ? " [RO]" : "",
+                           is_raw ? " [RAW]" : "",
                            is_dd ? " [/dd]" : "");
             } else {
                 out_append(out, cap, len, "%-4s (empty)\n", k_names[slot]);
@@ -259,10 +306,17 @@ static uint8_t exec_mount(os9_pcalc_t *pc, const char *args,
         if (pc->ops.get_drive_info != NULL) {
             pc->ops.get_drive_info(pc->ops.ctx, (unsigned)(drv + 1), &info);
         }
-        out_append(out, cap, len, "Mounted /d%d -> %s (%luKB%s)\n",
-                   drv, info.path[0] ? info.path : tok2,
-                   (unsigned long)(info.total_sectors / 4u),
-                   info.read_only ? ", RO" : "");
+        bool is_raw = (pc->d_vols[drv] != NULL && pc->d_vols[drv]->dd_dir == 0u);
+        if (is_raw) {
+            out_append(out, cap, len, "Mounted /d%d -> %s (%luKB, raw - run format /d%d)\n",
+                       drv, info.path[0] ? info.path : tok2,
+                       (unsigned long)(info.total_sectors / 4u), drv);
+        } else {
+            out_append(out, cap, len, "Mounted /d%d -> %s (%luKB%s)\n",
+                       drv, info.path[0] ? info.path : tok2,
+                       (unsigned long)(info.total_sectors / 4u),
+                       info.read_only ? ", RO" : "");
+        }
     } else if (err == OS9_E_DEVBSY) {
         out_append(out, cap, len, "mount: /d%d busy (open files or CWD)\n", drv);
     } else {
@@ -275,9 +329,10 @@ static uint8_t exec_mount(os9_pcalc_t *pc, const char *args,
 
 static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
                           char *out, size_t cap, size_t *len) {
-    char tok1[32], tok2[32];
+    char tok1[32], tok2[96], tok3[32];
     const char *rest = next_tok(args, tok1, sizeof(tok1));
-    (void)next_tok(rest, tok2, sizeof(tok2));
+    rest = next_tok(rest, tok2, sizeof(tok2));
+    (void)next_tok(rest, tok3, sizeof(tok3));
 
     os9_pcalc_hw_info_t hw;
     memset(&hw, 0, sizeof(hw));
@@ -335,6 +390,7 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
                    "       pcalc speed <max|1.79> VM speed\n"
                    "       pcalc clock 150|300    next boot MHz\n"
                    "       pcalc save             write os9.ini\n"
+                   "       pcalc mkdisk <p> [KB]  create blank disk\n"
                    "       pcalc bench            run VM bench\n"
                    "       pcalc fault            last VM fault\n");
         return OS9_E_OK;
@@ -523,6 +579,47 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         }
         out_append(out, cap, len, "pcalc save: write failed\n");
         return OS9_E_WRITE;
+    }
+
+    if (streq_ci(tok1, "mkdisk")) {
+        if (tok2[0] == '\0') {
+            out_append(out, cap, len,
+                       "Usage: pcalc mkdisk <path.dsk|.vhd> [sizeKB|N M]\n"
+                       "       default size: 720KB (range 16KB..32MB)\n");
+            return OS9_E_ILLARG;
+        }
+        if (!ends_with_ci(tok2, ".dsk") && !ends_with_ci(tok2, ".vhd")) {
+            out_append(out, cap, len, "pcalc mkdisk: path must end in .dsk or .vhd\n");
+            return OS9_E_ILLARG;
+        }
+        uint32_t size_kb = 0u;
+        if (!parse_disk_size_kb(tok3, &size_kb)) {
+            out_append(out, cap, len, "pcalc mkdisk: size must be 16..32768 (KB) or 1M..32M\n");
+            return OS9_E_ILLARG;
+        }
+        if (pc->ops.create_disk == NULL) {
+            out_append(out, cap, len, "pcalc mkdisk: unavailable on this target\n");
+            return OS9_E_NOTRDY;
+        }
+        uint32_t sectors = size_kb * 4u; /* 4 x 256-byte sectors per KB */
+        char norm[96];
+        norm[0] = '\0';
+        uint8_t err = pc->ops.create_disk(pc->ops.ctx, tok2, sectors, norm, sizeof(norm));
+        if (err == OS9_E_OK) {
+            const char *shown = norm[0] ? norm : tok2;
+            out_append(out, cap, len, "Created %s (%luKB, %lu sectors)\n",
+                       shown, (unsigned long)size_kb, (unsigned long)sectors);
+            out_append(out, cap, len, "Run: mount /d1 %s  then  format /d1\n", shown);
+            return OS9_E_OK;
+        }
+        if (err == OS9_E_CEF) {
+            out_append(out, cap, len, "pcalc mkdisk: file already exists: %s\n", tok2);
+        } else if (err == OS9_E_FULL) {
+            out_append(out, cap, len, "pcalc mkdisk: SD card full\n");
+        } else {
+            out_append(out, cap, len, "pcalc mkdisk: failed to create %s\n", tok2);
+        }
+        return err;
     }
 
     if (streq_ci(tok1, "fault")) {
