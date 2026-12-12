@@ -1,7 +1,8 @@
 # Host unit tests (AGENTS.md). Every test links src/core/ compiled with the
 # system C11 compiler and no Pico SDK. Exit 77 marks a skipped test.
 
-find_program(LWASM lwasm)
+# On PATH, or built by tools/fetch-lwtools.sh.
+find_program(LWASM lwasm HINTS ${PROJECT_SOURCE_DIR}/out/lwtools/bin)
 
 set(PICO_OS9_TEST_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/asm_bins")
 file(MAKE_DIRECTORY "${PICO_OS9_TEST_BIN_DIR}")
@@ -42,7 +43,7 @@ if (LWASM)
     endforeach()
     add_custom_target(pico_os9_test_asm ALL DEPENDS ${PICO_OS9_ASM_TARGETS})
 else()
-    message(STATUS "pico-os9: lwasm not found; VM assembly tests will exit 77 (SKIP)")
+    message(STATUS "pico-os9: lwasm not found; tests that need it will skip (tools/setup.sh)")
 endif()
 
 set(PICO_OS9_HOST_TESTS

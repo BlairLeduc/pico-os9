@@ -13,7 +13,7 @@
 set -euo pipefail
 
 case "${1:-}" in
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     '') ;;
     *) echo "fetch-xroar.sh: unexpected argument $1 (see --help)" >&2; exit 2 ;;
 esac
