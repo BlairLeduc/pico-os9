@@ -2012,6 +2012,11 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
         w->mv_wtype     = OS9_WT_NBOX;
         w->mv_desc_addr = 0u;
         w->mv_nmenus    = 0u;
+        if (w->mv_outer_w > 0u && w->mv_outer_h > 0u) {
+            (void)apply_cwarea(w, w->mv_outer_x, w->mv_outer_y,
+                               w->mv_outer_w, w->mv_outer_h);
+        }
+        os9_gfx_surface_clear(&w->gfx, active_bg_color(w), true);
         return OS9_E_OK;
     }
 
@@ -2073,11 +2078,15 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
     }
 
     w->mv_wtype = wtype;
+    /* Clear box interior before framing (cowin.asm L12BE). */
+    os9_gfx_bar(&w->gfx, fx0, fy0, fx1, fy1, bg, OS9_LSET_NONE);
     if (wtype == OS9_WT_PBOX) {
         os9_gfx_box(&w->gfx, fx0, fy0, fx1, fy1, fg, OS9_LSET_NONE);
     } else if (wtype == OS9_WT_DBOX) {
+        /* Exact cowin.asm DBox: outer 1px box + 2px-thick inner box at +2..+3. */
         os9_gfx_box(&w->gfx, fx0, fy0, fx1, fy1, fg, OS9_LSET_NONE);
         os9_gfx_box(&w->gfx, fx0 + 2, fy0 + 2, fx1 - 2, fy1 - 2, fg, OS9_LSET_NONE);
+        os9_gfx_box(&w->gfx, fx0 + 3, fy0 + 3, fx1 - 3, fy1 - 3, fg, OS9_LSET_NONE);
     } else if (wtype == OS9_WT_SBOX) {
         os9_gfx_box(&w->gfx, fx0, fy0, fx1 - 2, fy1 - 2, fg, OS9_LSET_NONE);
         os9_gfx_bar(&w->gfx, fx1 - 1, fy0 + 2, fx1, fy1, fg, OS9_LSET_NONE);
@@ -2088,6 +2097,15 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
     w->gfx.clip_y0 = saved_y0;
     w->gfx.clip_x1 = saved_x1;
     w->gfx.clip_y1 = saved_y1;
+    /* Shrink working area inside border for WT.DBox and WT.SBox (cowin.asm L11F3). */
+    if ((wtype == OS9_WT_DBOX || wtype == OS9_WT_SBOX) &&
+        w->mv_outer_w > 2u && w->mv_outer_h > 2u) {
+        (void)apply_cwarea(w,
+                           (uint8_t)(w->mv_outer_x + 1u),
+                           (uint8_t)(w->mv_outer_y + 1u),
+                           (uint8_t)(w->mv_outer_w - 2u),
+                           (uint8_t)(w->mv_outer_h - 2u));
+    }
     return OS9_E_OK;
 }
 

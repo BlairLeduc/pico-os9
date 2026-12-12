@@ -784,6 +784,22 @@ static int test_ascrn_montr_joy_unit(void) {
         wm->kernel = NULL;
         free(k);
 
+        /* Dialog overlay: OWSet(1, 5, 5, 30, 12, 0, 3) + SS.WnSet(WT.DBox) shrinks CWArea. */
+        const uint8_t ow_dlg[] = { 0x1Bu, 0x22u, 1u, 5u, 5u, 30u, 12u, 0u, 3u };
+        for (size_t i = 0; i < sizeof(ow_dlg); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_dlg[i]) == OS9_E_OK, "OWSet dialog");
+        }
+        p1->vm.cpu.y = OS9_WT_DBOX;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet DBox");
+        CHECK(w0->cw_x == 6u && w0->cw_y == 6u && w0->cw_w == 28u && w0->cw_h == 10u,
+              "DBox shrinks working area inside border");
+        const uint8_t ow_end[] = { 0x1Bu, 0x23u };
+        for (size_t i = 0; i < sizeof(ow_end); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_end[i]) == OS9_E_OK, "OWEnd dialog");
+        }
+        CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->cw_x == 1u && w0->cw_y == 1u &&
+              w0->cw_w == 38u && w0->cw_h == 22u, "OWEnd restores FSWin working area");
+
         os9_vm_unmap_slot(&p1->vm, 0u);
         os9_mem_release(&mem, wn_blk);
     }
