@@ -94,6 +94,14 @@ uint32_t os9_vm_run(os9_vm_t *vm, uint32_t cycles);
 /* Execute a single instruction. Returns cycles executed. */
 uint32_t os9_vm_step(os9_vm_t *vm);
 
+/* True if the guest stopped in SYNC or CWAI: no interrupt line is ever
+ * asserted, so the kernel has to end the wait (design.md §8 #20). */
+bool os9_vm_in_wait(const os9_vm_t *vm);
+
+/* End a SYNC or CWAI as if an interrupt had come and its handler had returned:
+ * CWAI's stacked state is dropped, since no register has changed. */
+void os9_vm_end_wait(os9_vm_t *vm);
+
 /* Deliver an OS-9 signal to an installed F$Icpt handler (design.md §8 #4):
  * pushes a full E=1 frame (12 B on 6809/6309-emu, 14 B with W on 6309-native)
  * onto guest S and sets B=sig, U=sig_dat, PC=sig_vec.

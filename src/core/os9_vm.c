@@ -65,6 +65,19 @@ uint32_t os9_vm_step(os9_vm_t *vm) {
     return hd6309_step(vm);
 }
 
+bool os9_vm_in_wait(const os9_vm_t *vm) {
+    return vm->cpu.wait == MC6809_SYNC || vm->cpu.wait == MC6809_CWAI;
+}
+
+void os9_vm_end_wait(os9_vm_t *vm) {
+    if (vm->cpu.wait == MC6809_CWAI) {
+        bool native = vm->mode != OS9_VM_CPU_6809 &&
+                      (vm->cpu.md & HD6309_MD_NM) != 0u;
+        vm->cpu.s = (uint16_t)(vm->cpu.s + (native ? 14u : 12u));
+    }
+    vm->cpu.wait = MC6809_RUNNING;
+}
+
 /* ---- Trap and fault hooks called from mc6809.c / hd6309.c ------------- */
 
 uint8_t OS9_HOT1(os9_vm_fault_read)(os9_vm_t *vm, uint16_t addr) {
