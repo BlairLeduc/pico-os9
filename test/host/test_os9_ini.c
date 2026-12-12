@@ -221,6 +221,21 @@ static int test_edge_cases_and_quoting(void) {
     os9_ini_defaults(&e);
     (void)os9_ini_parse(&e, big, 2617u);
     CHECK(e.clock_mhz == 300u, "large ini input should parse cleanly");
+
+    /* L1: vm_speed key parsing & round-trip formatting. */
+    const char *spd_ini = "vm_speed = 1.79\n";
+    os9_ini_t sp;
+    os9_ini_defaults(&sp);
+    CHECK(os9_ini_parse(&sp, spd_ini, strlen(spd_ini)) == 1u, "parse vm_speed=1.79");
+    CHECK(sp.vm_speed_khz == 1790u, "vm_speed=1.79 -> 1790 kHz");
+    size_t slen = os9_ini_format(&sp, buf, sizeof(buf));
+    CHECK(strstr(buf, "vm_speed = 1790\n") != NULL, "format vm_speed=1790");
+    os9_ini_t sp2;
+    os9_ini_defaults(&sp2);
+    (void)os9_ini_parse(&sp2, buf, slen);
+    CHECK(sp2.vm_speed_khz == 1790u, "vm_speed round-trip");
+    (void)os9_ini_parse(&sp2, "vm_speed = max\n", 15u);
+    CHECK(sp2.vm_speed_khz == 0u, "vm_speed=max -> 0");
     return 0;
 }
 

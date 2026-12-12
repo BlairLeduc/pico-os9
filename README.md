@@ -82,7 +82,7 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 | `Alt+Up` / `Alt+Down` | Adjust LCD backlight (or move mouse pointer when mouse mode is ON) |
 | `Alt+Left` / `Alt+Right` | Move mouse pointer horizontally (when mouse mode is ON) |
 | `Alt+Enter` / `Alt+Backspace` | Mouse Button A / Button B (when mouse mode is ON) |
-| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, font, bar, mouse, backlight, save INI, reboot) |
+| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, font, bar, mouse, VM speed, backlight, save INI, reboot) |
 | `Ctrl+Alt+Del` | Clean soft reboot (flushes caches; preserves `/r0` when `ramdisk = preserve`) |
 
 ## Resident OS-9 Utilities
@@ -93,8 +93,8 @@ Two small 6809 program modules (`mount` and `pcalc`, 149 B each) are preloaded a
 
 | Command | Description |
 |---|---|
-| `mount` | List `/h0`, `/d0`–`/d3`, `/r0`, and `/sd` with paths, sizes, and `[RO]` status |
-| `mount /d0..3 <path>` | Live-mount or atomically hot-swap an SD `.dsk`/`.vhd` image (paths without a leading `/` resolve under `/os9/`; `/sd/...` prefix is accepted) |
+| `mount` | List `/h0`, `/d0`–`/d3`, `/r0`, and `/sd` with paths, sizes, and `[RO]` / `[RAW]` / `[/dd]` status |
+| `mount /d0..3 <path>` | Live-mount or atomically hot-swap an SD `.dsk`/`.vhd` image, including unformatted `[RAW]` images ready for `format` (paths without a leading `/` resolve under `/os9/`; `/sd/...` prefix is accepted) |
 | `mount -u /d0..3` | Safely unmount `/d0`–`/d3` (refuses with `E$DevBsy` if files or a CWD are open) |
 
 ### `pcalc`
@@ -108,9 +108,12 @@ Two small 6809 program modules (`mount` and `pcalc`, 149 B each) are preloaded a
 | `pcalc bkl <16..240>` | Set LCD backlight level |
 | `pcalc kbkl <0..240>` | Set keyboard backlight level |
 | `pcalc cpu 6809\|6309\|6309_emu` | Set default VM CPU mode for newly forked processes |
+| `pcalc speed max\|3.58\|1.79\|0.89\|<kHz>` | Set VM execution speed limiter (`max` = unthrottled, `1.79` / `coco` = stock CoCo 3, or `100`–`20000` kHz) |
 | `pcalc clock 150\|300` | Configure RP2350B system clock (`150` or `300` MHz) for next boot |
+| `pcalc mkdisk <path> [KB\|M]` | Create a new blank `.dsk`/`.vhd` image on SD (default `720KB`, range `16KB`–`32MB`; never overwrites) |
 | `pcalc save` | Atomically write current settings to `/os9/os9.ini` (via `.new` + rename) |
 | `pcalc bench` | Run the built-in 6809/6309 SRAM vs PSRAM VM + LCD contention + `/r0` benchmark |
+| `pcalc fault` | Show the most recent VM fault snapshot (module, PC, registers, DAT) |
 
 ## Configuration (`/os9/os9.ini`)
 
@@ -127,6 +130,7 @@ Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, 
 | `status_bar` | `bar` | `on` / `off` (`true`/`false`/`1`/`0`) | `on` |
 | `ramdisk` | `r0` | `preserve`, `format`, or SD path to preload into `/r0` | `preserve` |
 | `clock_mhz` | `clock` | `150`, `300`, or `default` | `150` |
+| `vm_speed` | `speed` | `max` (`0`), `3.58`, `1.79` (`coco`), `0.89`, or `100`–`20000` (kHz) | `max` |
 | `lcd_bkl` | `backlight` | `16`–`240`, or `default` | `default` |
 | `kbd_bkl` | `key_backlight` | `0`–`240`, or `default` | `default` |
 | `t1_shell` | `serial_shell` | `on` / `off` (auto-spawn a shell on USB-C `/t1`) | `off` |

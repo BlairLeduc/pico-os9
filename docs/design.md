@@ -510,7 +510,14 @@ Implements full OS-9 Level 2 RBF semantics over 256-byte logical sectors
   OS-9 `format`, `dcheck`, `free`, and `backup` work directly on both
   `/r0` and SD-backed `.dsk`/`.vhd` images!
 - Write-through sector cache in SRAM (64 × 256 B = 16 KB) with explicit
-  flush on `I$Close` and unmount so powering off never corrupts images.
+  flush on `I$Close`, unmount and clean reboot. Directories, the
+  allocation bitmap and raw `@` writes always go straight to the device.
+  Each open file may hold back its one partly written data sector and its
+  FD until the sector fills, the path moves to another sector, or a path
+  on the volume closes; cutting the power with a file open can therefore
+  lose up to its last partial sector (< 256 bytes). Without this, Multi-Vue
+  `Control` saving its 3,392-byte `env.file` one byte at a time cost 6,798
+  device writes (host count, 2026-12-12).
 
 ### 5.3 Carrier PSRAM RAM Disk (`/r0`)
 
@@ -570,8 +577,8 @@ foreground onto the 320×320 RGB565 LCD.
 | `STy` | Mode | Dimensions | Colors | Font / Pixel Layout |
 |---:|---|---|---:|---|
 | 16 (`$10`) | Native Text | 40×32 | 16 fg / 16 bg | 8×10 font, full 320×320 (40×31 when 10 px status bar enabled) |
-| 17 (`$11`) | Native Text | 53×32 | 16 fg / 16 bg | 6×10 font, 318×320 — recommended default console! |
-| 18 (`$12`) | Native Text | 64×32 | 16 fg / 16 bg | 5×10 font (from Starter), full 320×320 |
+| 17 (`$11`) | Native Text | 53×32 | 16 fg / 16 bg | 6×10 font, 318×320 |
+| 18 (`$12`) | Native Text | 64×32 | 16 fg / 16 bg | 5×10 font (from Starter), full 320×320 — default console |
 | 19 (`$13`) | Native Text | 80×32 | 16 fg / 16 bg | 4×10 font, full 320×320 |
 | 20 (`$14`) | Native Graphics | 320×320 | 16 (palette) | 4 bpp, 51,200 bytes in PSRAM |
 | 21 (`$15`) | Native Graphics | 320×320 | 256 (palette) | 8 bpp, 102,400 bytes in PSRAM |
@@ -698,7 +705,7 @@ verification on the PicoCalc (`EL §14.3`).
 - Wire Core 0 (OS-9 kernel + VM + 60 Hz tick) and Core 1 (ST7365P LCD
   text console + I²C keyboard + SD/FatFs block service).
 - Boot real NitrOS-9 `shell` on the PicoCalc from `/os9/boot.vhd` (or
-  `.dsk`) on the SD card, with native 53×32 (default) / 40×32 / 64×32 /
+  `.dsk`) on the SD card, with native 64×32 (default) / 53×32 / 40×32 /
   80×32 console modes and full keyboard input + Ctrl+C/Ctrl+E signals.
 - **Gate:** Verified interactively on the PicoCalc: boot to `OS9:`
   prompt, run `dir`, `procs`, `mdir`, `mfree`, `list`, `copy`, pipelines.
@@ -780,3 +787,5 @@ measurement on the PicoCalc.
 | 12 | Effective VM speed | Guest MHz equivalent on RP2350B at 150 MHz and 300 MHz with process RAM in QSPI PSRAM and Core 1 presenting | **Settled (2026-12-11)** | Measured on Pimoroni Pico Plus 2 W (RP2350B rev 2, Arm GCC 15.2 `-O3`, `RAM_TIER=2`, `IDX_OUTLINE=ON`, zero hot SRAM-to-flash veneers, oracle checksums verified against host): **150 MHz** (`1.10 V`, QSPI PSRAM `75 MHz`, boot `977 ms`, `/r0` `4.24 W / 3.48 R / 5.19 live MB/s`) → 6809 tight `4.65/4.65 MHz`, sweep `5.70/5.53 MHz` (SRAM/PSRAM), 6309-nat tight `3.98/3.98 MHz`, sweep `4.90/4.76 MHz`; **300 MHz** (`1.20 V`, QSPI PSRAM `100 MHz`, flash `50 MHz` `div=6 rx=4`, boot `901–950 ms`, `/r0` `5.18 W / 4.66 R / 5.89 live MB/s`) → 6809 tight `9.35/9.35 MHz` (5.2× CoCo 3), sweep `11.46/10.94 MHz`, 6309-nat tight `8.00/8.00 MHz`, sweep `9.84/9.42 MHz`. PSRAM vs SRAM penalty on 28 KB sweep (>16 KB XIP cache) is 2.9–3.0% @ 150 MHz and 4.3–4.5% @ 300 MHz; Core 1 continuous 34.8 FPS full-panel LCD blitting costs <=1.0%; `aud_late=0` at both clocks. |
 | 13 | Audio, Alarms, VIRQ & Serial `SS.ComSt` | Exact ABI for `SS.Tone` (`$98`), `F$Alarm` (`$1E`), `F$VIRQ` (`$27`), `F$TimAlm` (`$26`), and `SS.ComSt` (`$28`) / `PD.PAR` / `PD.BAU` | **Settled (2026-12-11)** | Verified from `nitros9` `level2/coco3/modules/snddrv_cc3.asm`, `level2/modules/clock.asm`, `defs/cocovtio.d`, `defs/os9.d`, `defs/scf.d`, `level1/modules/sc6551.asm`, and `level1/modules/scf.asm`: `SS.Tone` (`$98`) requires `Y` pitch in `1..4095` (else `E$IllArg`), `X` MSB vol (`& $3F`, 0 returns OK immediately), `X` LSB duration in 1/60 s ticks, preserves `X`, period `= 16*(4096-pitch)+50` @ 1.789773 MHz, `NormBell` `pitch=4000` (~1,128 Hz). `F$Alarm` (`$1E`): `D=0` clear, `D=1` bell alarm (5 B `[Y,M,D,H,Min]`), `D=2` get (`D=AlPID:AlSig`, copies 6 B `G.AlPckt` to `[X]`), `A!=0` process alarm `(PID, sig)`, `$FFFF` written on trigger. `F$VIRQ` (`$27`): `X=0` delete `Y`, `X!=0` install 5 B packet (`Vi.Cnt=D, Vi.Rst, Vi.Stat` bit 7 reset / bit 0 `Vi.IFlag`, deletes non-reset entry on trigger, `E$Poll` if full) — user-space DAT access is a **pico-os9 extension** (upstream is system-state). `F$TimAlm` (`$26`) is reserved in `defs/os9.d` without a standard `clock.asm` implementation; the `A=0..3` per-process tick-alarm interface in `os9_kernel.c` is a **pico-os9 extension**. `SS.ComSt` (`$28`): `Y = (PD.PAR<<8)|PD.BAU`, GetStat returns DCD/DSR status in `B` (`0` = present), and `SS.Opt` SetStat also invokes `SS.ComSt` (`scf.asm:664-689`). |
 | 14 | Mouse (`SS.Mouse`/`SS.MsSig`/`SS.GIP`/`SS.Relea`), pathlist skip & `SS.PCalc` | Exact ABI for mouse SetStat/GetStat, `I$Open` trailing space/comma skipping, `drive_num`, and `OS9_SS_PCALC` | **Settled (2026-12-11)** | Verified from `nitros9` `level2/coco3/modules/vtio.asm:1330-1565`, `defs/cocovtio.d:246-276`, `level1/modules/kernel/fprsnam.asm:97-103`, and executed NitrOS-9 3.3.0 `rename`/`edit`: `SS.Mouse` (`$89`) GetStat writes 32 B `Pt.*` (zeroed with `Pt.Valid=0` when window is inactive; `Pt.AcX` spans `0..639` on CoCo modes so 40-col modes scale 16 units/col, 80-col 8 units/col); `SS.Mouse` SetStat takes `X=(sample<<8)|timeout` (`$FF` unchanged), `Y` LSB auto-follow; `SS.MsSig` (`$8A`) fires immediately if button pending on active window else arms `(PID, R$X&$FF)`; `SS.Relea` (`$1B`) cancels both `SS.SSig` and `SS.MsSig`; `SS.GIP`/`SS.GIP2` (`$94`/`$99`) take `X=(Pt.Res<<8)|Pt.Actv` (`$FF` unchanged, `E$IllArg` if out of range). `I$Open`/`I$Create`/etc. advance returned `R$X` past trailing spaces and commas on non-high-bit pathlists (required by `rename` and `edit`). RBF `drive_num` (`PD.DRV`) is `0` for `/h0` and `0..3` for `/d0`–`/d3` across both boot and live mount. `OS9_SS_PCALC` (`$C0`) is a **pico-os9 extension** GetStat backing the resident `mount` and `pcalc` 6809 modules. |
+| 15 | Direct screens (`SS.AScrn`/`DScrn`/`FScrn`/`PScrn`/`ScInf`), `SS.Montr` & `SS.Joy` | Exact register ABI, composite RGB-to-NTSC LUT, and joystick axis polarity | **Settled (2026-12-11)** | Verified from `nitros9` `level2/coco3/modules/co3hires.asm`, `cowin.asm`, `vtio.asm` (`L1255-1258`, `L1649-1661`), `joydrv_joy.asm`, and NitrOS-9 3.3.0 `GrfDrv` binary (`roms/nos96309l2v030300coco3_40d_1.dsk` `GrfDrv+$7CD`): `SS.Montr` (`$92`) uses `X` (`0`=Composite, `1`=RGB, `2`=Monochrome, `E$IllArg` if `>2`) and Composite mode translates raw RGB palette values through `GrfDrv`'s 64-byte RGB-to-composite table (`$00,$0C,$02,$0E,...`) before indexing the NTSC color LUT; `SS.AScrn` (`$8B`) accepts screen types `0..4` (`GetStat` / `X=$FFFF` returns capability `2` in `X`), returns handle `1..3` in `Y` and mapped address in `X`; `SS.DScrn` (`$8C`) / `SS.FScrn` (`$8D`) / `SS.PScrn` (`$8E`) / `SS.ScInf` (`$8F`) manage display, free, polymorph, and DAT map/unmap with per-window PID ownership (`E$DevBsy`); `SS.Joy` (`$13`) returns `X=0..63` (left→right), `Y=63` (up) to `0` (down), `A` bit0=Button1 / bit1=Button2. |
+| 16 | Multi-Vue frames (`SS.WnSet`/`SS.UMBar`/`SS.SBar`/`SS.MnSel`) & 25-row gfx windows | Frame colors and draw tables, menu/pull-down cell layout, which fonts and `Grp $CE` gadgets are used, and `CWArea`/`OWSet` origin | **Settled (2026-12-12, host only)** | Verified from `nitros9` `level2/coco3/modules/cowin.asm` (`DrawBar`, `TopBar`, `FSWinTbl`, `ScBar`, `SBox1`/`SBox2`, `DBox`, `L1728`–`L17E9`) and `level2/cmds/grfdrv.asm` (`txt.fixa`, `L064A`), and by running EOU `gshell` 1.27 on the host build: chrome always uses palette slots 0–3, menu text uses the colors current at `SS.WnSet` (not the live ones), text comes from the loaded 8-line `$C8` fonts, 25-row windows are 200 lines, `CWArea` is window-relative and `OWSet` is relative to the parent's working area. Not yet checked on a PicoCalc. |

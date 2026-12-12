@@ -1043,6 +1043,9 @@ static bool sys_chain(os9_kernel_t *k, os9_proc_t *p) {
     }
 
     /* Tear down old primary module, signals, SWI vectors, and old data area. */
+    if (k->io.on_chain_io != NULL) {
+        k->io.on_chain_io(k, p, k->io.ctx);
+    }
     p->pending_sig = 0;
     p->sig_vec     = 0;
     p->sig_dat     = 0;
@@ -2191,20 +2194,38 @@ static void record_vm_fault(os9_kernel_t *k, const os9_proc_t *p) {
     k->last_fault_x        = p->vm.cpu.x;
     k->last_fault_y        = p->vm.cpu.y;
     k->last_fault_dp       = p->vm.cpu.dp;
-    k->last_fault_mod_base = p->p_modul;
+    k->last_fault_mod_base = 0xFFFFu;
+    k->last_fault_mod[0]   = '\0';
+    /* Find the loaded module actually containing fault_pc (handles linked
+     * modules like GFX2 as well as the primary module, L8). */
+    uint8_t  pc_slot = (uint8_t)(p->vm.fault_pc >> 13);
+    uint16_t pc_blk  = p->vm.dat.block[pc_slot];
+    uint16_t pc_off  = (uint16_t)(p->vm.fault_pc & (OS9_BLOCK_SIZE - 1u));
+    if (pc_blk != OS9_DAT_FREE) {
+        for (unsigned mi = 0u; mi < OS9_MAX_MODS; mi++) {
+            const os9_mod_entry_t *e = &k->moddir.entries[mi];
+            if (!e->used || e->n_blocks == 0u) continue;
+            for (uint8_t bi = 0u; bi < e->n_blocks; bi++) {
+                if (e->blocks[bi] != pc_blk) continue;
+                uint32_t mod_pos = (uint32_t)bi * OS9_BLOCK_SIZE + (uint32_t)pc_off;
+                if (mod_pos >= (uint32_t)e->offset &&
+                    (mod_pos - (uint32_t)e->offset) < (uint32_t)e->size &&
+                    pc_slot >= bi) {
+                    k->last_fault_mod_base = (uint16_t)(((uint16_t)(pc_slot - bi) << 13) + e->offset);
+                    size_t n = e->name_len;
+                    if (n >= sizeof(k->last_fault_mod)) {
+                        n = sizeof(k->last_fault_mod) - 1u;
+                    }
+                    memcpy(k->last_fault_mod, e->name, n);
+                    k->last_fault_mod[n] = '\0';
+                    mi = OS9_MAX_MODS; /* break outer */
+                    break;
+                }
+            }
+        }
+    }
     for (unsigned s = 0; s < OS9_DAT_SLOTS; s++) {
         k->last_fault_dat_prot[s] = p->vm.dat.prot[s];
-    }
-    k->last_fault_mod[0] = '\0';
-    if (p->primary_mod_idx >= 0 && p->primary_mod_idx < (int)OS9_MAX_MODS &&
-        k->moddir.entries[p->primary_mod_idx].used) {
-        const os9_mod_entry_t *e = &k->moddir.entries[p->primary_mod_idx];
-        size_t n = e->name_len;
-        if (n >= sizeof(k->last_fault_mod)) {
-            n = sizeof(k->last_fault_mod) - 1u;
-        }
-        memcpy(k->last_fault_mod, e->name, n);
-        k->last_fault_mod[n] = '\0';
     }
 }
 

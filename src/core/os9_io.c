@@ -315,10 +315,13 @@ static void pump_pipe_waiters(os9_io_t *io, os9_kernel_t *k, os9_pipe_t *pipe) {
 
 /* ---- Close System Path ------------------------------------------------ */
 
-static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
-                           uint8_t pid) {
+/* The path is always released; the result reports deferred data that could not
+ * be written. */
+static uint8_t close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
+                              uint8_t pid) {
+    uint8_t err = OS9_E_OK;
     if (pd == NULL || !pd->in_use) {
-        return;
+        return err;
     }
     os9_pipe_t *wake_pipe = NULL;
 
@@ -334,9 +337,9 @@ static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
     }
     if (pd->refcount == 0u) {
         if (pd->dt_type == OS9_DT_RBF) {
-            (void)os9_rbf_close(&pd->u.rbf, k ? &k->time : NULL);
+            err = os9_rbf_close(&pd->u.rbf, k ? &k->time : NULL);
         } else if (pd->dt_type == OS9_DT_PCF) {
-            (void)os9_pcf_close(&pd->u.pcf);
+            err = os9_pcf_close(&pd->u.pcf);
         } else if (pd->dt_type == OS9_DT_SCF && pd->u.scf.dev != NULL &&
                    pd->u.scf.dev->on_close != NULL) {
             pd->u.scf.dev->on_close(pd->u.scf.dev->drv_ctx);
@@ -347,6 +350,7 @@ static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
     if (wake_pipe != NULL && k != NULL) {
         pump_pipe_waiters(io, k, wake_pipe);
     }
+    return err;
 }
 
 /* ---- OS-9 Device Descriptor Module Synthesis (mdir / xmode) ----------- */
@@ -364,7 +368,14 @@ static void sync_scf_from_desc(os9_dev_entry_t *dev) {
     uint8_t copy_n  = (dev->desc_opt_len < OS9_SCF_OPTCNT)
                           ? dev->desc_opt_len
                           : (uint8_t)OS9_SCF_OPTCNT;
-    memcpy(scf->default_opts, dev->desc_opts, copy_n);
+    /* Only sync option bytes that changed in the resident descriptor since last
+     * sync (e.g. via `xmode`), so live geometry updates (PAG) are preserved (M3). */
+    for (uint8_t i = 0u; i < copy_n; i++) {
+        if (dev->desc_opts[i] != dev->desc_last_opts[i]) {
+            scf->default_opts[i] = dev->desc_opts[i];
+            dev->desc_last_opts[i] = dev->desc_opts[i];
+        }
+    }
     scf->default_opts[OS9_SCF_DTP] = OS9_DT_SCF;
     scf->int_char = scf->default_opts[OS9_SCF_INT];
     scf->qut_char = scf->default_opts[OS9_SCF_QUT];
@@ -584,6 +595,10 @@ bool os9_io_install_dev_descriptors(os9_io_t *io, os9_kernel_t *k) {
                 (uint32_t)e->offset + 0x12u + (uint32_t)opt_lens[i] <= OS9_BLOCK_SIZE) {
                 io->devs[i].desc_opts    = os9_mem_ptr(&k->mem, e->blocks[0]) + e->offset + 0x12u;
                 io->devs[i].desc_opt_len = opt_lens[i];
+                uint8_t snap_n = (opt_lens[i] < OS9_SCF_OPTCNT)
+                                     ? opt_lens[i]
+                                     : (uint8_t)OS9_SCF_OPTCNT;
+                memcpy(io->devs[i].desc_last_opts, io->devs[i].desc_opts, snap_n);
             }
         }
     }
@@ -734,7 +749,11 @@ static void io_close(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
         return;
     }
     p->paths[local_id] = 0u;
-    close_sys_path(io, k, pd, p->pid);
+    uint8_t err = close_sys_path(io, k, pd, p->pid);
+    if (err != OS9_E_OK) {
+        os9_sys_err(p, err);
+        return;
+    }
     os9_sys_ok(p);
 }
 
@@ -1179,11 +1198,11 @@ static bool io_write_common(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
     return true;
 }
 
-static void io_getstt(os9_io_t *io, os9_proc_t *p) {
+static bool io_getstt(os9_io_t *io, os9_proc_t *p) {
     os9_path_t *pd = get_proc_path(io, p, p->vm.cpu.a);
     if (pd == NULL) {
         os9_sys_err(p, OS9_E_BPNUM);
-        return;
+        return true;
     }
 
     uint8_t code = p->vm.cpu.b;
@@ -1202,17 +1221,17 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
             }
             if (!os9_vm_write8(&p->vm, (uint16_t)(dst + i), b)) {
                 os9_sys_err(p, OS9_E_WRITE);
-                return;
+                return true;
             }
         }
         os9_sys_ok(p);
-        return;
+        return true;
     }
 
     if (code == OS9_SS_PCALC) {
         if (io->pcalc_ctl.exec == NULL) {
             os9_sys_err(p, OS9_E_UNKSVC);
-            return;
+            return true;
         }
         char     line[160];
         uint16_t src = p->vm.cpu.x;
@@ -1221,7 +1240,7 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
             uint8_t b = 0u;
             if (!os9_vm_read8(&p->vm, (uint16_t)(src + n), &b)) {
                 os9_sys_err(p, OS9_E_READ);
-                return;
+                return true;
             }
             if (b == 0u || b == OS9_C_CR || b == OS9_C_LF) {
                 break;
@@ -1254,7 +1273,7 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
         for (size_t i = 0; i < resp_len; i++) {
             if (!os9_vm_write8(&p->vm, (uint16_t)(dst + i), (uint8_t)resp[i])) {
                 os9_sys_err(p, OS9_E_WRITE);
-                return;
+                return true;
             }
         }
         p->vm.cpu.y = (uint16_t)resp_len;
@@ -1263,7 +1282,7 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
         } else {
             os9_sys_err(p, err);
         }
-        return;
+        return true;
     }
 
     uint8_t err = OS9_E_UNKSVC;
@@ -1286,10 +1305,14 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
     }
 
     if (err == OS9_E_OK) {
+        if (p->state == OS9_PROC_WAIT_IO) {
+            return false; /* Blocked (e.g., interactive SS.MnSel pull-down) */
+        }
         os9_sys_ok(p);
     } else {
         os9_sys_err(p, err);
     }
+    return true;
 }
 
 static bool io_setstt(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
@@ -1390,8 +1413,7 @@ static bool hook_on_io_call(os9_kernel_t *k, os9_proc_t *p, uint8_t func,
     case OS9_I_WRITLN:
         return io_write_common(io, k, p, true);
     case OS9_I_GETSTT:
-        io_getstt(io, p);
-        return true;
+        return io_getstt(io, p);
     case OS9_I_SETSTT:
         return io_setstt(io, k, p);
     case OS9_I_CLOSE:
@@ -1527,10 +1549,25 @@ static void hook_on_fork_io(os9_kernel_t *k, os9_proc_t *parent,
     }
 }
 
+static void hook_on_chain_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
+    (void)k;
+    os9_io_t *io = (os9_io_t *)ctx;
+    if (io->win_mgr != NULL) {
+        os9_win_on_proc_chain(io->win_mgr, p->pid);
+    }
+}
+
 static void hook_on_exit_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
     os9_io_t *io = (os9_io_t *)ctx;
+    os9_scf_dev_t *unpause_dev = NULL;
     int slot = proc_slot_index(k, p);
     if (slot >= 0) {
+        if (io->waits[slot].active && io->waits[slot].is_write) {
+            os9_path_t *wpd = get_sys_path(io, io->waits[slot].sys_path);
+            if (wpd != NULL && wpd->dt_type == OS9_DT_SCF && wpd->u.scf.dev != NULL) {
+                unpause_dev = wpd->u.scf.dev;
+            }
+        }
         io->waits[slot].active = false;
     }
     for (unsigned i = 0; i < OS9_PROC_PATHS; i++) {
@@ -1538,17 +1575,25 @@ static void hook_on_exit_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
         if (sys_id != 0u) {
             p->paths[i] = 0u;
             os9_path_t *pd = get_sys_path(io, sys_id);
-            close_sys_path(io, k, pd, p->pid);
+            (void)close_sys_path(io, k, pd, p->pid);
         }
     }
     if (io->win_mgr != NULL) {
         os9_win_on_proc_exit(io->win_mgr, p->pid);
+    }
+    if (unpause_dev != NULL && unpause_dev->paused) {
+        unpause_dev->paused        = false;
+        unpause_dev->pause_consume = false;
+        os9_io_scf_pump_tx(io, k, unpause_dev);
     }
 }
 
 static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
                               void *ctx) {
     os9_io_t *io = (os9_io_t *)ctx;
+    if (io->win_mgr != NULL && os9_win_mv_dd_cancel_pid(io->win_mgr, p->pid, sig)) {
+        return;
+    }
     int slot = proc_slot_index(k, p);
     if (slot < 0) {
         return;
@@ -1557,9 +1602,15 @@ static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
     if (!w->active) {
         return;
     }
+    os9_scf_dev_t *unpause_dev = NULL;
     os9_path_t *pd = get_sys_path(io, w->sys_path);
     if (pd != NULL && pd->dt_type == OS9_DT_SCF && pd->u.scf.dev != NULL) {
         os9_scf_dev_t *dev = pd->u.scf.dev;
+        if (w->is_write && dev->paused) {
+            dev->paused        = false;
+            dev->pause_consume = false;
+            unpause_dev        = dev;
+        }
         if (w->line_mode && (sig == OS9_S_ABORT || sig == OS9_S_INTRPT) &&
             pd->u.scf.opts[OS9_SCF_EKO] != 0u && dev->tx_byte != NULL) {
             dev->tx_byte(dev->tx_ctx, OS9_C_CR);
@@ -1572,6 +1623,9 @@ static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
     }
     w->active = false;
     os9_sys_err(p, sig);
+    if (unpause_dev != NULL) {
+        os9_io_scf_pump_tx(io, k, unpause_dev);
+    }
 }
 
 static void hook_on_perr(os9_kernel_t *k, os9_proc_t *p,
@@ -1659,6 +1713,7 @@ void os9_io_attach_kernel(os9_io_t *io, os9_kernel_t *k) {
     hooks.on_io_call     = hook_on_io_call;
     hooks.on_load_module = hook_on_load_module;
     hooks.on_fork_io     = hook_on_fork_io;
+    hooks.on_chain_io    = hook_on_chain_io;
     hooks.on_exit_io     = hook_on_exit_io;
     hooks.on_io_cancel   = hook_on_io_cancel;
     hooks.on_perr        = hook_on_perr;
@@ -1918,6 +1973,9 @@ bool os9_io_file_exists(os9_io_t *io, const char *abs_path) {
 
 void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
                      uint8_t ch) {
+    if (io != NULL && io->win_mgr != NULL && os9_win_mv_dd_key(io->win_mgr, dev, ch)) {
+        return;
+    }
     uint8_t sig = 0u;
     (void)os9_scf_push_rx(dev, ch, &sig);
 
@@ -1926,6 +1984,8 @@ void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
         if (dev->last_proc_pid != 0u) {
             (void)os9_kernel_send_signal(k, dev->last_proc_pid, sig);
         }
+        /* Pump writers in case another process was paused on this device (M9). */
+        os9_io_scf_pump_tx(io, k, dev);
         return;
     }
 
@@ -1938,6 +1998,7 @@ void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
             (void)os9_kernel_send_signal(k, tpid, tsig);
         }
         pump_scf_waiters(io, k, dev);
+        os9_io_scf_pump_tx(io, k, dev);
     }
 }
 
@@ -1945,6 +2006,7 @@ void os9_io_scf_feed_eof(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev) {
     os9_scf_push_eof(dev);
     if (k != NULL) {
         pump_scf_waiters(io, k, dev);
+        os9_io_scf_pump_tx(io, k, dev);
     }
 }
 

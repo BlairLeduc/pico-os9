@@ -90,20 +90,43 @@ static void stamp_fd_ctime(uint8_t fd[OS9_SECTOR_SIZE], const os9_time_t *now) {
     fd[OS9_FD_CREAT + 2u] = now->day;
 }
 
-/* ---- Write-through SRAM sector cache ---------------------------------- */
+/* ---- SRAM sector cache (write-through except deferred file tails) ------ */
 
 void os9_rbf_cache_init(os9_rbf_cache_t *cache) {
     memset(cache, 0, sizeof(*cache));
+}
+
+/* Write a deferred slot of `vol` to the device. A slot that cannot be written
+ * is dropped, as a failed write-through never enters the cache either. */
+static bool cache_clean_slot(os9_rbf_vol_t *vol, os9_rbf_cache_slot_t *slot) {
+    if (!slot->valid || !slot->dirty) {
+        return true;
+    }
+    slot->dirty = false;
+    if (vol->dev.write_sector(vol->dev.ctx, slot->lsn, slot->data)) {
+        return true;
+    }
+    slot->valid = false;
+    return false;
 }
 
 bool os9_rbf_cache_flush_vol(os9_rbf_vol_t *vol) {
     if (vol == NULL || !vol->mounted) {
         return true;
     }
+    bool ok = true;
+    if (vol->cache != NULL) {
+        for (unsigned i = 0; i < OS9_RBF_CACHE_SECTORS; i++) {
+            if (vol->cache->slots[i].vol_id == vol->vol_id &&
+                !cache_clean_slot(vol, &vol->cache->slots[i])) {
+                ok = false;
+            }
+        }
+    }
     if (vol->dev.flush != NULL) {
         vol->dev.flush(vol->dev.ctx);
     }
-    return true;
+    return ok;
 }
 
 void os9_rbf_cache_invalidate_vol(os9_rbf_vol_t *vol) {
@@ -130,19 +153,40 @@ static int cache_find_slot(const os9_rbf_cache_t *c, uint8_t vol_id, uint32_t ls
     return -1;
 }
 
+/* Oldest clean slot, or -1 when every slot holds a deferred write. */
 static int cache_pick_victim(const os9_rbf_cache_t *c) {
-    int      victim = 0;
+    int      victim = -1;
     uint32_t oldest = UINT32_MAX;
     for (unsigned i = 0; i < OS9_RBF_CACHE_SECTORS; i++) {
         if (!c->slots[i].valid) {
             return (int)i;
         }
-        if (c->slots[i].stamp < oldest) {
+        if (!c->slots[i].dirty && c->slots[i].stamp < oldest) {
             oldest = c->slots[i].stamp;
             victim = (int)i;
         }
     }
     return victim;
+}
+
+/* Enter a sector into the cache; false when no slot can be reused. */
+static bool cache_store(os9_rbf_vol_t *vol, uint32_t lsn,
+                        const uint8_t buf[OS9_SECTOR_SIZE], bool dirty) {
+    os9_rbf_cache_t *c = vol->cache;
+    int idx = cache_find_slot(c, vol->vol_id, lsn);
+    if (idx < 0) {
+        idx = cache_pick_victim(c);
+    }
+    if (idx < 0) {
+        return false;
+    }
+    c->slots[idx].valid  = true;
+    c->slots[idx].dirty  = dirty;
+    c->slots[idx].vol_id = vol->vol_id;
+    c->slots[idx].lsn    = lsn;
+    c->slots[idx].stamp  = ++c->clock;
+    memcpy(c->slots[idx].data, buf, OS9_SECTOR_SIZE);
+    return true;
 }
 
 bool os9_rbf_read_sector(os9_rbf_vol_t *vol, uint32_t lsn,
@@ -166,13 +210,7 @@ bool os9_rbf_read_sector(os9_rbf_vol_t *vol, uint32_t lsn,
         return false;
     }
     if (c != NULL) {
-        int idx = cache_pick_victim(c);
-        c->slots[idx].valid  = true;
-        c->slots[idx].dirty  = false;
-        c->slots[idx].vol_id = vol->vol_id;
-        c->slots[idx].lsn    = lsn;
-        c->slots[idx].stamp  = ++c->clock;
-        memcpy(c->slots[idx].data, buf, OS9_SECTOR_SIZE);
+        (void)cache_store(vol, lsn, buf, false);
     }
     return true;
 }
@@ -191,18 +229,30 @@ bool os9_rbf_write_sector(os9_rbf_vol_t *vol, uint32_t lsn,
     }
     os9_rbf_cache_t *c = vol->cache;
     if (c != NULL) {
-        int idx = cache_find_slot(c, vol->vol_id, lsn);
-        if (idx < 0) {
-            idx = cache_pick_victim(c);
-        }
-        c->slots[idx].valid  = true;
-        c->slots[idx].dirty  = false;
-        c->slots[idx].vol_id = vol->vol_id;
-        c->slots[idx].lsn    = lsn;
-        c->slots[idx].stamp  = ++c->clock;
-        memcpy(c->slots[idx].data, buf, OS9_SECTOR_SIZE);
+        (void)cache_store(vol, lsn, buf, false);
     }
     return true;
+}
+
+/* Keep a file's partly written sector in the cache only (os9_rbf_path_t
+ * tail_lsn / fd_dirty). Falls back to write-through when no slot is free. */
+static bool rbf_defer_sector(os9_rbf_vol_t *vol, uint32_t lsn,
+                             const uint8_t buf[OS9_SECTOR_SIZE]) {
+    if (vol->cache == NULL || vol->dev.read_only ||
+        (vol->dev.total_sectors > 0u && lsn >= vol->dev.total_sectors) ||
+        !cache_store(vol, lsn, buf, true)) {
+        return os9_rbf_write_sector(vol, lsn, buf);
+    }
+    return true;
+}
+
+/* Write sector `lsn` to the device if the cache holds it deferred. */
+static bool rbf_write_back(os9_rbf_vol_t *vol, uint32_t lsn) {
+    if (vol->cache == NULL) {
+        return true;
+    }
+    int idx = cache_find_slot(vol->cache, vol->vol_id, lsn);
+    return idx < 0 || cache_clean_slot(vol, &vol->cache->slots[idx]);
 }
 
 /* ---- Mount / Reload LSN 0 / Format ------------------------------------ */
@@ -743,9 +793,13 @@ static uint8_t fd_read_bytes(os9_rbf_vol_t *vol, const uint8_t fd[OS9_SECTOR_SIZ
     return OS9_E_OK;
 }
 
+/* `tail_lsn` is NULL for write-through (directories). Otherwise it names the
+ * path's deferred sector: a sector left partly written stays in the cache, and
+ * the previous one is written back as soon as the path moves off it. */
 static uint8_t fd_write_bytes(os9_rbf_vol_t *vol, uint32_t fd_lsn,
                               uint8_t fd[OS9_SECTOR_SIZE],
-                              uint32_t pos, const uint8_t *src, uint32_t len) {
+                              uint32_t pos, const uint8_t *src, uint32_t len,
+                              uint32_t *tail_lsn) {
     if (len == 0u) {
         return OS9_E_OK;
     }
@@ -776,7 +830,16 @@ static uint8_t fd_write_bytes(os9_rbf_vol_t *vol, uint32_t fd_lsn,
             }
         }
         memcpy(sec + sec_off, src + done, chunk);
-        if (!os9_rbf_write_sector(vol, phys, sec)) {
+        bool defer = (tail_lsn != NULL && sec_off + chunk < OS9_SECTOR_SIZE);
+        if (tail_lsn != NULL) {
+            uint32_t prev = *tail_lsn;
+            *tail_lsn = defer ? phys : 0u;
+            if (prev != 0u && prev != phys && !rbf_write_back(vol, prev)) {
+                return OS9_E_WRITE;
+            }
+        }
+        if (!(defer ? rbf_defer_sector(vol, phys, sec)
+                    : os9_rbf_write_sector(vol, phys, sec))) {
             return OS9_E_WRITE;
         }
         done += chunk;
@@ -1058,6 +1121,7 @@ uint8_t os9_rbf_open(os9_rbf_vol_t *vol, uint32_t start_dir_lsn,
     out->size           = os9_be32(&fd[OS9_FD_SIZ]);
     out->attr           = fd[OS9_FD_ATT];
     out->fd_dirty       = false;
+    out->tail_lsn       = 0u;
     init_rbf_opts(out);
     return OS9_E_OK;
 }
@@ -1149,7 +1213,7 @@ uint8_t os9_rbf_create(os9_rbf_vol_t *vol, uint32_t start_dir_lsn,
     encode_dir_name(entry, leaf, leaf_len);
     os9_put_be24(&entry[OS9_DIR_FD], fd_lsn);
 
-    err = fd_write_bytes(vol, parent_lsn, dir_fd, free_off, entry, OS9_DIR_SZ);
+    err = fd_write_bytes(vol, parent_lsn, dir_fd, free_off, entry, OS9_DIR_SZ, NULL);
     if (err != OS9_E_OK) {
         (void)fd_truncate_sectors(vol, fd_lsn, fd, 0u);
         (void)bitmap_free_sectors(vol, fd_lsn, fd_secs);
@@ -1176,6 +1240,7 @@ uint8_t os9_rbf_create(os9_rbf_vol_t *vol, uint32_t start_dir_lsn,
     out->attr           = eff_attr;
     out->mode           = mode;
     out->fd_dirty       = false;
+    out->tail_lsn       = 0u;
     init_rbf_opts(out);
     return OS9_E_OK;
 }
@@ -1271,7 +1336,7 @@ uint8_t os9_rbf_makdir(os9_rbf_vol_t *vol, uint32_t start_dir_lsn,
     encode_dir_name(entry, leaf, leaf_len);
     os9_put_be24(&entry[OS9_DIR_FD], fd_lsn);
 
-    err = fd_write_bytes(vol, parent_lsn, dir_fd, free_off, entry, OS9_DIR_SZ);
+    err = fd_write_bytes(vol, parent_lsn, dir_fd, free_off, entry, OS9_DIR_SZ, NULL);
     if (err != OS9_E_OK) {
         return err;
     }
@@ -1377,7 +1442,7 @@ uint8_t os9_rbf_delete(os9_rbf_vol_t *vol, uint32_t start_dir_lsn,
     }
     uint8_t zero_entry[OS9_DIR_SZ];
     memset(zero_entry, 0, sizeof(zero_entry));
-    err = fd_write_bytes(vol, parent_lsn, dir_fd, entry_off, zero_entry, OS9_DIR_SZ);
+    err = fd_write_bytes(vol, parent_lsn, dir_fd, entry_off, zero_entry, OS9_DIR_SZ, NULL);
     if (err != OS9_E_OK) {
         return err;
     }
@@ -1531,7 +1596,9 @@ uint8_t os9_rbf_write(os9_rbf_path_t *p, const uint8_t *src, uint16_t req,
         return OS9_E_READ;
     }
 
-    uint8_t err = fd_write_bytes(p->vol, p->fd_lsn, fd, p->pos, src, to_write);
+    uint32_t old_tail = p->tail_lsn;
+    uint8_t  err = fd_write_bytes(p->vol, p->fd_lsn, fd, p->pos, src, to_write,
+                                  &p->tail_lsn);
     if (err != OS9_E_OK) {
         return err;
     }
@@ -1540,12 +1607,21 @@ uint8_t os9_rbf_write(os9_rbf_path_t *p, const uint8_t *src, uint16_t req,
     if (p->pos > p->size) {
         p->size = p->pos;
         os9_put_be32(&fd[OS9_FD_SIZ], p->size);
+        p->fd_dirty = true;
     }
     stamp_fd_mtime(fd, now);
-    if (!os9_rbf_write_sector(p->vol, p->fd_lsn, fd)) {
+    /* Once data reaches the device, so must the size that makes it reachable.
+     * A date-only change can wait for the close. */
+    bool data_out = (p->tail_lsn == 0u) ||
+                    (old_tail != 0u && old_tail != p->tail_lsn);
+    if (p->fd_dirty && data_out) {
+        if (!os9_rbf_write_sector(p->vol, p->fd_lsn, fd)) {
+            return OS9_E_WRITE;
+        }
+        p->fd_dirty = false;
+    } else if (!rbf_defer_sector(p->vol, p->fd_lsn, fd)) {
         return OS9_E_WRITE;
     }
-    p->fd_dirty = false;
     *out_put = (uint16_t)to_write;
     return OS9_E_OK;
 }
@@ -1557,17 +1633,14 @@ uint8_t os9_rbf_close(os9_rbf_path_t *p, const os9_time_t *now) {
     if (p->raw_device && (p->mode & OS9_MODE_WRITE)) {
         /* Raw writes (e.g. format) may have updated LSN 0. */
         (void)os9_rbf_reload_lsn0(p->vol);
-    } else if (!p->raw_device && p->fd_dirty) {
-        uint8_t fd[OS9_SECTOR_SIZE];
-        if (os9_rbf_read_sector(p->vol, p->fd_lsn, fd)) {
-            os9_put_be32(&fd[OS9_FD_SIZ], p->size);
-            stamp_fd_mtime(fd, now);
-            (void)os9_rbf_write_sector(p->vol, p->fd_lsn, fd);
-        }
-        p->fd_dirty = false;
     }
-    os9_rbf_cache_flush_vol(p->vol);
-    return OS9_E_OK;
+    (void)now; /* FD.DAT was stamped by the last write */
+    /* Data first, then the FD that describes it. */
+    bool ok = (p->tail_lsn == 0u) || rbf_write_back(p->vol, p->tail_lsn);
+    p->tail_lsn = 0u;
+    p->fd_dirty = false;
+    ok = os9_rbf_cache_flush_vol(p->vol) && ok;
+    return ok ? OS9_E_OK : OS9_E_WRITE;
 }
 
 /* ---- GetStat / SetStat ------------------------------------------------ */
@@ -1710,6 +1783,7 @@ uint8_t os9_rbf_setstt(os9_rbf_path_t *p, os9_proc_t *proc, uint8_t code,
         if (!os9_rbf_write_sector(p->vol, p->fd_lsn, fd)) {
             return OS9_E_WRITE;
         }
+        p->fd_dirty = false;
         return OS9_E_OK;
     }
 

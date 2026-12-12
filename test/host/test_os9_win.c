@@ -625,6 +625,19 @@ static int test_ascrn_montr_joy_unit(void) {
     CHECK(os9_win_setstt(w0, p1, OS9_SS_PSCRN, NULL) == OS9_E_OK, "SS.PScrn 4->2");
     CHECK(w0->ascrn_active == hnd4 && w0->ascrns[hnd4 - 1u].type == OS9_ASCRN_160_16,
           "SS.PScrn updated type and selected screen");
+
+    /* M2 check: Composite mode (monitor_type=0) translates via GrfDrv RGB->composite LUT
+     * (e.g. RGB white 0x3F -> composite 0x30 -> 0xFFFF; RGB 0x00 -> 0x0000). */
+    CHECK(os9_coco3_pal_to_rgb565(0x3Fu, 0u) == 0xFFFFu,
+          "M2 composite RGB 0x3F (white) translates to 0x30 (0xFFFF)");
+    CHECK(os9_coco3_pal_to_rgb565(0x00u, 0u) == 0x0000u,
+          "M2 composite RGB 0x00 (black) stays 0x0000");
+
+    /* L4 check: F$Chain deselects active SS.AScrn while keeping ownership until exit. */
+    os9_win_on_proc_chain(wm, p1->pid);
+    CHECK(w0->ascrn_active == 0u && w0->ascrn_owner == p1->pid,
+          "L4 F$Chain deselects active SS.AScrn without releasing ownership");
+
     os9_win_on_proc_exit(wm, p1->pid);
     CHECK(w0->ascrn_active == 0u && w0->ascrn_owner == 0u, "proc exit restores window");
     CHECK(mem.free_blocks == init_free, "proc exit releases leaked SS.AScrn blocks");
@@ -663,6 +676,277 @@ static int test_ascrn_montr_joy_unit(void) {
     CHECK(p1->vm.cpu.a == 1u && p1->vm.cpu.x == 12u && p1->vm.cpu.y == 48u,
           "SS.Joy override values");
     os9_win_set_joy_override(wm, false, 31u, 31u, 0u);
+
+    /* 6. Multi-Vue WindInt: SS.WnSet(WT.FSWin), SS.UMBar, SS.SBar, SS.MnSel. */
+    {
+        /* Define STy=6 (320x192x4) graphics window on w0. */
+        const uint8_t dw6[] = { 0x1Bu, 0x20u, 6u, 0u, 0u, 40u, 24u, 0u, 2u, 2u };
+        for (size_t i = 0; i < sizeof(dw6); i++) {
+            CHECK(os9_win_put_byte(w0, p1, dw6[i]) == OS9_E_OK, "DWSet STy=6");
+        }
+        /* Build 1-menu Multi-Vue WN.* (34 B at $0500) + MN.* (23 B at $0540) in p1 RAM. */
+        uint16_t wn_blk = os9_mem_alloc(&mem, OS9_BLK_RAM_IN_USE, false);
+        CHECK(wn_blk != OS9_DAT_FREE, "alloc p1 RAM for WN");
+        os9_vm_map_slot(&p1->vm, 0u, wn_blk, os9_mem_ptr(&mem, wn_blk), OS9_DAT_PROT_RW);
+        uint8_t wn[OS9_MV_WN_SIZ];
+        memset(wn, 0, sizeof(wn));
+        memcpy(wn, "Desktop", 7u);
+        wn[20] = 1u; /* WN.NMNS */
+        wn[21] = 10u;
+        wn[22] = 6u;
+        wn[23] = 0xC0u; wn[24] = 0xC0u; /* WN.SYNC */
+        wn[32] = 0x05u; wn[33] = 0x40u; /* WN.BAR = $0540 */
+        uint8_t mn[OS9_MV_MN_SIZ];
+        memset(mn, 0, sizeof(mn));
+        memcpy(mn, "Files", 5u);
+        mn[15] = 21u; /* MN.ID */
+        mn[16] = 12u; /* MN.XSIZ */
+        mn[17] = 3u;  /* MN.NITS */
+        mn[18] = 1u;  /* MN.ENBL */
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0500u, wn, sizeof(wn)), "write WN");
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0540u, mn, sizeof(mn)), "write MN");
+
+        p1->vm.cpu.x = 0x0500u;
+        p1->vm.cpu.y = OS9_WT_FSWIN;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet FSWin");
+        CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->mv_nmenus == 1u, "mv_wtype/nmenus");
+        CHECK(w0->mv_menus[0].id == 21u && w0->mv_menus[0].start_col == 2u, "menu[0] layout");
+        CHECK(w0->cw_x == 1u && w0->cw_y == 1u && w0->cw_w == 38u && w0->cw_h == 22u,
+              "working area shrunk inside frame");
+
+        /* SS.SBar & SS.UMBar */
+        p1->vm.cpu.x = 4u;
+        p1->vm.cpu.y = 3u;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_SBAR, NULL) == OS9_E_OK, "SS.SBar");
+        CHECK(w0->mv_sbar_h == 4u && w0->mv_sbar_v == 3u, "sbar thumbs saved");
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_UMBAR, NULL) == OS9_E_OK, "SS.UMBar");
+
+        /* SS.MnSel: close box (col 0, y=2) -> MId.Cls (2) */
+        wm->mouse.x = 4u; /* CoCo 0..639 -> px 2 */
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel close");
+        CHECK(p1->vm.cpu.a == OS9_MID_CLS && p1->vm.cpu.b == 0u, "close box hit");
+
+        /* SS.MnSel: menu "Files" (col 3 -> px 24 -> mouse.x=48, y=2) -> id=21, item=1 */
+        wm->mouse.x = 48u;
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel menu");
+        CHECK(p1->vm.cpu.a == 21u && p1->vm.cpu.b == 1u, "Files menu hit");
+
+        /* Interactive pull-down menu: add MI.* items at $0580 and attach a kernel. */
+        os9_kernel_t *k = calloc(1u, sizeof(*k));
+        CHECK(k != NULL, "alloc kernel");
+        k->procs[0] = *p1;
+        k->procs[0].pid   = 1u;
+        k->procs[0].state = OS9_PROC_READY;
+        wm->kernel = k;
+        w0->mv_owner_pid = 1u; /* p1 is now k->procs[0] */
+        mn[17] = 2u; /* 2 items */
+        mn[21] = 0x05u; mn[22] = 0x80u; /* MN.ITEMS = $0580 */
+        uint8_t mi[2 * OS9_MV_MI_SIZ];
+        memset(mi, 0, sizeof(mi));
+        memcpy(&mi[0], "Run...", 6u);
+        mi[15] = 1u;
+        memcpy(&mi[OS9_MV_MI_SIZ], "Copy", 4u);
+        mi[OS9_MV_MI_SIZ + 15] = 1u;
+        CHECK(os9_vm_copy_to_guest(&k->procs[0].vm, 0x0540u, mn, sizeof(mn)), "write MN+items");
+        CHECK(os9_vm_copy_to_guest(&k->procs[0].vm, 0x0580u, mi, sizeof(mi)), "write MI");
+        CHECK(os9_win_setstt(w0, &k->procs[0], OS9_SS_UMBAR, k) == OS9_E_OK, "SS.UMBar items");
+
+        /* 1) Open dropdown, press Down + Enter -> A=21, B=2. */
+        wm->mouse.x = 48u;
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd");
+        CHECK(wm->mv_dd.active && k->procs[0].state == OS9_PROC_WAIT_IO, "dd blocks proc");
+        /* H3: keys on another device are NOT consumed by w0's dropdown. */
+        CHECK(!os9_win_mv_dd_key(wm, &wm->wins[1].scf, 0x0Du), "dd ignores other dev");
+        CHECK(wm->mv_dd.active, "dd still active after other dev key");
+        CHECK(os9_win_mv_dd_key(wm, &w0->scf, 0x0Au), "dd Down");
+        CHECK(wm->mv_dd.sel == 1u, "dd sel=1");
+        CHECK(os9_win_mv_dd_key(wm, &w0->scf, 0x0Du), "dd Enter");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd wakes proc");
+        CHECK(k->procs[0].vm.cpu.a == 21u && k->procs[0].vm.cpu.b == 2u, "dd chose item 2");
+
+        /* 2) Open dropdown, press Esc -> A=0, B=0. */
+        k->procs[0].state = OS9_PROC_READY;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd 2");
+        CHECK(os9_win_mv_dd_key(wm, &w0->scf, 0x1Bu), "dd Esc");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd Esc wakes proc");
+        CHECK(k->procs[0].vm.cpu.a == 0u && k->procs[0].vm.cpu.b == 0u, "dd Esc cancels");
+
+        /* 2b) H4: Signal cancel during SS.MnSel wakes proc with signal error. */
+        k->procs[0].state = OS9_PROC_READY;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd sig");
+        CHECK(os9_win_mv_dd_cancel_pid(wm, 1u, OS9_S_INTRPT), "dd cancel on sig");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd sig wakes proc");
+        CHECK((k->procs[0].vm.cpu.cc & 0x01u) != 0u && k->procs[0].vm.cpu.b == OS9_S_INTRPT,
+              "dd sig returns error code");
+
+        /* 2c) H3: Switching windows cancels open dropdown. */
+        k->procs[0].state = OS9_PROC_READY;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd sw");
+        CHECK(os9_win_select(wm, 1u), "switch to /w1");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "switch cancels dd");
+        CHECK(os9_win_select(wm, 0u), "switch back to /term");
+
+        /* 3) Open dropdown, hover over item 0 and click Button A -> A=21, B=1. */
+        k->procs[0].state = OS9_PROC_READY;
+        wm->mouse.x = 48u;
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd 3");
+        os9_win_mouse_move(wm, 0, (int16_t)(wm->mv_dd.box_y + wm->mv_dd.ch + 2 - (int16_t)wm->mouse.y));
+        os9_win_mouse_button(wm, 0u, true);
+        os9_win_mouse_button(wm, 0u, false);
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd click wakes proc");
+        CHECK(k->procs[0].vm.cpu.a == 21u && k->procs[0].vm.cpu.b == 1u, "dd click chose item 1");
+
+        wm->kernel = NULL;
+        free(k);
+
+        /* Dialog overlay: OWSet(1, 5, 5, 14, 6, 2, 3) + SS.WnSet(WT.DBox) shrinks CWArea.
+         * OWSet is relative to the parent's working area (1,1), so it lands at (6,6). */
+        const uint8_t font6x8[] = { 0x1Bu, 0x3Au, 0xC8u, 0x02u };
+        for (size_t i = 0; i < sizeof(font6x8); i++) {
+            CHECK(os9_win_put_byte(w0, p1, font6x8[i]) == OS9_E_OK, "Font C8:02");
+        }
+        const uint8_t ow_dlg[] = { 0x1Bu, 0x22u, 1u, 5u, 5u, 14u, 6u, 2u, 3u };
+        for (size_t i = 0; i < sizeof(ow_dlg); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_dlg[i]) == OS9_E_OK, "OWSet dialog");
+        }
+        p1->vm.cpu.y = OS9_WT_DBOX;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet DBox");
+        CHECK(w0->cw_x == 7u && w0->cw_y == 7u && w0->cw_w == 12u && w0->cw_h == 4u,
+              "DBox shrinks working area inside border");
+        const char *msg = " Are you sure?";
+        for (size_t i = 0; msg[i] != '\0'; i++) {
+            CHECK(os9_win_put_byte(w0, p1, (uint8_t)msg[i]) == OS9_E_OK, "dialog text");
+        }
+        CHECK(w0->gfx_cy == 0u && w0->gfx_px == 84u, "Fnt.S6x8 fits 14 chars in 96px without wrap");
+        /* SS.Mouse on 320-wide STy=6: Pt.WRX is halved (cowin.asm L1D24) and Pt.Stat=1 on border. */
+        wm->mouse.x = (uint16_t)((7u * 8u + 28u) * 2u); /* wrx = 28 */
+        wm->mouse.y = (uint16_t)(7u * 8u + 20u);        /* wry = 20 */
+        p1->vm.cpu.x = 0x0600u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse inside DBox");
+        uint8_t mpkt[32];
+        CHECK(os9_vm_copy_from_guest(&p1->vm, 0x0600u, mpkt, sizeof(mpkt)), "read mpkt");
+        CHECK(mpkt[22] == 0u, "Pt.Stat == WR.Cntnt");
+        CHECK((((uint16_t)mpkt[28] << 8) | mpkt[29]) == 28u, "Pt.WRX == 28 (320-wide)");
+        CHECK((((uint16_t)mpkt[30] << 8) | mpkt[31]) == 20u, "Pt.WRY == 20");
+        wm->mouse.x = (uint16_t)((6u * 8u + 2u) * 2u);  /* on dialog border */
+        wm->mouse.y = (uint16_t)(6u * 8u + 2u);
+        p1->vm.cpu.x = 0x0600u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse on DBox border");
+        CHECK(os9_vm_copy_from_guest(&p1->vm, 0x0600u, mpkt, sizeof(mpkt)), "read mpkt 2");
+        CHECK(mpkt[22] == 1u, "Pt.Stat == WR.Cntrl on border");
+        const uint8_t ow_end[] = { 0x1Bu, 0x23u };
+        for (size_t i = 0; i < sizeof(ow_end); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_end[i]) == OS9_E_OK, "OWEnd dialog");
+        }
+        CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->cw_x == 1u && w0->cw_y == 1u &&
+              w0->cw_w == 38u && w0->cw_h == 22u, "OWEnd restores FSWin working area");
+
+        /* M4: Font changed inside OWSet is restored on OWEnd. */
+        CHECK(w0->font_grp == 0xC8u && w0->font_buf == 0x02u, "font C8:02 before OWSet");
+        for (size_t i = 0; i < sizeof(ow_dlg); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_dlg[i]) == OS9_E_OK, "OWSet font test");
+        }
+        const uint8_t font8x8[] = { 0x1Bu, 0x3Au, 0xC8u, 0x01u };
+        for (size_t i = 0; i < sizeof(font8x8); i++) {
+            CHECK(os9_win_put_byte(w0, p1, font8x8[i]) == OS9_E_OK, "Font C8:01 inside OW");
+        }
+        CHECK(w0->font_buf == 0x01u, "font changed inside OW");
+        for (size_t i = 0; i < sizeof(ow_end); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_end[i]) == OS9_E_OK, "OWEnd font test");
+        }
+        CHECK(w0->font_grp == 0xC8u && w0->font_buf == 0x02u, "OWEnd restores font");
+
+        /* H2 + H5: GPLoad with 65535x65535 and Len=1 fails cleanly and does not drain. */
+        const uint8_t bad_gp[] = { 0x1Bu, 0x2Bu, 0x55u, 0x01u, 6u,
+                                   0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u, 0x01u };
+        uint8_t gerr = OS9_E_OK;
+        for (size_t i = 0; i < sizeof(bad_gp); i++) {
+            gerr = os9_win_put_byte(w0, p1, bad_gp[i]);
+        }
+        CHECK(gerr == OS9_E_BUFSIZ, "H2: oversized GPLoad rejected");
+        CHECK(w0->esc_state == 0u && w0->gpload_rem == 0u, "H5: no payload drain armed on error");
+
+        /* M3: PSet with nonexistent buffer returns E$BadBuf. */
+        const uint8_t bad_pset[] = { 0x1Bu, 0x2Eu, 0x55u, 0x99u };
+        uint8_t perr = OS9_E_OK;
+        for (size_t i = 0; i < sizeof(bad_pset); i++) {
+            perr = os9_win_put_byte(w0, p1, bad_pset[i]);
+        }
+        CHECK(perr == OS9_E_BADBUF, "M3: PSet unknown buffer rejected");
+
+        /* M7: Failed SS.WnSet (bad WN.SYNC) preserves window state. */
+        wn[23] = 0x00u;
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0500u, wn, sizeof(wn)), "corrupt WN.SYNC");
+        p1->vm.cpu.x = 0x0500u;
+        p1->vm.cpu.y = OS9_WT_FSWIN;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_ILLARG, "M7: bad WN.SYNC");
+        CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->cw_w == 38u && w0->cw_h == 22u,
+              "M7: failed SS.WnSet leaves state intact");
+
+        /* 7. gshell start-up: a 40x25 window is 200 lines and keeps all 25 rows. */
+        wn[20] = 1u;
+        wn[23] = 0xC0u;
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0500u, wn, sizeof(wn)), "restore WN.SYNC");
+        const uint8_t dw25[] = { 0x1Bu, 0x24u,
+                                 0x1Bu, 0x20u, 6u, 0u, 0u, 40u, 25u, 2u, 0u, 0u };
+        win_send(w0, dw25, sizeof(dw25));
+        CHECK(w0->gfx.height == 200u && w0->win_h == 25u && w0->cw_h == 25u, "40x25 is 320x200");
+
+        /* Frame it with FColor=2 / BColor=0, then swap the live colors as gshell does. */
+        p1->vm.cpu.x = 0x0500u;
+        p1->vm.cpu.y = OS9_WT_FSWIN;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet 40x25");
+        CHECK(w0->cw_w == 38u && w0->cw_h == 23u, "40x25 frame leaves 38x23");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 100, 0) == 3u, "menu bar top edge is slot 3");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 100, 7) == 1u, "menu bar bottom edge is slot 1");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 300, 3) == 2u, "menu bar fill is slot 2");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 100, 192) == 3u &&
+              os9_gfx_get_pixel(&w0->gfx, 100, 195) == 2u &&
+              os9_gfx_get_pixel(&w0->gfx, 100, 198) == 1u, "scroll bar on the 25th row");
+        uint16_t bar[8u * 60u];
+        for (uint16_t i = 0u; i < 8u * 60u; i++) {
+            bar[i] = os9_gfx_get_pixel(&w0->gfx, (uint16_t)(i % 60u + 8u), (uint16_t)(i / 60u));
+        }
+        const uint8_t swap[] = { 0x1Bu, 0x32u, 0u, 0x1Bu, 0x33u, 2u };
+        win_send(w0, swap, sizeof(swap));
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_UMBAR, NULL) == OS9_E_OK, "SS.UMBar recolored");
+        bool same = true;
+        bool ink  = false;
+        for (uint16_t i = 0u; i < 8u * 60u; i++) {
+            uint16_t px = os9_gfx_get_pixel(&w0->gfx, (uint16_t)(i % 60u + 8u), (uint16_t)(i / 60u));
+            same = same && (px == bar[i]);
+            ink  = ink || (px == 0u);
+        }
+        CHECK(same && ink, "SS.UMBar keeps the colors saved by SS.WnSet");
+
+        /* CWArea is relative to the window and cannot cover its frame. */
+        const uint8_t cwa[] = { 0x1Bu, 0x25u, 2u, 3u, 10u, 5u };
+        win_send(w0, cwa, sizeof(cwa));
+        CHECK(w0->cw_x == 2u && w0->cw_y == 3u && w0->cw_w == 10u && w0->cw_h == 5u, "CWArea");
+
+        /* A GPLoad-ed 8x8 1-bpp font (SYS/stdfonts) replaces the built-in glyphs. */
+        const uint8_t fnt_hdr[] = { 0x1Bu, 0x2Bu, 0xC8u, 0x01u, 5u,
+                                    0x00u, 0x08u, 0x00u, 0x08u, 0x04u, 0x00u };
+        win_send(w0, fnt_hdr, sizeof(fnt_hdr));
+        for (uint16_t i = 0u; i < 0x400u; i++) {
+            /* Only 'A' has ink: a single pixel in its last (8th) line. */
+            uint8_t b = (i == (uint16_t)('A' * 8 + 7)) ? 0x01u : 0x00u;
+            CHECK(os9_win_put_byte(w0, p1, b) == OS9_E_OK, "font data");
+        }
+        const uint8_t txt[] = { 0x1Bu, 0x3Au, 0xC8u, 0x01u, 0x0Cu, 'A' };
+        win_send(w0, txt, sizeof(txt));
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 2u * 8u + 7u, 3u * 8u + 7u) == 0u &&
+              os9_gfx_get_pixel(&w0->gfx, 2u * 8u + 6u, 3u * 8u + 7u) == 2u &&
+              os9_gfx_get_pixel(&w0->gfx, 2u * 8u + 3u, 3u * 8u + 3u) == 2u,
+              "loaded GP font drives gfx text");
+
+        os9_vm_unmap_slot(&p1->vm, 0u);
+        os9_mem_release(&mem, wn_blk);
+    }
 
     free(p2);
     free(p1);

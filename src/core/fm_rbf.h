@@ -27,7 +27,10 @@ typedef struct {
     void   (*flush)(void *ctx);
 } os9_block_dev_t;
 
-/* Shared SRAM sector cache (OS9_RBF_CACHE_SECTORS x 256 B = 16 KB). */
+/* Shared SRAM sector cache (OS9_RBF_CACHE_SECTORS x 256 B = 16 KB).
+ * Write-through, except that each open file may hold its one partly written
+ * data sector and its file descriptor dirty until the sector fills, the path
+ * moves to another sector or a path on the volume closes. */
 typedef struct {
     bool     valid;
     bool     dirty;
@@ -76,7 +79,9 @@ typedef struct {
     uint32_t       size;           /* PD.SIZ: current file size              */
     uint8_t        attr;           /* FD.ATT                                 */
     uint8_t        mode;           /* PD.MOD                                 */
-    bool           fd_dirty;       /* FD size/date modified since last flush */
+    bool           fd_dirty;       /* larger FD.SIZ is only in the cache     */
+    uint32_t       tail_lsn;       /* partly written data sector held in the
+                                    * cache (0 = none)                       */
     uint8_t        opts[OS9_PD_OPT_SIZE];
 } os9_rbf_path_t;
 

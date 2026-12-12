@@ -33,9 +33,13 @@ typedef struct {
 
 static FIL       s_fp_pool[SD_BLK_FP_POOL];
 static bool      s_fp_used[SD_BLK_FP_POOL];
-static FIL       s_aux_fp;          /* static FIL for os9.ini & /r0 preload */
+static FIL       s_aux_fp;          /* static FIL for os9.ini, /r0 preload & mkdisk */
 static bool      s_preload_open;
 static uint32_t  s_preload_sectors;
+static bool      s_create_open;
+static uint32_t  s_create_rem;
+static char      s_create_final[96];
+static char      s_create_tmp[104];
 static uint8_t   s_preload_buf[SD_BLK_PRELOAD_CHUNK * OS9_SECTOR_SIZE]; /* 4 KB (L7) */
 static char      s_ini_buf[OS9_INI_MAX_BYTES];
 static sd_slot_t s_slots[SD_BLK_MAX_SLOTS];
@@ -62,6 +66,9 @@ enum {
     RPC_OP_PRELOAD_OPEN  = 8u,
     RPC_OP_PRELOAD_READ  = 9u,
     RPC_OP_PRELOAD_CLOSE = 10u,
+    RPC_OP_CREATE_OPEN   = 11u,
+    RPC_OP_CREATE_CHUNK  = 12u,
+    RPC_OP_CREATE_CLOSE  = 13u,
 };
 
 #define SD_BLK_MAX_LIST 16u
@@ -431,6 +438,137 @@ static bool save_ini_core1(size_t len) {
     return f_rename("/os9/os9.ini.new", "/os9/os9.ini") == FR_OK;
 }
 
+static void create_abort_core1(void) {
+    if (s_create_open) {
+        (void)f_close(&s_aux_fp);
+        if (s_create_tmp[0] != '\0') {
+            (void)f_unlink(s_create_tmp);
+        }
+        s_create_open     = false;
+        s_create_rem      = 0u;
+        s_create_final[0] = '\0';
+        s_create_tmp[0]   = '\0';
+    }
+}
+
+static bool create_open_core1(const char *raw_path, uint32_t total_sectors,
+                              char out_norm[96], int *out_fr) {
+    *out_fr     = (int)FR_NOT_READY;
+    out_norm[0] = '\0';
+    if (!s_fat_mounted || raw_path == NULL || raw_path[0] == '\0' || total_sectors < 4u) {
+        *out_fr = (int)FR_INVALID_PARAMETER;
+        return false;
+    }
+
+    static char norm[96];
+    normalize_sd_path(raw_path, norm);
+    if (norm[0] == '\0' || !is_disk_image_name(norm)) {
+        *out_fr = (int)FR_INVALID_NAME;
+        return false;
+    }
+
+    /* Check existence explicitly (catches existing files AND directories). */
+    FRESULT st = f_stat(norm, NULL);
+    if (st == FR_OK) {
+        *out_fr = (int)FR_EXIST;
+        return false;
+    }
+    if (st != FR_NO_FILE) {
+        *out_fr = (int)st;
+        return false;
+    }
+
+    int tn = snprintf(s_create_tmp, sizeof(s_create_tmp), "%s.tmp", norm);
+    if (tn <= 0 || tn >= (int)sizeof(s_create_tmp)) {
+        s_create_tmp[0] = '\0';
+        *out_fr = (int)FR_INVALID_NAME;
+        return false;
+    }
+
+    if (s_preload_open) {
+        (void)f_close(&s_aux_fp);
+        s_preload_open    = false;
+        s_preload_sectors = 0u;
+    }
+    create_abort_core1();
+
+    (void)f_mkdir("/os9");
+    (void)f_unlink(s_create_tmp);
+    FRESULT fr = f_open(&s_aux_fp, s_create_tmp, FA_CREATE_ALWAYS | FA_WRITE);
+    if (fr != FR_OK) {
+        s_create_tmp[0] = '\0';
+        *out_fr = (int)fr;
+        return false;
+    }
+
+    memset(s_preload_buf, 0, sizeof(s_preload_buf));
+    s_create_open = true;
+    s_create_rem  = total_sectors;
+    snprintf(s_create_final, sizeof(s_create_final), "%s", norm);
+    snprintf(out_norm, 96u, "%s", norm);
+    *out_fr = (int)FR_OK;
+    return true;
+}
+
+static bool create_chunk_core1(uint32_t *out_rem, int *out_fr) {
+    *out_rem = 0u;
+    *out_fr  = (int)FR_INVALID_OBJECT;
+    if (!s_create_open) {
+        return false;
+    }
+    if (s_create_rem == 0u) {
+        *out_fr = (int)FR_OK;
+        return true;
+    }
+    uint32_t chunk = (s_create_rem > SD_BLK_PRELOAD_CHUNK) ? SD_BLK_PRELOAD_CHUNK : s_create_rem;
+    UINT want = (UINT)(chunk * OS9_SECTOR_SIZE);
+    UINT bw   = 0u;
+    FRESULT fr = f_write(&s_aux_fp, s_preload_buf, want, &bw);
+    if (fr != FR_OK || bw != want) {
+        create_abort_core1();
+        /* Use FR_DENIED for short-write (disk full) when FatFs returned FR_OK. */
+        *out_fr = (fr != FR_OK) ? (int)fr : (int)FR_DENIED;
+        return false;
+    }
+    s_create_rem -= chunk;
+    *out_rem = s_create_rem;
+    *out_fr  = (int)FR_OK;
+    return true;
+}
+
+static bool create_close_core1(bool commit, int *out_fr) {
+    *out_fr = (int)FR_OK;
+    if (!s_create_open) {
+        return !commit;
+    }
+    if (!commit) {
+        create_abort_core1();
+        return true;
+    }
+    FRESULT fs = f_sync(&s_aux_fp);
+    FRESULT fc = f_close(&s_aux_fp);
+    s_create_open = false;
+    s_create_rem  = 0u;
+    if (fs != FR_OK || fc != FR_OK) {
+        (void)f_unlink(s_create_tmp);
+        s_create_final[0] = '\0';
+        s_create_tmp[0]   = '\0';
+        *out_fr = (fs != FR_OK) ? (int)fs : (int)fc;
+        return false;
+    }
+    FRESULT fr = f_rename(s_create_tmp, s_create_final);
+    if (fr != FR_OK) {
+        (void)f_unlink(s_create_tmp);
+        s_create_final[0] = '\0';
+        s_create_tmp[0]   = '\0';
+        *out_fr = (int)fr;
+        return false;
+    }
+    s_create_final[0] = '\0';
+    s_create_tmp[0]   = '\0';
+    return true;
+}
+
 bool sd_blk_core1_poll(void) {
     if (s_rpc.state != RPC_PENDING) {
         return false;
@@ -464,7 +602,26 @@ bool sd_blk_core1_poll(void) {
             ok = true;
         }
     } else if (s_rpc.op == RPC_OP_SAVE_INI) {
+        create_abort_core1();
         ok = save_ini_core1(s_rpc.aux_u32);
+    } else if (s_rpc.op == RPC_OP_CREATE_OPEN) {
+        static char norm_out[96];
+        int fr = (int)FR_NOT_READY;
+        ok = create_open_core1(s_rpc.path, s_rpc.aux_u32, norm_out, &fr);
+        s_rpc.aux_u32 = (uint32_t)fr;
+        if (ok) {
+            snprintf(s_rpc.path, sizeof(s_rpc.path), "%s", norm_out);
+        }
+    } else if (s_rpc.op == RPC_OP_CREATE_CHUNK) {
+        uint32_t rem = 0u;
+        int fr = (int)FR_NOT_READY;
+        ok = create_chunk_core1(&rem, &fr);
+        s_rpc.lsn     = rem;
+        s_rpc.aux_u32 = (uint32_t)fr;
+    } else if (s_rpc.op == RPC_OP_CREATE_CLOSE) {
+        int fr = (int)FR_NOT_READY;
+        ok = create_close_core1(s_rpc.aux_u32 != 0u, &fr);
+        s_rpc.aux_u32 = (uint32_t)fr;
     } else if (s_rpc.op == RPC_OP_PRELOAD_OPEN) {
         s_rpc.aux_u32 = (uint32_t)FR_NOT_READY;
         if (s_fat_mounted) {
@@ -554,6 +711,7 @@ bool sd_blk_core1_poll(void) {
 }
 
 void sd_blk_core1_shutdown(void) {
+    create_abort_core1();
     if (s_preload_open) {
         (void)f_close(&s_aux_fp);
         s_preload_open    = false;
@@ -677,6 +835,49 @@ bool sd_blk_save_ini(const char *text, size_t len) {
     s_ini_buf[len] = '\0';
     s_rpc.aux_u32  = (uint32_t)len;
     return rpc_call(RPC_OP_SAVE_INI, 0u, 0u, NULL, NULL);
+}
+
+bool sd_blk_create_open(const char *path, uint32_t total_sectors,
+                        char *out_norm_path, size_t out_norm_cap, int *out_err) {
+    if (out_norm_path != NULL && out_norm_cap > 0u) out_norm_path[0] = '\0';
+    if (out_err != NULL) *out_err = (int)FR_INVALID_NAME;
+    if (path == NULL || path[0] == '\0' || total_sectors < 4u) {
+        return false;
+    }
+    snprintf(s_rpc.path, sizeof(s_rpc.path), "%s", path);
+    s_rpc.aux_u32 = total_sectors;
+    if (!rpc_call(RPC_OP_CREATE_OPEN, 0u, 0u, NULL, NULL)) {
+        if (out_err != NULL) *out_err = (int)s_rpc.aux_u32;
+        return false;
+    }
+    if (out_norm_path != NULL && out_norm_cap > 0u) {
+        snprintf(out_norm_path, out_norm_cap, "%s", s_rpc.path);
+    }
+    if (out_err != NULL) *out_err = (int)FR_OK;
+    return true;
+}
+
+bool sd_blk_create_chunk(uint32_t *out_rem_sectors, int *out_err) {
+    if (out_rem_sectors != NULL) *out_rem_sectors = 0u;
+    if (out_err != NULL) *out_err = (int)FR_NOT_READY;
+    if (!rpc_call(RPC_OP_CREATE_CHUNK, 0u, 0u, NULL, NULL)) {
+        if (out_err != NULL) *out_err = (int)s_rpc.aux_u32;
+        return false;
+    }
+    if (out_rem_sectors != NULL) *out_rem_sectors = s_rpc.lsn;
+    if (out_err != NULL) *out_err = (int)FR_OK;
+    return true;
+}
+
+bool sd_blk_create_close(bool commit, int *out_err) {
+    if (out_err != NULL) *out_err = (int)FR_NOT_READY;
+    s_rpc.aux_u32 = commit ? 1u : 0u;
+    if (!rpc_call(RPC_OP_CREATE_CLOSE, 0u, 0u, NULL, NULL)) {
+        if (out_err != NULL) *out_err = (int)s_rpc.aux_u32;
+        return false;
+    }
+    if (out_err != NULL) *out_err = (int)FR_OK;
+    return true;
 }
 
 bool sd_blk_preload_open(const char *path, uint32_t *out_sectors, int *out_err) {

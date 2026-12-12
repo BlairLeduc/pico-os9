@@ -356,6 +356,30 @@
 #define OS9_SS_HIST     0xA1u   /* History control                         */
 #define OS9_SS_PCALC    0xC0u   /* pico-os9 extension: mount/pcalc control */
 
+/* ---- Multi-Vue WindInt Constants (defs/cocovtio.d:415-486) ------------ */
+#define OS9_MV_WINSYNC   0xC0C0u /* WN.SYNC validation bytes               */
+#define OS9_MV_MAX_MENUS 10u     /* NUMMENS                                */
+#define OS9_MV_WN_SIZ    34u     /* WN.SIZ (window descriptor)             */
+#define OS9_MV_MN_SIZ    23u     /* MN.SIZ (menu descriptor)               */
+#define OS9_MV_MI_SIZ    21u     /* MI.SIZ (menu item descriptor)          */
+
+#define OS9_WT_NBOX      0u      /* No box                                 */
+#define OS9_WT_FWIN      1u      /* Framed window                          */
+#define OS9_WT_FSWIN     2u      /* Framed window with scroll bars         */
+#define OS9_WT_SBOX      3u      /* Shadowed box                           */
+#define OS9_WT_DBOX      4u      /* Double box                             */
+#define OS9_WT_PBOX      5u      /* Plain box                              */
+
+#define OS9_MID_MOV      1u      /* Move box                               */
+#define OS9_MID_CLS      2u      /* Close box                              */
+#define OS9_MID_GRW      3u      /* Grow box                               */
+#define OS9_MID_SUP      4u      /* Scroll up                              */
+#define OS9_MID_SDN      5u      /* Scroll down                            */
+#define OS9_MID_SRT      6u      /* Scroll right                           */
+#define OS9_MID_SLT      7u      /* Scroll left                            */
+#define OS9_MID_TDY      20u     /* Tandy menu (drawn as an icon)          */
+#define OS9_MID_CHR      8u      /* Character depressed                    */
+
 /* ---- Screen Types (STy, cowin.asm L07F9 + design.md §6.1) ------------- */
 
 #define OS9_STY_CUR_PROC  0x00u /* Share current process screen            */

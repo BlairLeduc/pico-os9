@@ -89,10 +89,23 @@ static const uint16_t k_coco3_cmp_rgb565[64] = {
     OS9_RGB565(0xAC, 0xFF, 0x98), OS9_RGB565(0xC0, 0xFF, 0x92),
 };
 
+/* NitrOS-9 3.3.0 GrfDrv RGB-to-composite 64-entry translation table
+ * (verified from roms/nos96309l2v030300coco3_40d_1.dsk GrfDrv+$7CD, design.md §8). */
+static const uint8_t k_coco3_rgb_to_cmp[64] = {
+    0x00u, 0x0Cu, 0x02u, 0x0Eu, 0x07u, 0x09u, 0x05u, 0x10u,
+    0x1Cu, 0x2Cu, 0x0Du, 0x1Du, 0x0Bu, 0x1Bu, 0x0Au, 0x2Bu,
+    0x22u, 0x11u, 0x12u, 0x21u, 0x03u, 0x01u, 0x13u, 0x32u,
+    0x1Eu, 0x2Du, 0x1Fu, 0x2Eu, 0x0Fu, 0x3Cu, 0x2Fu, 0x3Du,
+    0x17u, 0x08u, 0x15u, 0x06u, 0x27u, 0x16u, 0x26u, 0x36u,
+    0x19u, 0x2Au, 0x1Au, 0x3Au, 0x18u, 0x29u, 0x28u, 0x38u,
+    0x14u, 0x04u, 0x23u, 0x33u, 0x25u, 0x35u, 0x24u, 0x34u,
+    0x20u, 0x3Bu, 0x31u, 0x3Eu, 0x37u, 0x39u, 0x3Fu, 0x30u,
+};
+
 uint16_t os9_coco3_pal_to_rgb565(uint8_t coco_val, uint8_t monitor_type) {
     uint8_t c = (uint8_t)(coco_val & 0x3Fu);
     if (monitor_type == 0u) {
-        return k_coco3_cmp_rgb565[c];
+        return k_coco3_cmp_rgb565[k_coco3_rgb_to_cmp[c] & 0x3Fu];
     }
     if (monitor_type == 2u) {
         /* Monochrome: compute BT.601 luminance from RGB levels. */
@@ -171,15 +184,20 @@ void os9_gfx_surface_mark_all_dirty(os9_gfx_surface_t *s) {
     s->dirty_bands = 0x000FFFFFu; /* all 20 x 16px bands */
 }
 
-bool os9_gfx_surface_alloc(os9_gfx_surface_t *s, os9_mem_t *mem, uint8_t sty) {
+bool os9_gfx_surface_alloc(os9_gfx_surface_t *s, os9_mem_t *mem, uint8_t sty,
+                           uint8_t rows) {
     const os9_sty_info_t *info = os9_sty_lookup(sty);
     if (s == NULL || mem == NULL || info == NULL || !info->is_gfx) {
         return false;
     }
     os9_gfx_surface_free(s, mem);
 
+    uint16_t height = info->height;
+    if (!info->is_native && rows == OS9_COCO3_MAX_ROWS) {
+        height = (uint16_t)(OS9_COCO3_MAX_ROWS * info->cell_h);
+    }
     uint16_t stride = stride_for(info->width, info->bpp);
-    uint32_t bytes  = (uint32_t)stride * (uint32_t)info->height;
+    uint32_t bytes  = (uint32_t)stride * (uint32_t)height;
     uint16_t nblks  = (uint16_t)((bytes + OS9_BLOCK_SIZE - 1u) / OS9_BLOCK_SIZE);
 
     uint16_t first = os9_mem_alloc_contig(mem, nblks, OS9_BLK_VID_RAM, true);
@@ -191,7 +209,7 @@ bool os9_gfx_surface_alloc(os9_gfx_surface_t *s, os9_mem_t *mem, uint8_t sty) {
     s->allocated = true;
     s->sty       = sty;
     s->width     = info->width;
-    s->height    = info->height;
+    s->height    = height;
     s->bpp       = info->bpp;
     s->stride    = stride;
     s->first_blk = first;
@@ -200,9 +218,9 @@ bool os9_gfx_surface_alloc(os9_gfx_surface_t *s, os9_mem_t *mem, uint8_t sty) {
     s->clip_x0   = 0u;
     s->clip_y0   = 0u;
     s->clip_x1   = info->width;
-    s->clip_y1   = info->height;
-    s->y_offset  = (info->height < OS9_PANEL_H)
-                       ? (uint16_t)((OS9_PANEL_H - info->height) / 2u)
+    s->clip_y1   = height;
+    s->y_offset  = (height < OS9_PANEL_H)
+                       ? (uint16_t)((OS9_PANEL_H - height) / 2u)
                        : 0u;
     os9_gfx_surface_mark_all_dirty(s);
     return true;
@@ -756,6 +774,11 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
     if (s == NULL || !s->allocated || font == NULL) return;
     unsigned gw = font->width;
     unsigned gh = font->height;
+    unsigned eff_h = gh;
+    if (py >= 0 && (int32_t)s->clip_y1 > py && (uint32_t)(py + (int32_t)eff_h) > s->clip_y1) {
+        eff_h = (unsigned)((int32_t)s->clip_y1 - py);
+    }
+    unsigned ul_row = (eff_h >= 10u) ? (gh - 2u) : ((eff_h > 0u) ? (eff_h - 1u) : 0u);
     for (unsigned ry = 0; ry < gh; ry++) {
         uint8_t bits = 0u;
         if (ch < font->count) {
@@ -764,7 +787,7 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
         if (bold) {
             bits |= (uint8_t)(bits >> 1);
         }
-        if (underline && ry == gh - 2u) {
+        if (underline && ry == ul_row) {
             bits = 0xFFu;
         }
         uint8_t mask = (uint8_t)(1u << (gw - 1u));
@@ -775,6 +798,29 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
                 os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, bg, OS9_LSET_NONE);
             }
             mask >>= 1;
+        }
+    }
+}
+
+void os9_gfx_draw_glyph(os9_gfx_surface_t *s, int32_t px, int32_t py,
+                        const uint8_t *rows, uint8_t width, uint8_t height,
+                        uint16_t fg, uint16_t bg,
+                        bool opaque, bool bold, bool underline) {
+    if (s == NULL || !s->allocated || rows == NULL || width > 8u) return;
+    for (uint8_t ry = 0u; ry < height; ry++) {
+        uint8_t bits = rows[ry];
+        if (bold) {
+            bits |= (uint8_t)(bits >> 1);
+        }
+        if (underline && ry == (uint8_t)(height - 1u)) {
+            bits = 0xFFu;
+        }
+        for (uint8_t rx = 0u; rx < width; rx++) {
+            if (bits & (uint8_t)(0x80u >> rx)) {
+                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, fg, OS9_LSET_NONE);
+            } else if (opaque) {
+                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, bg, OS9_LSET_NONE);
+            }
         }
     }
 }
@@ -1176,7 +1222,13 @@ uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
                       int32_t x, int32_t y, uint8_t logic) {
     if (s == NULL || !s->allocated) return OS9_E_WUNDEF;
     os9_gp_buf_t *b = os9_gp_find(mgr, group, buf_id);
-    if (b == NULL || b->data == NULL || b->width == 0u || b->height == 0u || b->bpp == 0u) {
+    if (b == NULL || b->data == NULL || b->width == 0u || b->height == 0u ||
+        b->bpp == 0u || b->stride == 0u) {
+        return OS9_E_BADBUF;
+    }
+    uint32_t need = (uint32_t)b->stride * (uint32_t)b->height;
+    uint32_t row_bits = (uint32_t)b->width * (uint32_t)b->bpp;
+    if (need > b->data_bytes || row_bits > (uint32_t)b->stride * 8u) {
         return OS9_E_BADBUF;
     }
 
@@ -1187,4 +1239,46 @@ uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
         }
     }
     return OS9_E_OK;
+}
+
+void os9_gfx_bar_pat(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
+                     int32_t x1, int32_t y1, const os9_gp_buf_t *pat,
+                     uint16_t fallback_color, uint8_t logic) {
+    if (pat == NULL || !pat->in_use || pat->data == NULL ||
+        pat->width == 0u || pat->height == 0u || pat->bpp == 0u || pat->stride == 0u ||
+        (uint32_t)pat->stride * (uint32_t)pat->height > pat->data_bytes ||
+        (uint32_t)pat->width * (uint32_t)pat->bpp > (uint32_t)pat->stride * 8u) {
+        os9_gfx_bar(s, x0, y0, x1, y1, fallback_color, logic);
+        return;
+    }
+    if (s == NULL || !s->allocated) return;
+    if (x0 > x1) { int32_t t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { int32_t t = y0; y0 = y1; y1 = t; }
+    if (x1 < (int32_t)s->clip_x0 || x0 >= (int32_t)s->clip_x1 ||
+        y1 < (int32_t)s->clip_y0 || y0 >= (int32_t)s->clip_y1) {
+        return;
+    }
+    if (x0 < (int32_t)s->clip_x0) x0 = (int32_t)s->clip_x0;
+    if (x1 >= (int32_t)s->clip_x1) x1 = (int32_t)s->clip_x1 - 1;
+    if (y0 < (int32_t)s->clip_y0) y0 = (int32_t)s->clip_y0;
+    if (y1 >= (int32_t)s->clip_y1) y1 = (int32_t)s->clip_y1 - 1;
+
+    uint16_t pw = pat->width;
+    uint16_t ph = pat->height;
+    for (int32_t y = y0; y <= y1; y++) {
+        uint16_t py = (uint16_t)((uint32_t)y % ph);
+        for (int32_t x = x0; x <= x1; x++) {
+            uint16_t px = (uint16_t)((uint32_t)x % pw);
+            uint16_t pv = gp_read_pixel(pat, px, py);
+            /* GrfDrv PSet semantics (grfdrv.asm L1F60-L1FA9): pattern masks fg;
+             * with normal logic (LSet 0), zero pattern pixels leave dst unchanged. */
+            if (logic == OS9_LSET_NONE) {
+                if (pv != 0u) {
+                    os9_gfx_put_pixel(s, x, y, (uint16_t)(fallback_color & pv), OS9_LSET_NONE);
+                }
+            } else {
+                os9_gfx_put_pixel(s, x, y, (uint16_t)(fallback_color & pv), logic);
+            }
+        }
+    }
 }
