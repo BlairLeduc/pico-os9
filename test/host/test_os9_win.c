@@ -733,6 +733,57 @@ static int test_ascrn_montr_joy_unit(void) {
         CHECK(os9_win_getstt(w0, p1, OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel menu");
         CHECK(p1->vm.cpu.a == 21u && p1->vm.cpu.b == 1u, "Files menu hit");
 
+        /* Interactive pull-down menu: add MI.* items at $0580 and attach a kernel. */
+        os9_kernel_t *k = calloc(1u, sizeof(*k));
+        CHECK(k != NULL, "alloc kernel");
+        k->procs[0] = *p1;
+        k->procs[0].pid   = 1u;
+        k->procs[0].state = OS9_PROC_READY;
+        wm->kernel = k;
+        mn[17] = 2u; /* 2 items */
+        mn[21] = 0x05u; mn[22] = 0x80u; /* MN.ITEMS = $0580 */
+        uint8_t mi[2 * OS9_MV_MI_SIZ];
+        memset(mi, 0, sizeof(mi));
+        memcpy(&mi[0], "Run...", 6u);
+        mi[15] = 1u;
+        memcpy(&mi[OS9_MV_MI_SIZ], "Copy", 4u);
+        mi[OS9_MV_MI_SIZ + 15] = 1u;
+        CHECK(os9_vm_copy_to_guest(&k->procs[0].vm, 0x0540u, mn, sizeof(mn)), "write MN+items");
+        CHECK(os9_vm_copy_to_guest(&k->procs[0].vm, 0x0580u, mi, sizeof(mi)), "write MI");
+        CHECK(os9_win_setstt(w0, &k->procs[0], OS9_SS_UMBAR, k) == OS9_E_OK, "SS.UMBar items");
+
+        /* 1) Open dropdown, press Down + Enter -> A=21, B=2. */
+        wm->mouse.x = 48u;
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd");
+        CHECK(wm->mv_dd.active && k->procs[0].state == OS9_PROC_WAIT_IO, "dd blocks proc");
+        CHECK(os9_win_mv_dd_key(wm, 0x0Au), "dd Down");
+        CHECK(wm->mv_dd.sel == 1u, "dd sel=1");
+        CHECK(os9_win_mv_dd_key(wm, 0x0Du), "dd Enter");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd wakes proc");
+        CHECK(k->procs[0].vm.cpu.a == 21u && k->procs[0].vm.cpu.b == 2u, "dd chose item 2");
+
+        /* 2) Open dropdown, press Esc -> A=0, B=0. */
+        k->procs[0].state = OS9_PROC_READY;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd 2");
+        CHECK(os9_win_mv_dd_key(wm, 0x1Bu), "dd Esc");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd Esc wakes proc");
+        CHECK(k->procs[0].vm.cpu.a == 0u && k->procs[0].vm.cpu.b == 0u, "dd Esc cancels");
+
+        /* 3) Open dropdown, hover over item 0 and click Button A -> A=21, B=1. */
+        k->procs[0].state = OS9_PROC_READY;
+        wm->mouse.x = 48u;
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd 3");
+        os9_win_mouse_move(wm, 0, (int16_t)(wm->mv_dd.box_y + 4 - (int16_t)wm->mouse.y));
+        os9_win_mouse_button(wm, 0u, true);
+        os9_win_mouse_button(wm, 0u, false);
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd click wakes proc");
+        CHECK(k->procs[0].vm.cpu.a == 21u && k->procs[0].vm.cpu.b == 1u, "dd click chose item 1");
+
+        wm->kernel = NULL;
+        free(k);
+
         os9_vm_unmap_slot(&p1->vm, 0u);
         os9_mem_release(&mem, wn_blk);
     }

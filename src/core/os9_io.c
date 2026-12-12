@@ -1190,11 +1190,11 @@ static bool io_write_common(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
     return true;
 }
 
-static void io_getstt(os9_io_t *io, os9_proc_t *p) {
+static bool io_getstt(os9_io_t *io, os9_proc_t *p) {
     os9_path_t *pd = get_proc_path(io, p, p->vm.cpu.a);
     if (pd == NULL) {
         os9_sys_err(p, OS9_E_BPNUM);
-        return;
+        return true;
     }
 
     uint8_t code = p->vm.cpu.b;
@@ -1213,17 +1213,17 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
             }
             if (!os9_vm_write8(&p->vm, (uint16_t)(dst + i), b)) {
                 os9_sys_err(p, OS9_E_WRITE);
-                return;
+                return true;
             }
         }
         os9_sys_ok(p);
-        return;
+        return true;
     }
 
     if (code == OS9_SS_PCALC) {
         if (io->pcalc_ctl.exec == NULL) {
             os9_sys_err(p, OS9_E_UNKSVC);
-            return;
+            return true;
         }
         char     line[160];
         uint16_t src = p->vm.cpu.x;
@@ -1232,7 +1232,7 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
             uint8_t b = 0u;
             if (!os9_vm_read8(&p->vm, (uint16_t)(src + n), &b)) {
                 os9_sys_err(p, OS9_E_READ);
-                return;
+                return true;
             }
             if (b == 0u || b == OS9_C_CR || b == OS9_C_LF) {
                 break;
@@ -1265,7 +1265,7 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
         for (size_t i = 0; i < resp_len; i++) {
             if (!os9_vm_write8(&p->vm, (uint16_t)(dst + i), (uint8_t)resp[i])) {
                 os9_sys_err(p, OS9_E_WRITE);
-                return;
+                return true;
             }
         }
         p->vm.cpu.y = (uint16_t)resp_len;
@@ -1274,7 +1274,7 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
         } else {
             os9_sys_err(p, err);
         }
-        return;
+        return true;
     }
 
     uint8_t err = OS9_E_UNKSVC;
@@ -1297,10 +1297,14 @@ static void io_getstt(os9_io_t *io, os9_proc_t *p) {
     }
 
     if (err == OS9_E_OK) {
+        if (p->state == OS9_PROC_WAIT_IO) {
+            return false; /* Blocked (e.g., interactive SS.MnSel pull-down) */
+        }
         os9_sys_ok(p);
     } else {
         os9_sys_err(p, err);
     }
+    return true;
 }
 
 static bool io_setstt(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
@@ -1401,8 +1405,7 @@ static bool hook_on_io_call(os9_kernel_t *k, os9_proc_t *p, uint8_t func,
     case OS9_I_WRITLN:
         return io_write_common(io, k, p, true);
     case OS9_I_GETSTT:
-        io_getstt(io, p);
-        return true;
+        return io_getstt(io, p);
     case OS9_I_SETSTT:
         return io_setstt(io, k, p);
     case OS9_I_CLOSE:
@@ -1938,6 +1941,9 @@ bool os9_io_file_exists(os9_io_t *io, const char *abs_path) {
 
 void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
                      uint8_t ch) {
+    if (io != NULL && io->win_mgr != NULL && os9_win_mv_dd_key(io->win_mgr, ch)) {
+        return;
+    }
     uint8_t sig = 0u;
     (void)os9_scf_push_rx(dev, ch, &sig);
 

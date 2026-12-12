@@ -145,11 +145,13 @@ typedef struct {
     uint8_t             mv_sbar_v;      /* vertical scroll thumb pos       */
     uint8_t             mv_nmenus;      /* 0..OS9_MV_MAX_MENUS             */
     struct {
-        uint8_t id;
-        uint8_t start_col;
-        uint8_t end_col;
-        uint8_t nitems;
-        uint8_t enabled;
+        uint8_t  id;
+        uint8_t  start_col;
+        uint8_t  end_col;
+        uint8_t  xsiz;
+        uint8_t  nitems;
+        uint8_t  enabled;
+        uint16_t items_ptr;
     } mv_menus[OS9_MV_MAX_MENUS];
 
     /* Optional raw byte tee (e.g. host CLI stdout mirror for /term). */
@@ -189,6 +191,24 @@ typedef struct {
     uint16_t free_kb;
 } os9_win_status_info_t;
 
+/* Active Multi-Vue pull-down menu dropdown (blocking SS.MnSel $87). */
+typedef struct {
+    bool     active;
+    uint8_t  win_id;
+    uint8_t  wait_pid;
+    uint8_t  menu_id;
+    uint8_t  nitems;
+    uint8_t  sel;
+    uint16_t box_x;
+    uint16_t box_y;
+    uint16_t box_w;
+    uint16_t box_h;
+    uint8_t  cw;
+    uint8_t  ch;
+    char     items[20][16];
+    uint8_t  enabled[20];
+} os9_mv_dropdown_t;
+
 typedef struct os9_win_mgr {
     os9_mem_t          *mem;
     os9_kernel_t       *kernel;
@@ -208,6 +228,8 @@ typedef struct os9_win_mgr {
     uint8_t             joy_x;           /* 0..63 (31=center, 0=left, 63=right) */
     uint8_t             joy_y;           /* 0..63 (31=center, 0=down, 63=up)    */
     uint8_t             joy_btn;         /* bit 0 = button 1, bit 1 = button 2  */
+
+    os9_mv_dropdown_t   mv_dd;           /* active Multi-Vue pull-down menu     */
 
     os9_win_t           wins[OS9_MAX_WINDOWS];
     os9_gp_mgr_t        gp;
@@ -270,6 +292,9 @@ void os9_win_on_close(os9_win_t *w);
 /* Clear per-window signal registrations held by an exiting process. */
 void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid);
 void os9_win_on_proc_chain(os9_win_mgr_t *mgr, uint8_t pid);
+
+/* Feed a key to an active Multi-Vue pull-down menu; returns true if consumed. */
+bool os9_win_mv_dd_key(os9_win_mgr_t *mgr, uint8_t ch);
 
 /* Keyboard-driven OS-9 mouse helpers (M8 Multi-Vue / SS.Mouse / SS.MsSig). */
 void os9_win_mouse_set_enabled(os9_win_mgr_t *mgr, bool enabled);

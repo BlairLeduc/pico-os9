@@ -1892,8 +1892,10 @@ static uint8_t mv_draw_menubar(os9_win_t *w, os9_proc_t *proc, uint16_t desc_add
                 w->mv_menus[w->mv_nmenus].id        = mn[15];
                 w->mv_menus[w->mv_nmenus].start_col = start_c;
                 w->mv_menus[w->mv_nmenus].end_col   = (col > start_c) ? (uint8_t)(col - 1u) : start_c;
+                w->mv_menus[w->mv_nmenus].xsiz      = mn[16];
                 w->mv_menus[w->mv_nmenus].nitems    = mn[17];
                 w->mv_menus[w->mv_nmenus].enabled   = mn[18];
+                w->mv_menus[w->mv_nmenus].items_ptr = os9_be16(&mn[21]);
                 w->mv_nmenus++;
             }
             col++; /* 1-column gap between menus */
@@ -2089,6 +2091,138 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
     return OS9_E_OK;
 }
 
+static void mv_dd_redraw(os9_win_mgr_t *mgr) {
+    os9_mv_dropdown_t *dd = &mgr->mv_dd;
+    if (!dd->active) return;
+    os9_win_t *w = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
+    if (!w->is_gfx || !w->gfx.allocated) return;
+
+    uint16_t sx0 = w->gfx.clip_x0, sy0 = w->gfx.clip_y0;
+    uint16_t sx1 = w->gfx.clip_x1, sy1 = w->gfx.clip_y1;
+    w->gfx.clip_x0 = 0u;
+    w->gfx.clip_y0 = 0u;
+    w->gfx.clip_x1 = w->gfx.width;
+    w->gfx.clip_y1 = w->gfx.height;
+
+    uint16_t fg = active_fg_color(w);
+    uint16_t bg = active_bg_color(w);
+    int32_t x0 = (int32_t)dd->box_x;
+    int32_t y0 = (int32_t)dd->box_y;
+    int32_t x1 = x0 + (int32_t)dd->box_w - 1;
+    int32_t y1 = y0 + (int32_t)dd->box_h - 1;
+
+    /* Drop shadow + filled box + border. */
+    os9_gfx_bar(&w->gfx, x1 + 1, y0 + 2, x1 + 2, y1 + 2, bg, OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, x0 + 2, y1 + 1, x1 + 2, y1 + 2, bg, OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, x0, y0, x1, y1, fg, OS9_LSET_NONE);
+    os9_gfx_box(&w->gfx, x0, y0, x1, y1, bg, OS9_LSET_NONE);
+
+    for (uint8_t i = 0u; i < dd->nitems; i++) {
+        int32_t iy0 = y0 + 2 + (int32_t)i * dd->ch;
+        int32_t iy1 = iy0 + (int32_t)dd->ch - 1;
+        bool is_sel = (i == dd->sel && dd->enabled[i] != 0u);
+        uint16_t ifg = is_sel ? fg : bg;
+        uint16_t ibg = is_sel ? bg : fg;
+        if (is_sel) {
+            os9_gfx_bar(&w->gfx, x0 + 1, iy0, x1 - 1, iy1, ibg, OS9_LSET_NONE);
+        }
+        w->gfx.clip_x0 = (uint16_t)(x0 + 2);
+        w->gfx.clip_y0 = (uint16_t)iy0;
+        w->gfx.clip_x1 = (uint16_t)x1;
+        w->gfx.clip_y1 = (uint16_t)(iy1 + 1);
+        for (size_t k = 0u; dd->items[i][k] != '\0'; k++) {
+            os9_gfx_draw_char(&w->gfx, x0 + 3 + (int32_t)k * dd->cw, iy0,
+                              &os9_font_8x10, (uint8_t)dd->items[i][k],
+                              ifg, ibg, false, false, false);
+        }
+    }
+
+    w->gfx.clip_x0 = sx0;
+    w->gfx.clip_y0 = sy0;
+    w->gfx.clip_x1 = sx1;
+    w->gfx.clip_y1 = sy1;
+    mgr->panel_dirty = true;
+}
+
+static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num) {
+    os9_mv_dropdown_t *dd = &mgr->mv_dd;
+    mgr_lock(mgr);
+    if (!dd->active) {
+        mgr_unlock(mgr);
+        return;
+    }
+
+    os9_win_t *w = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
+    if (w->is_gfx && w->gfx.allocated) {
+        uint16_t sx0 = w->gfx.clip_x0, sy0 = w->gfx.clip_y0;
+        uint16_t sx1 = w->gfx.clip_x1, sy1 = w->gfx.clip_y1;
+        w->gfx.clip_x0 = 0u;
+        w->gfx.clip_y0 = 0u;
+        w->gfx.clip_x1 = w->gfx.width;
+        w->gfx.clip_y1 = w->gfx.height;
+        (void)os9_gp_putblk(&mgr->gp, &w->gfx, 0xFDu, 1u,
+                            (int32_t)dd->box_x, (int32_t)dd->box_y, OS9_LSET_NONE);
+        os9_gp_kill(&mgr->gp, mgr->mem, 0xFDu, 1u);
+        w->gfx.clip_x0 = sx0;
+        w->gfx.clip_y0 = sy0;
+        w->gfx.clip_x1 = sx1;
+        w->gfx.clip_y1 = sy1;
+        mgr->panel_dirty = true;
+    }
+
+    uint8_t wpid = dd->wait_pid;
+    dd->active   = false;
+    dd->wait_pid = 0u;
+    mgr_unlock(mgr);
+
+    if (mgr->kernel != NULL && wpid != 0u) {
+        os9_proc_t *p = os9_kernel_find_proc(mgr->kernel, wpid);
+        if (p != NULL && p->state == OS9_PROC_WAIT_IO) {
+            p->vm.cpu.a = menu_id;
+            p->vm.cpu.b = item_num;
+            os9_sys_ok(p);
+            p->state = OS9_PROC_READY;
+        }
+    }
+}
+
+bool os9_win_mv_dd_key(os9_win_mgr_t *mgr, uint8_t ch) {
+    if (mgr == NULL || !mgr->mv_dd.active) return false;
+    os9_mv_dropdown_t *dd = &mgr->mv_dd;
+
+    if (ch == 0x1Bu || ch == OS9_C_INTR || ch == OS9_C_QUIT) {
+        mv_dd_finish(mgr, 0u, 0u);
+        return true;
+    }
+    if (ch == OS9_C_CR || ch == ' ') {
+        if (dd->sel < dd->nitems && dd->enabled[dd->sel] != 0u) {
+            mv_dd_finish(mgr, dd->menu_id, (uint8_t)(dd->sel + 1u));
+        } else {
+            mv_dd_finish(mgr, 0u, 0u);
+        }
+        return true;
+    }
+    if (ch == 0x0Cu || ch == 'k' || ch == 'K') { /* Up */
+        if (dd->nitems > 0u) {
+            mgr_lock(mgr);
+            dd->sel = (dd->sel == 0u) ? (uint8_t)(dd->nitems - 1u) : (uint8_t)(dd->sel - 1u);
+            mv_dd_redraw(mgr);
+            mgr_unlock(mgr);
+        }
+        return true;
+    }
+    if (ch == 0x0Au || ch == 'j' || ch == 'J') { /* Down */
+        if (dd->nitems > 0u) {
+            mgr_lock(mgr);
+            dd->sel = (uint8_t)((dd->sel + 1u) % dd->nitems);
+            mv_dd_redraw(mgr);
+            mgr_unlock(mgr);
+        }
+        return true;
+    }
+    return true; /* Consume other keys while pull-down menu is open */
+}
+
 static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc) {
     proc->vm.cpu.a = 0u;
     proc->vm.cpu.b = 0u;
@@ -2120,10 +2254,75 @@ static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc) {
         }
         for (uint8_t i = 0u; i < w->mv_nmenus; i++) {
             if (col >= w->mv_menus[i].start_col && col <= w->mv_menus[i].end_col) {
-                if (w->mv_menus[i].enabled != 0u) {
-                    proc->vm.cpu.a = w->mv_menus[i].id;
-                    proc->vm.cpu.b = (w->mv_menus[i].nitems > 0u) ? 1u : 0u;
+                if (w->mv_menus[i].enabled == 0u) {
+                    return OS9_E_OK;
                 }
+                uint8_t nits = w->mv_menus[i].nitems;
+                if (nits > 20u) nits = 20u;
+                if (nits == 0u || w->mv_menus[i].items_ptr == 0u ||
+                    w->mgr->kernel == NULL) {
+                    proc->vm.cpu.a = w->mv_menus[i].id;
+                    proc->vm.cpu.b = (nits > 0u) ? 1u : 0u;
+                    return OS9_E_OK;
+                }
+                /* Open interactive pull-down menu and block caller until choice/cancel. */
+                os9_mv_dropdown_t *dd = &w->mgr->mv_dd;
+                memset(dd, 0, sizeof(*dd));
+                uint8_t max_chars = (w->mv_menus[i].xsiz >= 4u && w->mv_menus[i].xsiz <= 16u)
+                                        ? w->mv_menus[i].xsiz : 10u;
+                uint8_t first_en = 0u;
+                bool found_en = false;
+                for (uint8_t j = 0u; j < nits; j++) {
+                    uint8_t mi[OS9_MV_MI_SIZ];
+                    uint16_t iaddr = (uint16_t)(w->mv_menus[i].items_ptr + (uint16_t)j * OS9_MV_MI_SIZ);
+                    if (!os9_vm_copy_from_guest(&proc->vm, iaddr, mi, sizeof(mi))) {
+                        nits = j;
+                        break;
+                    }
+                    size_t tl = mv_trim_len(mi, 15u);
+                    if (tl > 15u) tl = 15u;
+                    memcpy(dd->items[j], mi, tl);
+                    dd->items[j][tl] = '\0';
+                    dd->enabled[j] = mi[15];
+                    if (tl > max_chars) max_chars = (uint8_t)tl;
+                    if (!found_en && dd->enabled[j] != 0u) {
+                        first_en = j;
+                        found_en = true;
+                    }
+                }
+                if (nits == 0u) {
+                    return OS9_E_OK;
+                }
+                uint16_t bw = (uint16_t)((uint16_t)max_chars * cw + 6u);
+                uint16_t bh = (uint16_t)((uint16_t)nits * ch + 4u);
+                uint16_t bx = (uint16_t)((uint16_t)w->mv_menus[i].start_col * cw);
+                uint16_t by = (uint16_t)(fy0 + ch);
+                if (bx + bw + 2u > w->gfx.width) {
+                    bx = (w->gfx.width > bw + 2u) ? (uint16_t)(w->gfx.width - bw - 2u) : 0u;
+                }
+                if (by + bh + 2u > w->gfx.height) {
+                    bh = (w->gfx.height > by + 2u) ? (uint16_t)(w->gfx.height - by - 2u) : ch;
+                }
+                dd->active   = true;
+                dd->win_id   = w->win_id;
+                dd->wait_pid = proc->pid;
+                dd->menu_id  = w->mv_menus[i].id;
+                dd->nitems   = nits;
+                dd->sel      = first_en;
+                dd->box_x    = bx;
+                dd->box_y    = by;
+                dd->box_w    = bw;
+                dd->box_h    = bh;
+                dd->cw       = cw;
+                dd->ch       = ch;
+
+                mgr_lock(w->mgr);
+                (void)os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
+                                    0xFDu, 1u, (int32_t)bx, (int32_t)by,
+                                    (uint16_t)(bw + 2u), (uint16_t)(bh + 2u));
+                mv_dd_redraw(w->mgr);
+                mgr_unlock(w->mgr);
+                proc->state = OS9_PROC_WAIT_IO;
                 return OS9_E_OK;
             }
         }
@@ -2556,6 +2755,9 @@ void os9_win_on_close(os9_win_t *w) {
 
 void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
     if (mgr == NULL || pid == 0u) return;
+    if (mgr->mv_dd.active && mgr->mv_dd.wait_pid == pid) {
+        mv_dd_finish(mgr, 0u, 0u);
+    }
     uint16_t free_first[OS9_MAX_WINDOWS * OS9_MAX_ASCRNS];
     uint8_t  free_cnt[OS9_MAX_WINDOWS * OS9_MAX_ASCRNS];
     unsigned nfree = 0u;
@@ -2605,6 +2807,9 @@ void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
 
 void os9_win_on_proc_chain(os9_win_mgr_t *mgr, uint8_t pid) {
     if (mgr == NULL || pid == 0u) return;
+    if (mgr->mv_dd.active && mgr->mv_dd.wait_pid == pid) {
+        mv_dd_finish(mgr, 0u, 0u);
+    }
     mgr_lock(mgr);
     bool changed = false;
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
@@ -2704,6 +2909,22 @@ void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy) {
         mgr->mouse.x    = (uint16_t)nx;
         mgr->mouse.y    = (uint16_t)ny;
         mgr->panel_dirty = true;
+        if (mgr->mv_dd.active && mgr->mv_dd.ch > 0u) {
+            os9_mv_dropdown_t *dd = &mgr->mv_dd;
+            const os9_win_t *dw = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
+            int32_t mx = (dw->gfx.width == 320u) ? (nx >> 1) : nx;
+            int32_t my = ny;
+            int32_t iy0 = (int32_t)dd->box_y + 2;
+            int32_t iy1 = iy0 + (int32_t)dd->nitems * dd->ch;
+            if (mx >= (int32_t)dd->box_x && mx < (int32_t)(dd->box_x + dd->box_w) &&
+                my >= iy0 && my < iy1) {
+                uint8_t row = (uint8_t)((my - iy0) / dd->ch);
+                if (row < dd->nitems && row != dd->sel) {
+                    dd->sel = row;
+                    mv_dd_redraw(mgr);
+                }
+            }
+        }
     }
     mgr_unlock(mgr);
 }
@@ -2744,6 +2965,30 @@ void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down) {
                 m->tt_to = m->to_tm;
             }
         }
+    }
+
+    if (pressed_edge && mgr->mv_dd.active) {
+        uint8_t chosen_menu = 0u;
+        uint8_t chosen_item = 0u;
+        if (btn_idx == 0u && mgr->mv_dd.ch > 0u) {
+            const os9_mv_dropdown_t *dd = &mgr->mv_dd;
+            const os9_win_t *dw = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
+            int32_t mx = (dw->gfx.width == 320u) ? (int32_t)(m->x >> 1) : (int32_t)m->x;
+            int32_t my = (int32_t)m->y;
+            int32_t iy0 = (int32_t)dd->box_y + 2;
+            int32_t iy1 = iy0 + (int32_t)dd->nitems * dd->ch;
+            if (mx >= (int32_t)dd->box_x && mx < (int32_t)(dd->box_x + dd->box_w) &&
+                my >= iy0 && my < iy1) {
+                uint8_t row = (uint8_t)((my - iy0) / dd->ch);
+                if (row < dd->nitems && dd->enabled[row] != 0u) {
+                    chosen_menu = dd->menu_id;
+                    chosen_item = (uint8_t)(row + 1u);
+                }
+            }
+        }
+        mgr_unlock(mgr);
+        mv_dd_finish(mgr, chosen_menu, chosen_item);
+        return;
     }
 
     if (pressed_edge) {
