@@ -29,6 +29,7 @@ typedef struct {
     uint8_t  nitems;
     uint8_t  enabled;
     uint16_t items_ptr;
+    uint16_t title_ptr;
 } os9_mv_menu_t;
 
 /* Overlay stack entry (OWSet $1B $22 / OWEnd $1B $23). */
@@ -38,18 +39,19 @@ typedef struct {
     uint8_t       ov_x, ov_y;
     uint8_t       win_x, win_y, win_w, win_h;
     uint8_t       cw_x, cw_y, cw_w, cw_h;
-    uint8_t       cx, cy;
+    uint16_t      cx;                 /* column (text) or pixel (gfx)  */
+    uint8_t       cy;
     uint8_t       fg, bg;
     uint8_t       font_grp, font_buf;
     uint8_t       pat_grp, pat_buf;
     uint8_t       logic;
-    bool          scale_on, tchar_opaque, bold, prop;
+    bool          scale_on, tchar_opaque, bold, prop, reverse, underline;
     int32_t       dp_x, dp_y;
     uint8_t       save_grp;
     uint8_t       save_buf;
     uint8_t       mv_wtype;
     uint8_t       mv_owner_pid;
-    uint8_t       mv_outer_x, mv_outer_y, mv_outer_w, mv_outer_h;
+    uint8_t       mv_fg, mv_bg;
     uint8_t       mv_sbar_h, mv_sbar_v;
     uint16_t      mv_desc_addr;
     uint8_t       mv_nmenus;
@@ -117,8 +119,8 @@ typedef struct {
     uint8_t             cw_y;
     uint8_t             cw_w;
     uint8_t             cw_h;
-    uint8_t             gfx_cx;       /* text cursor on gfx surface (rel)    */
-    uint8_t             gfx_cy;
+    uint16_t            gfx_px;       /* gfx text cursor X (pixels, rel)     */
+    uint8_t             gfx_cy;       /* gfx text cursor Y (rows, rel)       */
 
     /* Embedded SCF device + text console + optional graphics surface. */
     os9_scf_dev_t       scf;
@@ -161,10 +163,8 @@ typedef struct {
     uint8_t             mv_wtype;       /* OS9_WT_NBOX..OS9_WT_PBOX        */
     uint8_t             mv_owner_pid;   /* creator PID                     */
     uint16_t            mv_desc_addr;   /* caller's WN.* address           */
-    uint8_t             mv_outer_x;     /* pre-frame window col            */
-    uint8_t             mv_outer_y;     /* pre-frame window row            */
-    uint8_t             mv_outer_w;     /* pre-frame window cols           */
-    uint8_t             mv_outer_h;     /* pre-frame window rows           */
+    uint8_t             mv_fg;          /* Gt.FClr: FColor at SS.WnSet     */
+    uint8_t             mv_bg;          /* Gt.BClr: BColor at SS.WnSet     */
     uint8_t             mv_sbar_h;      /* horizontal scroll thumb pos     */
     uint8_t             mv_sbar_v;      /* vertical scroll thumb pos       */
     uint8_t             mv_nmenus;      /* 0..OS9_MV_MAX_MENUS             */
@@ -222,6 +222,9 @@ typedef struct {
     uint16_t box_h;
     uint8_t  cw;
     uint8_t  ch;
+    uint8_t  title_col;  /* MnuXStrt: leading space before the title       */
+    uint8_t  title_len;
+    uint8_t  title[16];
     char     items[20][16];
     uint8_t  enabled[20];
 } os9_mv_dropdown_t;

@@ -78,7 +78,10 @@ typedef struct {
     uint32_t dirty_bands;
 } os9_gfx_surface_t;
 
-bool os9_gfx_surface_alloc(os9_gfx_surface_t *s, os9_mem_t *mem, uint8_t sty);
+/* `rows` selects a 24-row (192-line) or 25-row (200-line) CoCo 3 screen
+ * (grfdrv.asm L01E0 St.ScSiz); native modes ignore it. */
+bool os9_gfx_surface_alloc(os9_gfx_surface_t *s, os9_mem_t *mem, uint8_t sty,
+                           uint8_t rows);
 void os9_gfx_surface_free(os9_gfx_surface_t *s, os9_mem_t *mem);
 void os9_gfx_surface_set_clip(os9_gfx_surface_t *s,
                               uint16_t x0, uint16_t y0,
@@ -115,6 +118,13 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
                        const os9_font_t *font, uint8_t ch,
                        uint16_t fg, uint16_t bg,
                        bool opaque, bool bold, bool underline);
+
+/* Draw `rows[height]` MSB-aligned 1bpp glyph rows `width` (1..8) pixels wide.
+ * The last row becomes a solid rule when `underline` is set. */
+void os9_gfx_draw_glyph(os9_gfx_surface_t *s, int32_t px, int32_t py,
+                        const uint8_t *rows, uint8_t width, uint8_t height,
+                        uint16_t fg, uint16_t bg,
+                        bool opaque, bool bold, bool underline);
 
 /* Render one 320-pixel RGB565 panel scanline `panel_y` (0..OS9_PANEL_H-1). */
 void os9_gfx_render_scanline(const os9_gfx_surface_t *s,

@@ -377,6 +377,7 @@
 #define OS9_MID_SDN      5u      /* Scroll down                            */
 #define OS9_MID_SRT      6u      /* Scroll right                           */
 #define OS9_MID_SLT      7u      /* Scroll left                            */
+#define OS9_MID_TDY      20u     /* Tandy menu (drawn as an icon)          */
 #define OS9_MID_CHR      8u      /* Character depressed                    */
 
 /* ---- Screen Types (STy, cowin.asm L07F9 + design.md §6.1) ------------- */

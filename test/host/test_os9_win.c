@@ -740,6 +740,7 @@ static int test_ascrn_montr_joy_unit(void) {
         k->procs[0].pid   = 1u;
         k->procs[0].state = OS9_PROC_READY;
         wm->kernel = k;
+        w0->mv_owner_pid = 1u; /* p1 is now k->procs[0] */
         mn[17] = 2u; /* 2 items */
         mn[21] = 0x05u; mn[22] = 0x80u; /* MN.ITEMS = $0580 */
         uint8_t mi[2 * OS9_MV_MI_SIZ];
@@ -793,7 +794,7 @@ static int test_ascrn_montr_joy_unit(void) {
         wm->mouse.x = 48u;
         wm->mouse.y = 2u;
         CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd 3");
-        os9_win_mouse_move(wm, 0, (int16_t)(wm->mv_dd.box_y + 4 - (int16_t)wm->mouse.y));
+        os9_win_mouse_move(wm, 0, (int16_t)(wm->mv_dd.box_y + wm->mv_dd.ch + 2 - (int16_t)wm->mouse.y));
         os9_win_mouse_button(wm, 0u, true);
         os9_win_mouse_button(wm, 0u, false);
         CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd click wakes proc");
@@ -802,7 +803,8 @@ static int test_ascrn_montr_joy_unit(void) {
         wm->kernel = NULL;
         free(k);
 
-        /* Dialog overlay: OWSet(1, 5, 5, 14, 6, 2, 3) + SS.WnSet(WT.DBox) shrinks CWArea. */
+        /* Dialog overlay: OWSet(1, 5, 5, 14, 6, 2, 3) + SS.WnSet(WT.DBox) shrinks CWArea.
+         * OWSet is relative to the parent's working area (1,1), so it lands at (6,6). */
         const uint8_t font6x8[] = { 0x1Bu, 0x3Au, 0xC8u, 0x02u };
         for (size_t i = 0; i < sizeof(font6x8); i++) {
             CHECK(os9_win_put_byte(w0, p1, font6x8[i]) == OS9_E_OK, "Font C8:02");
@@ -813,16 +815,16 @@ static int test_ascrn_montr_joy_unit(void) {
         }
         p1->vm.cpu.y = OS9_WT_DBOX;
         CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet DBox");
-        CHECK(w0->cw_x == 6u && w0->cw_y == 6u && w0->cw_w == 12u && w0->cw_h == 4u,
+        CHECK(w0->cw_x == 7u && w0->cw_y == 7u && w0->cw_w == 12u && w0->cw_h == 4u,
               "DBox shrinks working area inside border");
         const char *msg = " Are you sure?";
         for (size_t i = 0; msg[i] != '\0'; i++) {
             CHECK(os9_win_put_byte(w0, p1, (uint8_t)msg[i]) == OS9_E_OK, "dialog text");
         }
-        CHECK(w0->gfx_cy == 0u && w0->gfx_cx == 14u, "Fnt.S6x8 fits 14 chars in 96px without wrap");
+        CHECK(w0->gfx_cy == 0u && w0->gfx_px == 84u, "Fnt.S6x8 fits 14 chars in 96px without wrap");
         /* SS.Mouse on 320-wide STy=6: Pt.WRX is halved (cowin.asm L1D24) and Pt.Stat=1 on border. */
-        wm->mouse.x = (uint16_t)((6u * 8u + 28u) * 2u); /* wrx = 28 */
-        wm->mouse.y = (uint16_t)(6u * 8u + 20u);        /* wry = 20 */
+        wm->mouse.x = (uint16_t)((7u * 8u + 28u) * 2u); /* wrx = 28 */
+        wm->mouse.y = (uint16_t)(7u * 8u + 20u);        /* wry = 20 */
         p1->vm.cpu.x = 0x0600u;
         CHECK(os9_win_getstt(w0, p1, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse inside DBox");
         uint8_t mpkt[32];
@@ -830,8 +832,8 @@ static int test_ascrn_montr_joy_unit(void) {
         CHECK(mpkt[22] == 0u, "Pt.Stat == WR.Cntnt");
         CHECK((((uint16_t)mpkt[28] << 8) | mpkt[29]) == 28u, "Pt.WRX == 28 (320-wide)");
         CHECK((((uint16_t)mpkt[30] << 8) | mpkt[31]) == 20u, "Pt.WRY == 20");
-        wm->mouse.x = (uint16_t)((5u * 8u + 2u) * 2u);  /* on dialog border */
-        wm->mouse.y = (uint16_t)(5u * 8u + 2u);
+        wm->mouse.x = (uint16_t)((6u * 8u + 2u) * 2u);  /* on dialog border */
+        wm->mouse.y = (uint16_t)(6u * 8u + 2u);
         p1->vm.cpu.x = 0x0600u;
         CHECK(os9_win_getstt(w0, p1, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse on DBox border");
         CHECK(os9_vm_copy_from_guest(&p1->vm, 0x0600u, mpkt, sizeof(mpkt)), "read mpkt 2");
@@ -884,6 +886,63 @@ static int test_ascrn_montr_joy_unit(void) {
         CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_ILLARG, "M7: bad WN.SYNC");
         CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->cw_w == 38u && w0->cw_h == 22u,
               "M7: failed SS.WnSet leaves state intact");
+
+        /* 7. gshell start-up: a 40x25 window is 200 lines and keeps all 25 rows. */
+        wn[20] = 1u;
+        wn[23] = 0xC0u;
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0500u, wn, sizeof(wn)), "restore WN.SYNC");
+        const uint8_t dw25[] = { 0x1Bu, 0x24u,
+                                 0x1Bu, 0x20u, 6u, 0u, 0u, 40u, 25u, 2u, 0u, 0u };
+        win_send(w0, dw25, sizeof(dw25));
+        CHECK(w0->gfx.height == 200u && w0->win_h == 25u && w0->cw_h == 25u, "40x25 is 320x200");
+
+        /* Frame it with FColor=2 / BColor=0, then swap the live colors as gshell does. */
+        p1->vm.cpu.x = 0x0500u;
+        p1->vm.cpu.y = OS9_WT_FSWIN;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet 40x25");
+        CHECK(w0->cw_w == 38u && w0->cw_h == 23u, "40x25 frame leaves 38x23");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 100, 0) == 3u, "menu bar top edge is slot 3");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 100, 7) == 1u, "menu bar bottom edge is slot 1");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 300, 3) == 2u, "menu bar fill is slot 2");
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 100, 192) == 3u &&
+              os9_gfx_get_pixel(&w0->gfx, 100, 195) == 2u &&
+              os9_gfx_get_pixel(&w0->gfx, 100, 198) == 1u, "scroll bar on the 25th row");
+        uint16_t bar[8u * 60u];
+        for (uint16_t i = 0u; i < 8u * 60u; i++) {
+            bar[i] = os9_gfx_get_pixel(&w0->gfx, (uint16_t)(i % 60u + 8u), (uint16_t)(i / 60u));
+        }
+        const uint8_t swap[] = { 0x1Bu, 0x32u, 0u, 0x1Bu, 0x33u, 2u };
+        win_send(w0, swap, sizeof(swap));
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_UMBAR, NULL) == OS9_E_OK, "SS.UMBar recolored");
+        bool same = true;
+        bool ink  = false;
+        for (uint16_t i = 0u; i < 8u * 60u; i++) {
+            uint16_t px = os9_gfx_get_pixel(&w0->gfx, (uint16_t)(i % 60u + 8u), (uint16_t)(i / 60u));
+            same = same && (px == bar[i]);
+            ink  = ink || (px == 0u);
+        }
+        CHECK(same && ink, "SS.UMBar keeps the colors saved by SS.WnSet");
+
+        /* CWArea is relative to the window and cannot cover its frame. */
+        const uint8_t cwa[] = { 0x1Bu, 0x25u, 2u, 3u, 10u, 5u };
+        win_send(w0, cwa, sizeof(cwa));
+        CHECK(w0->cw_x == 2u && w0->cw_y == 3u && w0->cw_w == 10u && w0->cw_h == 5u, "CWArea");
+
+        /* A GPLoad-ed 8x8 1-bpp font (SYS/stdfonts) replaces the built-in glyphs. */
+        const uint8_t fnt_hdr[] = { 0x1Bu, 0x2Bu, 0xC8u, 0x01u, 5u,
+                                    0x00u, 0x08u, 0x00u, 0x08u, 0x04u, 0x00u };
+        win_send(w0, fnt_hdr, sizeof(fnt_hdr));
+        for (uint16_t i = 0u; i < 0x400u; i++) {
+            /* Only 'A' has ink: a single pixel in its last (8th) line. */
+            uint8_t b = (i == (uint16_t)('A' * 8 + 7)) ? 0x01u : 0x00u;
+            CHECK(os9_win_put_byte(w0, p1, b) == OS9_E_OK, "font data");
+        }
+        const uint8_t txt[] = { 0x1Bu, 0x3Au, 0xC8u, 0x01u, 0x0Cu, 'A' };
+        win_send(w0, txt, sizeof(txt));
+        CHECK(os9_gfx_get_pixel(&w0->gfx, 2u * 8u + 7u, 3u * 8u + 7u) == 0u &&
+              os9_gfx_get_pixel(&w0->gfx, 2u * 8u + 6u, 3u * 8u + 7u) == 2u &&
+              os9_gfx_get_pixel(&w0->gfx, 2u * 8u + 3u, 3u * 8u + 3u) == 2u,
+              "loaded GP font drives gfx text");
 
         os9_vm_unmap_slot(&p1->vm, 0u);
         os9_mem_release(&mem, wn_blk);
