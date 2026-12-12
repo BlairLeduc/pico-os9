@@ -245,6 +245,7 @@ void os9_win_on_close(os9_win_t *w);
 
 /* Clear per-window signal registrations held by an exiting process. */
 void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid);
+void os9_win_on_proc_chain(os9_win_mgr_t *mgr, uint8_t pid);
 
 /* Keyboard-driven OS-9 mouse helpers (M8 Multi-Vue / SS.Mouse / SS.MsSig). */
 void os9_win_mouse_set_enabled(os9_win_mgr_t *mgr, bool enabled);

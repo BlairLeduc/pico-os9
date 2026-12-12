@@ -142,6 +142,18 @@ static int test_pcf_unit(void) {
     CHECK(saw_sub && saw_lines, "root dir contains sub and lines.txt");
     CHECK(os9_pcf_close(&dp) == OS9_E_OK, "close root dir");
 
+    /* Multi-dot parent path resolution on PCF ('...', '....', and past root). */
+    CHECK(os9_pcf_makdir(vol, sub_id, "lvl2") == OS9_E_OK, "makdir sub/lvl2");
+    uint32_t lvl2_id = 0u;
+    CHECK(os9_pcf_chgdir(vol, sub_id, "lvl2", &lvl2_id) == OS9_E_OK, "chgdir sub/lvl2");
+    uint32_t back_root = 99u;
+    CHECK(os9_pcf_chgdir(vol, lvl2_id, "...", &back_root) == OS9_E_OK && back_root == 0u,
+          "PCF '...' from depth 2 reaches root");
+    back_root = 99u;
+    CHECK(os9_pcf_chgdir(vol, lvl2_id, "....", &back_root) == OS9_E_OK && back_root == 0u,
+          "PCF '....' clamps safely at root");
+    CHECK(os9_pcf_delete(vol, sub_id, "lvl2") == OS9_E_OK, "delete empty sub/lvl2");
+
     /* Cannot delete non-empty directory; can delete after emptying. */
     CHECK(os9_pcf_delete(vol, 0u, "sub") == OS9_E_DNE, "delete non-empty dir -> E$DNE");
     CHECK(os9_pcf_delete(vol, sub_id, "bin.dat") == OS9_E_OK, "delete sub/bin.dat");

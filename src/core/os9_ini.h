@@ -35,6 +35,7 @@ typedef struct {
     os9_ramdisk_mode_t ramdisk_mode;      /* default OS9_RAMDISK_PRESERVE    */
     char               ramdisk_path[OS9_INI_PATH_MAX];
     uint16_t           clock_mhz;         /* 0 = build default, 150, or 300  */
+    uint32_t           vm_speed_khz;      /* 0 = Max (unthrottled), 100..20000 */
     uint8_t            lcd_bkl;           /* 0 = unchanged, else 16..240     */
     uint8_t            kbd_bkl;           /* 0xFF = unchanged, else 0..240   */
     bool               t1_shell;          /* auto-spawn a shell on /t1       */

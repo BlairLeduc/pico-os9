@@ -625,6 +625,19 @@ static int test_ascrn_montr_joy_unit(void) {
     CHECK(os9_win_setstt(w0, p1, OS9_SS_PSCRN, NULL) == OS9_E_OK, "SS.PScrn 4->2");
     CHECK(w0->ascrn_active == hnd4 && w0->ascrns[hnd4 - 1u].type == OS9_ASCRN_160_16,
           "SS.PScrn updated type and selected screen");
+
+    /* M2 check: Composite mode (monitor_type=0) translates via GrfDrv RGB->composite LUT
+     * (e.g. RGB white 0x3F -> composite 0x30 -> 0xFFFF; RGB 0x00 -> 0x0000). */
+    CHECK(os9_coco3_pal_to_rgb565(0x3Fu, 0u) == 0xFFFFu,
+          "M2 composite RGB 0x3F (white) translates to 0x30 (0xFFFF)");
+    CHECK(os9_coco3_pal_to_rgb565(0x00u, 0u) == 0x0000u,
+          "M2 composite RGB 0x00 (black) stays 0x0000");
+
+    /* L4 check: F$Chain deselects active SS.AScrn while keeping ownership until exit. */
+    os9_win_on_proc_chain(wm, p1->pid);
+    CHECK(w0->ascrn_active == 0u && w0->ascrn_owner == p1->pid,
+          "L4 F$Chain deselects active SS.AScrn without releasing ownership");
+
     os9_win_on_proc_exit(wm, p1->pid);
     CHECK(w0->ascrn_active == 0u && w0->ascrn_owner == 0u, "proc exit restores window");
     CHECK(mem.free_blocks == init_free, "proc exit releases leaked SS.AScrn blocks");

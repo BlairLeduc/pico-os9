@@ -364,7 +364,14 @@ static void sync_scf_from_desc(os9_dev_entry_t *dev) {
     uint8_t copy_n  = (dev->desc_opt_len < OS9_SCF_OPTCNT)
                           ? dev->desc_opt_len
                           : (uint8_t)OS9_SCF_OPTCNT;
-    memcpy(scf->default_opts, dev->desc_opts, copy_n);
+    /* Only sync option bytes that changed in the resident descriptor since last
+     * sync (e.g. via `xmode`), so live geometry updates (PAG) are preserved (M3). */
+    for (uint8_t i = 0u; i < copy_n; i++) {
+        if (dev->desc_opts[i] != dev->desc_last_opts[i]) {
+            scf->default_opts[i] = dev->desc_opts[i];
+            dev->desc_last_opts[i] = dev->desc_opts[i];
+        }
+    }
     scf->default_opts[OS9_SCF_DTP] = OS9_DT_SCF;
     scf->int_char = scf->default_opts[OS9_SCF_INT];
     scf->qut_char = scf->default_opts[OS9_SCF_QUT];
@@ -584,6 +591,10 @@ bool os9_io_install_dev_descriptors(os9_io_t *io, os9_kernel_t *k) {
                 (uint32_t)e->offset + 0x12u + (uint32_t)opt_lens[i] <= OS9_BLOCK_SIZE) {
                 io->devs[i].desc_opts    = os9_mem_ptr(&k->mem, e->blocks[0]) + e->offset + 0x12u;
                 io->devs[i].desc_opt_len = opt_lens[i];
+                uint8_t snap_n = (opt_lens[i] < OS9_SCF_OPTCNT)
+                                     ? opt_lens[i]
+                                     : (uint8_t)OS9_SCF_OPTCNT;
+                memcpy(io->devs[i].desc_last_opts, io->devs[i].desc_opts, snap_n);
             }
         }
     }
@@ -1527,6 +1538,14 @@ static void hook_on_fork_io(os9_kernel_t *k, os9_proc_t *parent,
     }
 }
 
+static void hook_on_chain_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
+    (void)k;
+    os9_io_t *io = (os9_io_t *)ctx;
+    if (io->win_mgr != NULL) {
+        os9_win_on_proc_chain(io->win_mgr, p->pid);
+    }
+}
+
 static void hook_on_exit_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
     os9_io_t *io = (os9_io_t *)ctx;
     int slot = proc_slot_index(k, p);
@@ -1659,6 +1678,7 @@ void os9_io_attach_kernel(os9_io_t *io, os9_kernel_t *k) {
     hooks.on_io_call     = hook_on_io_call;
     hooks.on_load_module = hook_on_load_module;
     hooks.on_fork_io     = hook_on_fork_io;
+    hooks.on_chain_io    = hook_on_chain_io;
     hooks.on_exit_io     = hook_on_exit_io;
     hooks.on_io_cancel   = hook_on_io_cancel;
     hooks.on_perr        = hook_on_perr;

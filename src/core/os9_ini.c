@@ -253,6 +253,32 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
         }
         return false;
     }
+    if (streq_ci(key, "vm_speed") || streq_ci(key, "speed")) {
+        if (streq_ci(val, "max") || streq_ci(val, "off") ||
+            streq_ci(val, "default") || streq_ci(val, "auto") ||
+            strcmp(val, "0") == 0) {
+            cfg->vm_speed_khz = 0u;
+            return true;
+        }
+        if (streq_ci(val, "coco") || streq_ci(val, "1.79")) {
+            cfg->vm_speed_khz = 1790u;
+            return true;
+        }
+        if (streq_ci(val, "3.58")) {
+            cfg->vm_speed_khz = 3580u;
+            return true;
+        }
+        if (streq_ci(val, "0.89")) {
+            cfg->vm_speed_khz = 895u;
+            return true;
+        }
+        uint32_t v = 0u;
+        if (parse_u32(val, &v) && v >= 100u && v <= 20000u) {
+            cfg->vm_speed_khz = v;
+            return true;
+        }
+        return false;
+    }
     if (streq_ci(key, "lcd_bkl") || streq_ci(key, "backlight")) {
         uint32_t v = 0u;
         if (streq_ci(val, "default") || streq_ci(val, "auto")) {
@@ -476,6 +502,9 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
 
     if (cfg->clock_mhz == 150u || cfg->clock_mhz == 300u) {
         fmt_append(out, cap, &pos, "clock_mhz = %u\n", (unsigned)cfg->clock_mhz);
+    }
+    if (cfg->vm_speed_khz >= 100u && cfg->vm_speed_khz <= 20000u) {
+        fmt_append(out, cap, &pos, "vm_speed = %lu\n", (unsigned long)cfg->vm_speed_khz);
     }
     if (cfg->lcd_bkl >= 16u && cfg->lcd_bkl <= 240u) {
         fmt_append(out, cap, &pos, "lcd_bkl = %u\n", (unsigned)cfg->lcd_bkl);

@@ -585,9 +585,10 @@ static void core1_main(void) {
 /* ---- Core 0: OS-9 Kernel Helpers & Hotkey Dispatch -------------------- */
 
 static void init_os9_clock_from_rtc(os9_kernel_t *k) {
-    if (g_clock.secs == 0u) return;
+    uint32_t secs = rtc_now_secs();
+    if (secs == 0u) return;
     os9_calendar_t cal;
-    os9_calendar_from_secs((int64_t)g_clock.secs, &cal);
+    os9_calendar_from_secs((int64_t)secs, &cal);
     os9_time_t t;
     memset(&t, 0, sizeof(t));
     t.year  = (uint8_t)((cal.year >= 1900u) ? (cal.year - 1900u) : 126u);
@@ -763,25 +764,62 @@ static uint8_t pcalc_unmount_drive(void *ctx, uint8_t drive_idx) {
     return OS9_E_OK;
 }
 
+static void pump_keyboard(bool deliver_chars);
+static void pump_serial_t1(void);
+
+static uint8_t map_mkdisk_fr(int fr, bool writing) {
+    /* Map FatFs FRESULT values (ff.h: FR_NO_PATH=5, FR_INVALID_NAME=6,
+     * FR_DENIED=7, FR_EXIST=8, FR_WRITE_PROTECTED=10). */
+    if (fr == 8)  return OS9_E_CEF;
+    if (fr == 5)  return OS9_E_PNNF;
+    if (fr == 6)  return OS9_E_BPNAM;
+    if (fr == 10) return OS9_E_WP;
+    if (fr == 7)  return writing ? OS9_E_FULL : OS9_E_FNA;
+    return OS9_E_WRITE;
+}
+
 static uint8_t pcalc_create_disk(void *ctx, const char *path, uint32_t total_sectors,
                                  char *out_norm_path, size_t out_norm_cap) {
     (void)ctx;
     int fr = 0;
-    if (sd_blk_create_image(path, total_sectors, out_norm_path, out_norm_cap, &fr)) {
-        log_printf("mkdisk: created %s (%lu sectors)\n",
-                   (out_norm_path && out_norm_path[0]) ? out_norm_path : path,
-                   (unsigned long)total_sectors);
-        return OS9_E_OK;
+    if (!sd_blk_create_open(path, total_sectors, out_norm_path, out_norm_cap, &fr)) {
+        log_printf("mkdisk: open '%s' (%lu sectors) failed (fr=%d)\n",
+                   path, (unsigned long)total_sectors, fr);
+        return map_mkdisk_fr(fr, false);
     }
-    log_printf("mkdisk: create '%s' (%lu sectors) failed (fr=%d)\n",
-               path, (unsigned long)total_sectors, fr);
-    /* Map FatFs FRESULT values (ff.h: FR_EXIST=8, FR_DENIED=7, FR_INVALID_NAME=6,
-     * FR_WRITE_PROTECTED=10). */
-    if (fr == 8)  return OS9_E_CEF;
-    if (fr == 7)  return OS9_E_FULL;
-    if (fr == 6)  return OS9_E_BPNAM;
-    if (fr == 10) return OS9_E_WP;
-    return OS9_E_WRITE;
+
+    uint64_t last_tick_us = time_us_64();
+    uint32_t rem = total_sectors;
+    while (rem > 0u) {
+        if (!sd_blk_create_chunk(&rem, &fr)) {
+            log_printf("mkdisk: write '%s' failed with %lu sectors left (fr=%d)\n",
+                       path, (unsigned long)rem, fr);
+            init_os9_clock_from_rtc(&s_kernel);
+            return map_mkdisk_fr(fr, true);
+        }
+        /* Yield between 4 KB chunks so Core 1 refreshes LCD/RTC/keyboard and
+         * Core 0 drains keyboard (incl. Ctrl+Alt+Del), /t1 RX, and 60 Hz ticks (H1). */
+        pump_keyboard(false);
+        pump_serial_t1();
+        uint64_t now = time_us_64();
+        while (now >= last_tick_us + 16667u) {
+            os9_kernel_tick(&s_kernel);
+            os9_win_mouse_tick(&s_win_mgr);
+            last_tick_us += 16667u;
+        }
+    }
+
+    if (!sd_blk_create_close(true, &fr)) {
+        log_printf("mkdisk: commit '%s' failed (fr=%d)\n", path, fr);
+        init_os9_clock_from_rtc(&s_kernel);
+        return map_mkdisk_fr(fr, true);
+    }
+
+    init_os9_clock_from_rtc(&s_kernel);
+    log_printf("mkdisk: created %s (%lu sectors)\n",
+               (out_norm_path && out_norm_path[0]) ? out_norm_path : path,
+               (unsigned long)total_sectors);
+    return OS9_E_OK;
 }
 
 static uint32_t s_vm_speed_khz = 0u; /* 0 = Max (unthrottled), else target kHz */
@@ -859,6 +897,7 @@ static bool save_current_ini(void *ctx) {
     if (snap.clock_mhz != 150u && snap.clock_mhz != 300u) {
         snap.clock_mhz = (uint16_t)(g_board.clk_sys_hz / 1000000u);
     }
+    snap.vm_speed_khz = s_vm_speed_khz;
     /* L4: use queued Core 0 request if pending; omit field if never read from MCU. */
     if (g_req_lcd_seq != g_done_lcd_seq) {
         snap.lcd_bkl = g_req_lcd_val;
@@ -1351,12 +1390,16 @@ int main(void) {
         halt_with_message("ERROR: Plus 2 QSPI PSRAM verification failed.");
     }
 
-    if (!g_sd_boot.slots[0].mounted) {
+    if (!g_sd_boot.slots[0].mounted && g_ini.dd_dev[0] == '\0') {
         halt_with_message(
             "No NitrOS-9 disk image found on SD card.\n"
             "Copy a Level 2 .dsk or .vhd image to:\n"
             "  /os9/boot.vhd  or  /os9/boot.dsk\n"
             "(or any .dsk/.vhd inside /os9/ on SD).");
+    }
+
+    if (g_ini.vm_speed_khz >= 100u && g_ini.vm_speed_khz <= 20000u) {
+        set_vm_speed_khz(NULL, g_ini.vm_speed_khz);
     }
 
     init_os9_clock_from_rtc(&s_kernel);
@@ -1527,9 +1570,18 @@ int main(void) {
     /* 5e. Publish resident OS-9 Device Descriptor modules in moddir (mdir / xmode). */
     (void)os9_io_install_dev_descriptors(&s_io, &s_kernel);
 
-    /* 6. Load /dd/cmds/shell, run /dd/startup if present, then spawn interactive shell. */
+    /* 6. Load /dd/cmds/shell, falling back to /h0 if custom /dd lacks it (M4). */
     int shell_mod = OS9_MOD_INVALID;
     uint8_t err = os9_io_load_module_file(&s_io, &s_kernel, "/dd/cmds/shell", &shell_mod);
+    if ((err != OS9_E_OK || shell_mod == OS9_MOD_INVALID) &&
+        strcmp(dd_active, "h0") != 0 &&
+        os9_io_set_default_dd_by_name(&s_io, "h0")) {
+        log_printf("os9: /%s/cmds/shell unavailable (err #%u); falling back /dd -> /h0\n",
+                   dd_active, (unsigned)err);
+        dd_active = "h0";
+        shell_mod = OS9_MOD_INVALID;
+        err = os9_io_load_module_file(&s_io, &s_kernel, "/dd/cmds/shell", &shell_mod);
+    }
     if (err != OS9_E_OK || shell_mod == OS9_MOD_INVALID) {
         log_printf("os9: load /dd/cmds/shell failed: err #%u\n", (unsigned)err);
         halt_with_message("ERROR: could not load /dd/cmds/shell from /dd.");

@@ -29,6 +29,7 @@ typedef struct {
     char     name[OS9_DEV_NAME_MAX];       /* e.g. "h0", "sd", "term", "pipe"*/
     uint8_t *desc_opts;                    /* live M$Opt bytes in k->mem     */
     uint8_t  desc_opt_len;                 /* length of M$Opt table          */
+    uint8_t  desc_last_opts[OS9_SCF_OPTCNT]; /* last synced snapshot (M3)    */
     union {
         os9_rbf_vol_t *rbf;
         os9_scf_dev_t *scf;

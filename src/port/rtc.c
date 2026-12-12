@@ -133,7 +133,33 @@ static bool read_shell_time(uint32_t *local_secs, int *offset_min) {
 }
 
 static void publish(uint64_t now) {
-    g_clock.secs = s_base + (uint32_t)((now - s_base_us) / 1000000u);
+    uint32_t secs = s_base + (uint32_t)((now - s_base_us) / 1000000u);
+    g_clock.pub_seq++;
+    __dmb();
+    g_clock.secs   = secs;
+    g_clock.pub_us = now;
+    __dmb();
+    g_clock.pub_seq++;
+}
+
+uint32_t rtc_now_secs(void) {
+    uint32_t secs   = 0u;
+    uint64_t pub_us = 0u;
+    for (;;) {
+        uint32_t s1 = g_clock.pub_seq;
+        if ((s1 & 1u) != 0u) continue;
+        __dmb();
+        secs   = g_clock.secs;
+        pub_us = g_clock.pub_us;
+        __dmb();
+        if (g_clock.pub_seq == s1) break;
+    }
+    if (secs == 0u) return 0u;
+    uint64_t now = time_us_64();
+    if (now > pub_us) {
+        secs += (uint32_t)((now - pub_us) / 1000000u);
+    }
+    return secs;
 }
 
 static uint32_t apply_tz_utc_to_local(uint32_t utc_y2k_secs, int16_t tz_min) {
@@ -150,7 +176,7 @@ rtc_source_t rtc_init(int16_t fallback_tz_min) {
     s_base                = 0u;
     s_base_us             = time_us_64();
     g_clock.source        = RTC_NONE;
-    g_clock.tz_offset_min = 0;
+    g_clock.tz_offset_min = fallback_tz_min; /* Preserve fallback even if first DS3231 read fails (L2). */
 
 #if PICO_OS9_DS3231
     s_next_us = s_base_us + RTC_EVERY_US;

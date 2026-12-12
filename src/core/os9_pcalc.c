@@ -307,7 +307,11 @@ static uint8_t exec_mount(os9_pcalc_t *pc, const char *args,
             pc->ops.get_drive_info(pc->ops.ctx, (unsigned)(drv + 1), &info);
         }
         bool is_raw = (pc->d_vols[drv] != NULL && pc->d_vols[drv]->dd_dir == 0u);
-        if (is_raw) {
+        if (is_raw && info.read_only) {
+            out_append(out, cap, len, "Mounted /d%d -> %s (%luKB, RO, raw)\n",
+                       drv, info.path[0] ? info.path : tok2,
+                       (unsigned long)(info.total_sectors / 4u));
+        } else if (is_raw) {
             out_append(out, cap, len, "Mounted /d%d -> %s (%luKB, raw - run format /d%d)\n",
                        drv, info.path[0] ? info.path : tok2,
                        (unsigned long)(info.total_sectors / 4u), drv);
@@ -379,20 +383,15 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
     }
 
     if (streq_ci(tok1, "-?") || streq_ci(tok1, "help")) {
-        out_append(out, cap, len,
-                   "Usage: pcalc                  status\n"
-                   "       pcalc mode 40|53|64|80 font mode\n"
-                   "       pcalc bar on|off       status bar\n"
-                   "       pcalc mouse on|off     mouse mode\n"
-                   "       pcalc bkl <16..240>    LCD light\n"
-                   "       pcalc kbkl <0..240>    key light\n"
-                   "       pcalc cpu 6809|6309    default CPU\n"
-                   "       pcalc speed <max|1.79> VM speed\n"
-                   "       pcalc clock 150|300    next boot MHz\n"
-                   "       pcalc save             write os9.ini\n"
-                   "       pcalc mkdisk <p> [KB]  create blank disk\n"
-                   "       pcalc bench            run VM bench\n"
-                   "       pcalc fault            last VM fault\n");
+        out_append(out, cap, len, "Usage: pcalc                 status\n");
+        out_append(out, cap, len, "  mode 40|53|64|80           font\n");
+        out_append(out, cap, len, "  bar|mouse on|off           toggles\n");
+        out_append(out, cap, len, "  bkl 16..240 | kbkl 0..240  lights\n");
+        out_append(out, cap, len, "  cpu 6809|6309              CPU\n");
+        out_append(out, cap, len, "  speed max|3.58|1.79|0.89   VM speed\n");
+        out_append(out, cap, len, "  clock 150|300              next MHz\n");
+        out_append(out, cap, len, "  mkdisk <path> [KB|M]       blank disk\n");
+        out_append(out, cap, len, "  save | bench | fault       tools\n");
         return OS9_E_OK;
     }
 
@@ -637,12 +636,20 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         case OS9_VM_STOP_SWI_UNSET: rsn = "SWI_UNSET"; break;
         default: break;
         }
-        out_append(out, cap, len, "Fault #%lu: pid=%u mod=%s+$%04X %s\n",
-                   (unsigned long)k->last_fault_seq,
-                   (unsigned)k->last_fault_pid,
-                   k->last_fault_mod[0] ? k->last_fault_mod : "?",
-                   (unsigned)((uint16_t)(k->last_fault_pc - k->last_fault_mod_base)),
-                   rsn);
+        if (k->last_fault_mod[0] != '\0' && k->last_fault_mod_base != 0xFFFFu &&
+            k->last_fault_pc >= k->last_fault_mod_base) {
+            out_append(out, cap, len, "Fault #%lu: pid=%u mod=%s+$%04X %s\n",
+                       (unsigned long)k->last_fault_seq,
+                       (unsigned)k->last_fault_pid,
+                       k->last_fault_mod,
+                       (unsigned)((uint16_t)(k->last_fault_pc - k->last_fault_mod_base)),
+                       rsn);
+        } else {
+            out_append(out, cap, len, "Fault #%lu: pid=%u mod=? %s\n",
+                       (unsigned long)k->last_fault_seq,
+                       (unsigned)k->last_fault_pid,
+                       rsn);
+        }
         out_append(out, cap, len, "PC=$%04X addr=$%04X S=$%04X U=$%04X X=$%04X Y=$%04X DP=$%02X\n",
                    (unsigned)k->last_fault_pc, (unsigned)k->last_fault_addr,
                    (unsigned)k->last_fault_s, (unsigned)k->last_fault_u,

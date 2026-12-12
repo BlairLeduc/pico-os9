@@ -18,7 +18,9 @@ typedef enum {
 
 typedef struct {
     volatile uint32_t     secs;          /* local seconds since 2000-01-01 00:00:00 */
-    volatile int16_t      tz_offset_min; /* signed minutes from UTC (RTC_SHELL)     */
+    volatile uint64_t     pub_us;        /* time_us_64() when `secs` was published  */
+    volatile uint32_t     pub_seq;       /* seqlock: even = stable, odd = updating  */
+    volatile int16_t      tz_offset_min; /* signed minutes from UTC                 */
     volatile rtc_source_t source;
     volatile uint32_t     reads;
     volatile uint32_t     writes;
@@ -33,6 +35,10 @@ extern host_clock_t g_clock;
  * (applying `fallback_tz_min` minutes from UTC to convert DS3231 UTC -> local). */
 rtc_source_t rtc_init(int16_t fallback_tz_min);
 void         rtc_poll(void);
+
+/* Core 0 safe read: extrapolates `g_clock.secs` forward using `time_us_64()`
+ * so resync after any stall never falls behind even before `rtc_poll()` runs. */
+uint32_t     rtc_now_secs(void);
 
 /* Request DS3231/clock write from Core 0 (F$STime); serviced by Core 1. */
 void         rtc_request_set_secs(uint32_t secs);

@@ -2187,13 +2187,44 @@ void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
     }
 }
 
+void os9_win_on_proc_chain(os9_win_mgr_t *mgr, uint8_t pid) {
+    if (mgr == NULL || pid == 0u) return;
+    mgr_lock(mgr);
+    bool changed = false;
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        os9_win_t *w = &mgr->wins[i];
+        if (w->ascrn_owner == pid && w->ascrn_active != 0u) {
+            w->ascrn_active = 0u;
+            if (i == mgr->active_win) {
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        mgr->panel_dirty  = true;
+        mgr->status_dirty = true;
+    }
+    mgr_unlock(mgr);
+}
+
     /* Map mouse (x, y) into panel coordinates (0..319, 0..319) matching the
      * exact renderer Y offset (M7: w->gfx.y_offset / centered text y_off). */
 static void mouse_to_panel(const os9_win_mgr_t *mgr, const os9_win_t *w,
                            uint16_t *out_px, uint16_t *out_py) {
+    uint16_t px, py;
+    if (w->ascrn_active > 0u && w->ascrn_active <= OS9_MAX_ASCRNS &&
+        w->ascrns[w->ascrn_active - 1u].in_use) {
+        /* Active SS.AScrn direct screen uses 320x192 viewport at ascrn_y_offset() (L5). */
+        px = (uint16_t)(mgr->mouse.x >> 1);
+        if (px >= OS9_PANEL_W) px = OS9_PANEL_W - 1u;
+        py = (uint16_t)(ascrn_y_offset(mgr) + mgr->mouse.y);
+        if (py >= OS9_PANEL_H) py = OS9_PANEL_H - 1u;
+        *out_px = px;
+        *out_py = py;
+        return;
+    }
     const os9_sty_info_t *info = os9_sty_lookup(w->sty);
     bool is_native = (info != NULL && info->is_native);
-    uint16_t px, py;
     if (is_native) {
         px = (mgr->mouse.x < OS9_PANEL_W) ? mgr->mouse.x : (OS9_PANEL_W - 1u);
         py = (mgr->mouse.y < OS9_PANEL_H) ? mgr->mouse.y : (OS9_PANEL_H - 1u);
@@ -2563,7 +2594,7 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
         w->ascrns[w->ascrn_active - 1u].in_use) {
         /* Direct-mapped SS.AScrn memory is written directly by the guest CPU
          * without OS-9 write calls, so mark the 192-line viewport bands dirty
-         * each frame tick for live ~50-60 FPS DMA refresh on Core 1. */
+         * each frame tick for live DMA refresh on Core 1 (~29 FPS at 208 rows). */
         uint16_t y0 = ascrn_y_offset(mgr);
         uint16_t y1 = (uint16_t)(y0 + 191u);
         if (y1 >= OS9_PANEL_H) y1 = OS9_PANEL_H - 1u;

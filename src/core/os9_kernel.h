@@ -100,6 +100,7 @@ typedef struct {
                        os9_proc_t *child, void *ctx);
 
     /* Close all open paths on F$Exit. */
+    void (*on_chain_io)(struct os9_kernel_s *k, os9_proc_t *p, void *ctx);
     void (*on_exit_io)(struct os9_kernel_s *k, os9_proc_t *p, void *ctx);
 
     /* Abort any in-flight blocking I/O when `p` is woken by a signal/kill. */

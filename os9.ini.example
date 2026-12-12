@@ -44,6 +44,10 @@ ramdisk = preserve
 # At 300 MHz, 6809 runs at ~9.35-11.46 MHz and /r0 reaches ~5.2 MB/s write.
 clock_mhz = 150
 
+# Optional VM cycle speed limiter: max (default, unthrottled), 3.58, 1.79 (coco),
+# 0.89, or an explicit rate in kHz (100..20000). Useful for timing-sensitive games.
+# vm_speed = max
+
 # Initial LCD backlight (16..240) and keyboard backlight (0..240), or "default"
 # to keep the PicoCalc southbridge MCU power-on setting.
 # lcd_bkl = 160

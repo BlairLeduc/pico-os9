@@ -345,6 +345,39 @@ static int test_real_nitros9_m8_suite(void) {
     };
     os9_pcalc_init(pc, k, io, wm, d_ptrs, &pc_ops);
     M8_CHECK(os9_pcalc_install_modules(k));
+    M8_CHECK(os9_io_install_dev_descriptors(io, k));
+
+    /* M3 check: toggling status bar updates /term PAG from 31 -> 32, and a
+     * subsequent open of /term must NOT revert PAG back to 31 from the boot
+     * descriptor; meanwhile an xmode-style edit to desc_opts[PAG] must apply. */
+    {
+        os9_win_t *w0 = os9_win_get(wm, 0u);
+        M8_CHECK(w0 != NULL && w0->scf.default_opts[OS9_SCF_PAG] == 31u);
+        os9_win_set_status_bar(wm, false);
+        M8_CHECK(w0->scf.default_opts[OS9_SCF_PAG] == 32u);
+        int term_dev = io->win_dev_idx[0];
+        M8_CHECK(term_dev >= 0 && io->devs[term_dev].desc_opts != NULL);
+        /* Re-opening /term via a temp process path preserves PAG=32. */
+        uint8_t tmp_pid = 0u;
+        int sh_m = OS9_MOD_INVALID;
+        M8_CHECK(os9_io_load_module_file(io, k, "/h0/cmds/shell", &sh_m) == OS9_E_OK);
+        uint8_t perr = OS9_E_OK;
+        tmp_pid = os9_kernel_spawn(k, "Shell", 0u, 0u, "\r", 1u, &perr);
+        M8_CHECK(tmp_pid != 0u);
+        M8_CHECK(os9_io_init_proc(io, k, tmp_pid, "/term", "/h0", "/h0/cmds") == OS9_E_OK);
+        M8_CHECK(w0->scf.default_opts[OS9_SCF_PAG] == 32u);
+        /* Simulate xmode editing desc_opts[PAG] = 24 -> takes effect on next open. */
+        io->devs[term_dev].desc_opts[OS9_SCF_PAG] = 24u;
+        M8_CHECK(os9_io_init_proc(io, k, tmp_pid, "/term", "/h0", "/h0/cmds") == OS9_E_OK);
+        M8_CHECK(w0->scf.default_opts[OS9_SCF_PAG] == 24u);
+        /* Clean up temp proc and restore status bar ON (PAG=31). */
+        os9_proc_t *tp = os9_kernel_find_proc(k, tmp_pid);
+        if (tp != NULL) {
+            tp->state = OS9_PROC_FREE;
+        }
+        os9_win_set_status_bar(wm, true);
+        M8_CHECK(w0->scf.default_opts[OS9_SCF_PAG] == 31u);
+    }
 
     int sh_mod = OS9_MOD_INVALID;
     M8_CHECK(os9_io_load_module_file(io, k, "/h0/cmds/shell", &sh_mod) == OS9_E_OK);
@@ -436,6 +469,7 @@ static int test_real_nitros9_m8_suite(void) {
         "chx /h0/cmds\n"
         "mount -u /d0\n"
         "pcalc\n"
+        "pcalc -?\n"
         "pcalc bkl 300\n"
         "pcalc mode 80\n"
         "pcalc bar off\n"
@@ -451,6 +485,8 @@ static int test_real_nitros9_m8_suite(void) {
         "/h0/cmds/format /d1 r n=\"WORKDISK\"\n"
         "makdir /d1/myproj\n"
         "dir /d1\n"
+        "mount -u /d1\n"
+        "mount /d1 /os9/bad.dsk\n"
         "mount -u /d1\n"
         /* 2. Native OS-9 asm + execute */
         "build hi.a\n"
@@ -551,6 +587,11 @@ static int test_real_nitros9_m8_suite(void) {
     M8_CHECK(strstr(snk->buf, "[RAW]") != NULL);
     M8_CHECK(strstr(snk->buf, "myproj") != NULL);
     M8_CHECK(strstr(snk->buf, "Unmounted /d1") != NULL);
+    /* M5 check: pcalc -? is not truncated (contains speed, mkdisk, and final line). */
+    M8_CHECK(strstr(snk->buf, "mkdisk <path>") != NULL);
+    M8_CHECK(strstr(snk->buf, "save | bench | fault") != NULL);
+    /* L9 check: read-only raw mount reports RO, raw (not "run format"). */
+    M8_CHECK(strstr(snk->buf, "(4KB, RO, raw)") != NULL);
 
     /* Verify asm + rename + edit + disasm */
     M8_CHECK(strstr(snk->buf, "00000 error(s)") != NULL);
