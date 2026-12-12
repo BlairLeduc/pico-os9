@@ -510,7 +510,14 @@ Implements full OS-9 Level 2 RBF semantics over 256-byte logical sectors
   OS-9 `format`, `dcheck`, `free`, and `backup` work directly on both
   `/r0` and SD-backed `.dsk`/`.vhd` images!
 - Write-through sector cache in SRAM (64 × 256 B = 16 KB) with explicit
-  flush on `I$Close` and unmount so powering off never corrupts images.
+  flush on `I$Close`, unmount and clean reboot. Directories, the
+  allocation bitmap and raw `@` writes always go straight to the device.
+  Each open file may hold back its one partly written data sector and its
+  FD until the sector fills, the path moves to another sector, or a path
+  on the volume closes; cutting the power with a file open can therefore
+  lose up to its last partial sector (< 256 bytes). Without this, Multi-Vue
+  `Control` saving its 3,392-byte `env.file` one byte at a time cost 6,798
+  device writes (host count, 2026-12-12).
 
 ### 5.3 Carrier PSRAM RAM Disk (`/r0`)
 

@@ -602,10 +602,9 @@ static void init_os9_clock_from_rtc(os9_kernel_t *k) {
 
 static void flush_all_rbf_vols(void) {
     for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
-        if (s_rbf_vols[i].mounted && s_rbf_vols[i].dev.flush != NULL) {
-            s_rbf_vols[i].dev.flush(s_rbf_vols[i].dev.ctx);
-        }
+        (void)os9_rbf_cache_flush_vol(&s_rbf_vols[i]);
     }
+    (void)os9_rbf_cache_flush_vol(&s_r0_vol); /* survives a soft reboot */
 }
 
 static void trigger_clean_reboot(void) {

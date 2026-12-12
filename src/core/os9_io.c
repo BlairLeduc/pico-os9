@@ -315,10 +315,13 @@ static void pump_pipe_waiters(os9_io_t *io, os9_kernel_t *k, os9_pipe_t *pipe) {
 
 /* ---- Close System Path ------------------------------------------------ */
 
-static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
-                           uint8_t pid) {
+/* The path is always released; the result reports deferred data that could not
+ * be written. */
+static uint8_t close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
+                              uint8_t pid) {
+    uint8_t err = OS9_E_OK;
     if (pd == NULL || !pd->in_use) {
-        return;
+        return err;
     }
     os9_pipe_t *wake_pipe = NULL;
 
@@ -334,9 +337,9 @@ static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
     }
     if (pd->refcount == 0u) {
         if (pd->dt_type == OS9_DT_RBF) {
-            (void)os9_rbf_close(&pd->u.rbf, k ? &k->time : NULL);
+            err = os9_rbf_close(&pd->u.rbf, k ? &k->time : NULL);
         } else if (pd->dt_type == OS9_DT_PCF) {
-            (void)os9_pcf_close(&pd->u.pcf);
+            err = os9_pcf_close(&pd->u.pcf);
         } else if (pd->dt_type == OS9_DT_SCF && pd->u.scf.dev != NULL &&
                    pd->u.scf.dev->on_close != NULL) {
             pd->u.scf.dev->on_close(pd->u.scf.dev->drv_ctx);
@@ -347,6 +350,7 @@ static void close_sys_path(os9_io_t *io, os9_kernel_t *k, os9_path_t *pd,
     if (wake_pipe != NULL && k != NULL) {
         pump_pipe_waiters(io, k, wake_pipe);
     }
+    return err;
 }
 
 /* ---- OS-9 Device Descriptor Module Synthesis (mdir / xmode) ----------- */
@@ -745,7 +749,11 @@ static void io_close(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p) {
         return;
     }
     p->paths[local_id] = 0u;
-    close_sys_path(io, k, pd, p->pid);
+    uint8_t err = close_sys_path(io, k, pd, p->pid);
+    if (err != OS9_E_OK) {
+        os9_sys_err(p, err);
+        return;
+    }
     os9_sys_ok(p);
 }
 
@@ -1567,7 +1575,7 @@ static void hook_on_exit_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
         if (sys_id != 0u) {
             p->paths[i] = 0u;
             os9_path_t *pd = get_sys_path(io, sys_id);
-            close_sys_path(io, k, pd, p->pid);
+            (void)close_sys_path(io, k, pd, p->pid);
         }
     }
     if (io->win_mgr != NULL) {
