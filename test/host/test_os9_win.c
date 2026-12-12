@@ -784,15 +784,24 @@ static int test_ascrn_montr_joy_unit(void) {
         wm->kernel = NULL;
         free(k);
 
-        /* Dialog overlay: OWSet(1, 5, 5, 30, 12, 0, 3) + SS.WnSet(WT.DBox) shrinks CWArea. */
-        const uint8_t ow_dlg[] = { 0x1Bu, 0x22u, 1u, 5u, 5u, 30u, 12u, 0u, 3u };
+        /* Dialog overlay: OWSet(1, 5, 5, 14, 6, 2, 3) + SS.WnSet(WT.DBox) shrinks CWArea. */
+        const uint8_t font6x8[] = { 0x1Bu, 0x3Au, 0xC8u, 0x02u };
+        for (size_t i = 0; i < sizeof(font6x8); i++) {
+            CHECK(os9_win_put_byte(w0, p1, font6x8[i]) == OS9_E_OK, "Font C8:02");
+        }
+        const uint8_t ow_dlg[] = { 0x1Bu, 0x22u, 1u, 5u, 5u, 14u, 6u, 2u, 3u };
         for (size_t i = 0; i < sizeof(ow_dlg); i++) {
             CHECK(os9_win_put_byte(w0, p1, ow_dlg[i]) == OS9_E_OK, "OWSet dialog");
         }
         p1->vm.cpu.y = OS9_WT_DBOX;
         CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet DBox");
-        CHECK(w0->cw_x == 6u && w0->cw_y == 6u && w0->cw_w == 28u && w0->cw_h == 10u,
+        CHECK(w0->cw_x == 6u && w0->cw_y == 6u && w0->cw_w == 12u && w0->cw_h == 4u,
               "DBox shrinks working area inside border");
+        const char *msg = " Are you sure?";
+        for (size_t i = 0; msg[i] != '\0'; i++) {
+            CHECK(os9_win_put_byte(w0, p1, (uint8_t)msg[i]) == OS9_E_OK, "dialog text");
+        }
+        CHECK(w0->gfx_cy == 0u && w0->gfx_cx == 14u, "Fnt.S6x8 fits 14 chars in 96px without wrap");
         const uint8_t ow_end[] = { 0x1Bu, 0x23u };
         for (size_t i = 0; i < sizeof(ow_end); i++) {
             CHECK(os9_win_put_byte(w0, p1, ow_end[i]) == OS9_E_OK, "OWEnd dialog");

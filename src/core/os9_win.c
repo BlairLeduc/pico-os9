@@ -358,20 +358,47 @@ static void gfx_text_newline(os9_win_t *w) {
     }
 }
 
+static const os9_font_t *gfx_active_font(const os9_win_t *w) {
+    /* OS-9 Grp.Font ($C8) Buf 2 = Fnt.S6x8 (6x8 small font used by Multi-Vue). */
+    if (w->font_grp == 0xC8u && w->font_buf == 0x02u) {
+        return &os9_font_6x10;
+    }
+    return &os9_font_8x10;
+}
+
+static uint8_t gfx_text_cols(const os9_win_t *w) {
+    const os9_font_t *f = gfx_active_font(w);
+    uint16_t clip_w = (w->gfx.clip_x1 > w->gfx.clip_x0)
+                          ? (uint16_t)(w->gfx.clip_x1 - w->gfx.clip_x0)
+                          : 0u;
+    uint16_t cols = (f->width > 0u) ? (uint16_t)(clip_w / f->width) : (uint16_t)w->cw_w;
+    if (cols == 0u) cols = 1u;
+    if (cols > 255u) cols = 255u;
+    return (uint8_t)cols;
+}
+
 static void gfx_put_printable(os9_win_t *w, uint8_t ch) {
     const os9_sty_info_t *info = os9_sty_lookup(w->sty);
-    uint8_t cell_w = info ? info->cell_w : 8u;
+    const os9_font_t     *f    = gfx_active_font(w);
+    uint8_t cell_w = f->width;
     uint8_t cell_h = info ? info->cell_h : 8u;
+    uint8_t cols   = gfx_text_cols(w);
     int32_t px = (int32_t)w->gfx.clip_x0 + (int32_t)w->gfx_cx * cell_w;
     int32_t py = (int32_t)w->gfx.clip_y0 + (int32_t)w->gfx_cy * cell_h;
 
     uint16_t fg = w->text.reverse ? active_bg_color(w) : active_fg_color(w);
     uint16_t bg = w->text.reverse ? active_fg_color(w) : active_bg_color(w);
 
-    os9_gfx_draw_char(&w->gfx, px, py, &os9_font_8x10, ch, fg, bg,
+    uint16_t saved_y1 = w->gfx.clip_y1;
+    uint16_t row_y1   = (uint16_t)(py + cell_h);
+    if (row_y1 < w->gfx.clip_y1) {
+        w->gfx.clip_y1 = row_y1;
+    }
+    os9_gfx_draw_char(&w->gfx, px, py, f, ch, fg, bg,
                       w->tchar_opaque, w->bold, w->text.underline);
+    w->gfx.clip_y1 = saved_y1;
 
-    if ((uint8_t)(w->gfx_cx + 1u) < w->cw_w) {
+    if ((uint8_t)(w->gfx_cx + 1u) < cols) {
         w->gfx_cx++;
     } else {
         gfx_text_newline(w);
@@ -380,8 +407,9 @@ static void gfx_put_printable(os9_win_t *w, uint8_t ch) {
 
 static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
     const os9_sty_info_t *info = os9_sty_lookup(w->sty);
-    uint8_t cell_w = info ? info->cell_w : 8u;
+    uint8_t cell_w = gfx_active_font(w)->width;
     uint8_t cell_h = info ? info->cell_h : 8u;
+    uint8_t cols   = gfx_text_cols(w);
 
     switch (ch) {
     case 0x01u: /* Home */
@@ -406,7 +434,7 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
                     active_bg_color(w), OS9_LSET_NONE);
         break;
     case 0x06u: /* CurRgt */
-        if ((uint8_t)(w->gfx_cx + 1u) < w->cw_w) {
+        if ((uint8_t)(w->gfx_cx + 1u) < cols) {
             w->gfx_cx++;
         } else {
             gfx_text_newline(w);
@@ -1116,7 +1144,8 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
         w->esc_state = WESC_IDLE;
         auto_define_if_needed(w);
         if (w->is_gfx) {
-            w->gfx_cx = (col < w->cw_w) ? col : (uint8_t)(w->cw_w - 1u);
+            uint8_t cols = gfx_text_cols(w);
+            w->gfx_cx = (col < cols) ? col : (uint8_t)(cols - 1u);
             w->gfx_cy = (row < w->cw_h) ? row : (uint8_t)(w->cw_h - 1u);
         } else {
             os9_cfb_goto(&w->text, col, row);
