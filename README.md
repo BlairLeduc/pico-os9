@@ -187,7 +187,7 @@ tools/board-run.sh    # build, flash over the Debug Probe, and check the boot lo
 
 ### Host tests and CLI
 
-The kernel (`src/core/`) builds on macOS and Linux with no Pico SDK header and no `malloc`. Its tests boot real NitrOS-9 3.3.0 on both CPUs, and hold the two CPUs to [XRoar](https://www.6809.org.uk/xroar/)'s instruction by instruction.
+The kernel (`src/core/`) builds on macOS and Linux with no Pico SDK header and no `malloc`. Its tests boot real NitrOS-9 3.3.0 on both CPUs, and hold the two CPUs to [XRoar](https://www.6809.org.uk/xroar/)'s instruction by instruction. What windows draw is held to recordings of real NitrOS-9, made with `tools/record-gfx.py`.
 
 ```bash
 tools/test.sh fm_rbf        # only the tests whose name matches

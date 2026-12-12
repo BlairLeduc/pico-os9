@@ -263,6 +263,7 @@ static void scroll_up(os9_console_fb_t *fb) {
     clear_cw_row(fb, (uint8_t)(y1 - 1u), fb->cw_x);
 }
 
+/* Neither moves the cursor, not even to column 0 (grfdrv.asm L1291, L12C5). */
 void os9_cfb_insert_line(os9_console_fb_t *fb) {
     uint8_t y1 = cw_bottom(fb);
     if (fb->cy < fb->cw_y || fb->cy >= y1) return;
@@ -270,7 +271,6 @@ void os9_cfb_insert_line(os9_console_fb_t *fb) {
         copy_cw_row(fb, r, (uint8_t)(r - 1u));
     }
     clear_cw_row(fb, fb->cy, fb->cw_x);
-    fb->cx = fb->cw_x;
 }
 
 void os9_cfb_delete_line(os9_console_fb_t *fb) {
@@ -280,7 +280,31 @@ void os9_cfb_delete_line(os9_console_fb_t *fb) {
         copy_cw_row(fb, r, (uint8_t)(r + 1u));
     }
     clear_cw_row(fb, (uint8_t)(y1 - 1u), fb->cw_x);
-    fb->cx = fb->cw_x;
+}
+
+void os9_cfb_save_rect(const os9_console_fb_t *fb, uint8_t x, uint8_t y,
+                       uint8_t w, uint8_t h, uint8_t *out) {
+    for (unsigned r = y; r < (unsigned)y + h; r++) {
+        for (unsigned c = x; c < (unsigned)x + w; c++, out += 3) {
+            bool on = r < fb->rows && c < fb->cols;
+            out[0] = on ? fb->ch[r][c] : (uint8_t)' ';
+            out[1] = on ? fb->attr[r][c] : 0u;
+            out[2] = on && get_ul(fb, (uint8_t)r, (uint8_t)c);
+        }
+    }
+}
+
+void os9_cfb_restore_rect(os9_console_fb_t *fb, uint8_t x, uint8_t y,
+                          uint8_t w, uint8_t h, const uint8_t *in) {
+    for (unsigned r = y; r < (unsigned)y + h; r++) {
+        for (unsigned c = x; c < (unsigned)x + w; c++, in += 3) {
+            if (r >= fb->rows || c >= fb->cols) continue;
+            fb->ch[r][c]   = in[0];
+            fb->attr[r][c] = in[1];
+            set_ul(fb, (uint8_t)r, (uint8_t)c, in[2] != 0u);
+        }
+        if (r < fb->rows) mark_row(fb, (uint8_t)r);
+    }
 }
 
 static void newline(os9_console_fb_t *fb) {
@@ -377,8 +401,7 @@ void os9_cfb_ctrl(os9_console_fb_t *fb, uint8_t ch) {
     case 0x01u: /* Home cursor */
         os9_cfb_goto(fb, 0u, 0u);
         break;
-    case 0x03u: /* Erase current line and return to col 0 of working area */
-        fb->cx = fb->cw_x;
+    case 0x03u: /* Erase current line; the cursor stays (grfdrv.asm L1352) */
         clear_cw_row(fb, fb->cy, fb->cw_x);
         break;
     case 0x04u: /* Erase to end of line */

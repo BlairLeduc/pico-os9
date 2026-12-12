@@ -17,6 +17,10 @@ runs from the owner's own images on the SD card. The numbers in
 `src/core/os9_defs.h` are the published ABI, checked against NitrOS-9's
 `defs/` (`docs/design.md` §8).
 
+`test/host/gfx/*.gfx` are this project's own test writes and the screen
+memory NitrOS-9 left after them, recorded by `tools/record-gfx.py`. They hold
+no NitrOS-9 file; the fonts and patterns are read from the fetched disk.
+
 ## Pico SDK import script — Raspberry Pi
 
 `cmake/pico_sdk_import.cmake` is the Raspberry Pi Pico SDK's own

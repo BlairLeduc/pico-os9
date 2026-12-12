@@ -110,8 +110,9 @@ void os9_gfx_arc(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
                  uint16_t color, uint8_t logic);
 void os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy, uint16_t color);
 
-/* Scroll clip region vertically by `dy` pixels (up), filling bottom with `bg`. */
-void os9_gfx_scroll_clip_up(os9_gfx_surface_t *s, uint16_t dy, uint16_t bg);
+/* Scroll the clip region from line `y0` down by `dy` pixels, or up if `dy` is
+ * negative, filling the lines that leaves with `bg`. */
+void os9_gfx_scroll_clip(os9_gfx_surface_t *s, uint16_t y0, int16_t dy, uint16_t bg);
 
 /* Draw a character glyph onto a graphics surface at surface-absolute (px, py). */
 void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,

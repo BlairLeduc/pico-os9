@@ -4,6 +4,53 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The window driver compared with real NitrOS-9
+
+2026-12-12, on the host only; **not yet checked on the PicoCalc**. The same
+writes were run on NitrOS-9 3.3.0 in XRoar and on pico-os9, and the error
+codes and screen memory compared byte for byte. Each fix was also compared
+with EOU's drivers (`VTIO`, `CoWin`, `GrfDrv`).
+
+`tools/record-gfx.py` records cases from XRoar into `test/host/gfx/`, and
+`test_gfx_oracle` replays them, so CI needs neither XRoar's ROMs nor a CoCo.
+27 cases match. 5 are known gaps, which the test requires to go on failing
+until their entry is taken out.
+
+**Fixed:**
+
+- `OWEnd` in a text window put nothing back, so menus and pop-ups stayed on
+  the screen. An `OWSet` that cannot save now fails, as `GrfDrv`'s does.
+- `TCharSw` was reversed: transparent text drew a box, and solid text did not.
+- Insert and delete line did nothing in graphics windows.
+- Arcs drew the half that should be left out.
+- Circles were twice as high as they should be with scaling off, and wrong in
+  a small working area. Circles, ellipses and scaled coordinates now follow
+  `GrfDrv`'s arithmetic to the pixel.
+- Erase line moved the cursor to column 0, as insert and delete line did in
+  text windows. `CurXY` off a text window went to its edge, and is now ignored.
+- Found on the way: the status bar toggled under a text overlay left the
+  window the wrong size when the overlay closed.
+
+14 planted bugs each failed a test. A fifteenth, in a bound that no window
+command can reach, did not.
+
+**Still open**, the first five as the test's known gaps:
+
+- Windows cannot share a screen: each has one to itself, so a split screen
+  shows one window. `DWSet` over another window should be error 195.
+- `PSet` patterns are misread on 4- and 16-colour screens, and only bars use
+  them.
+- Coordinates off the window should be error 189 and draw nothing.
+- Diagonal lines take a different path, and are thinner.
+- Text windows do not keep the blink attribute.
+- The graphics pointer a program selects (`GCSet`, `PutGC`) is not drawn, nor
+  is a text cursor in graphics windows.
+- `F$MapBlk` and `F$ClrBlk` are missing, and `SS.ScInf` is wrong for text
+  windows.
+- Overlays nest 4 deep; GrfDrv took 7.
+- Characters `$80`-`$FF` differ, unknown escapes return no error, and
+  CoVDG-style windows are not there.
+
 ## Get/Put buffers share blocks (`gshell` text fault)
 
 2026-12-12. Opening `/dd`, `GAMES`, `LEVEL2`, `ARCADE` in EOU's `gshell`

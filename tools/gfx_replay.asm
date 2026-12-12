@@ -1,0 +1,207 @@
+* gfx_replay.asm — run on real NitrOS-9 by tools/record-gfx.py: replay the
+* records of /d1/in on windows, and log what each did to /d1/out.
+*
+* A record is op, length (2), payload:
+*   1 write payload                    logs W, error
+*   2 I$GetStt: code, X (2), Y (2)     logs S, error, D, X, Y
+*   4 dump: byte count (2)             logs D, error, then the screen's bytes
+*   5 open: slot, path                 logs O, error
+*   6 close: slot                      logs O, error
+*   7 use the window in slot           logs nothing
+*   8 note where this window's screen starts, for op 4; logs nothing
+* Each log entry is 8 bytes.
+I$Create equ    $83
+I$Open  equ     $84
+I$Read  equ     $89
+I$Write equ     $8A
+I$GetStt equ    $8D
+I$Close equ     $8F
+F$Exit  equ     $06
+F$MapBlk equ    $4F
+F$ClrBlk equ    $50
+SS.ScInf equ    $8F
+
+        org     0
+inp     rmb     1
+outp    rmb     1
+cur     rmb     1
+slots   rmb     8
+op      rmb     1
+len     rmb     2
+nblk    rmb     1
+mapu    rmb     2
+orgn    rmb     2
+log     rmb     8
+buf     rmb     2600
+stk     rmb     250
+size    equ     .
+
+        mod     eom,name,$11,$81,start,size
+name    fcs     /gfx_replay/
+inf     fcc     "/d1/in"
+        fcb     $0D
+ouf     fcc     "/d1/out"
+        fcb     $0D
+
+start   clra
+        clrb
+        std     orgn
+        leax    inf,pcr
+        lda     #1
+        os9     I$Open
+        lbcs    die
+        sta     inp
+        leax    ouf,pcr
+        lda     #2
+        ldb     #$1B
+        os9     I$Create
+        lbcs    die
+        sta     outp
+
+loop    lda     inp
+        leax    op,u
+        ldy     #3
+        os9     I$Read
+        bcs     done
+        ldy     len
+        beq     nopay
+        lda     inp
+        leax    buf,u
+        os9     I$Read
+nopay   lda     op
+        cmpa    #1
+        beq     dowr
+        cmpa    #2
+        beq     dogs
+        cmpa    #4
+        lbeq    dodump
+        cmpa    #5
+        beq     doopen
+        cmpa    #6
+        lbeq    doclos
+        cmpa    #7
+        lbeq    dosel
+        cmpa    #8
+        lbeq    doorg
+done    lda     outp
+        os9     I$Close
+        clrb
+die     os9     F$Exit
+
+* Carry and B from the last call into the log, then A as its kind.
+seterr  bcs     se1
+        clrb
+se1     stb     log+1,u
+        rts
+wlog    sta     log,u
+        lda     outp
+        leax    log,u
+        ldy     #8
+        os9     I$Write
+        rts
+
+dowr    lda     cur
+        ldy     len
+        leax    buf,u
+        os9     I$Write
+        bsr     seterr
+        lda     #'W
+        bsr     wlog
+        bra     loop
+
+dogs    ldy     buf+3
+        ldx     buf+1
+        lda     cur
+        ldb     buf
+        pshs    u
+        os9     I$GetStt
+        puls    u
+        pshs    cc,d
+        std     log+2
+        stx     log+4
+        sty     log+6
+        puls    cc,d
+        bsr     seterr
+        lda     #'S
+        bsr     wlog
+        lbra    loop
+
+doopen  lda     buf
+        pshs    a
+        leax    buf+1,u
+        lda     #3
+        os9     I$Open
+        pshs    cc
+        sta     cur
+        puls    cc
+        bsr     seterr
+        puls    b
+        leax    slots,u
+        lda     cur
+        sta     b,x
+opl     lda     #'O
+        bsr     wlog
+        lbra    loop
+
+doclos  ldb     buf
+        leax    slots,u
+        lda     b,x
+        os9     I$Close
+        bsr     seterr
+        bra     opl
+
+dosel   ldb     buf
+        leax    slots,u
+        lda     b,x
+        sta     cur
+        lbra    loop
+
+doorg   lda     cur
+        ldb     #SS.ScInf
+        pshs    u
+        os9     I$GetStt
+        puls    u
+        stx     orgn
+        lbra    loop
+
+dodump  lda     cur
+        ldb     #SS.ScInf
+        pshs    u
+        os9     I$GetStt
+        puls    u
+        bcs     dmperr
+        sta     nblk
+        pshs    a
+        clra
+        tfr     d,x
+        puls    b
+        pshs    u
+        os9     F$MapBlk
+        tfr     u,y
+        puls    u
+        bcs     dmperr
+        sty     mapu
+        clrb
+        stb     log+1
+        lda     #'D
+        lbsr    wlog
+        ldd     mapu
+        addd    orgn
+        tfr     d,x
+        ldy     buf
+        lda     outp
+        os9     I$Write
+        ldb     nblk
+        pshs    u
+        ldu     mapu
+        os9     F$ClrBlk
+        puls    u
+        lbra    loop
+dmperr  stb     log+1
+        lda     #'D
+        lbsr    wlog
+        lbra    loop
+
+        emod
+eom     equ     *
+        end

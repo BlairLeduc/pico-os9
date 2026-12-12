@@ -62,6 +62,7 @@ set(PICO_OS9_HOST_TESTS
     test_fm_scf
     test_fm_pipe
     test_os9_win
+    test_gfx_oracle
     test_os9_m7
     test_os9_m8
     test_os9_ini
@@ -88,6 +89,13 @@ foreach(t ${PICO_OS9_HOST_TESTS})
     add_test(NAME ${t} COMMAND ${t})
     set_tests_properties(${t} PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
+
+# Its recordings, and where it draws a picture that differs.
+set(PICO_OS9_GFX_DIFF_DIR "${CMAKE_CURRENT_BINARY_DIR}/gfx_diff")
+file(MAKE_DIRECTORY "${PICO_OS9_GFX_DIFF_DIR}")
+target_compile_definitions(test_gfx_oracle PRIVATE
+    PICO_OS9_GFX_DIR="${CMAKE_CURRENT_SOURCE_DIR}/gfx"
+    PICO_OS9_GFX_DIFF_DIR="${PICO_OS9_GFX_DIFF_DIR}")
 
 # The core's rules: no SDK header, no allocation (AGENTS.md).
 add_test(NAME check_core
