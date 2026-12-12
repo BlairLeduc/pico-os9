@@ -20,7 +20,8 @@ instead, and never had the fault.
 
 **Not a fault of ours:** Rogue keeps 23 lines of map and does not check for a
 window of more than 25 rows, so the native 32-row consoles garble it after the
-inventory. It needs an 80x25 window.
+inventory. Its disk has scripts that set a 24-row window first: `make40`,
+`make80`, and `makegw` for the graphics font. All three work on the host.
 
 ## Koronis Rift stopped with error 228 on leaving the ship
 
