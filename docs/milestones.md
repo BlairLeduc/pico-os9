@@ -4,6 +4,30 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Get/Put buffers share blocks (`gshell` text fault)
+
+2026-12-12. Opening `/dd`, `GAMES`, `LEVEL2`, `ARCADE` in EOU's `gshell`
+1.27 printed icon data on the window. Reproduced and fixed on the host build
+from a copy of the owner's 128 MB VHD, then checked on the PicoCalc by the
+owner (Plus 2, the `dev` build at `aec4670`, 150 MHz): the same four folders
+draw every icon. The log's 61 s hold no fault (`sb_err=0`, `aud_late=0`,
+`log_drop=0`, stacks 2,508 and 964 of 4,096 bytes). `SS.MpGPB` was checked on
+the host only.
+
+- **Cause:** the buffer table held 128 entries, and each took a whole 8 KB
+  block. EOU's startup loads 111 buffers (fonts, patterns, pointers),
+  `gshell` 9 as it starts and two more per icon, so the fifth icon's
+  `GPLoad` returned `E$TblFul` and the data that followed it was printed.
+  The 128 buffers held about 60 KB of data, in 1 MB.
+- **Now** buffers of up to 8 KB share blocks in 32-byte units, as `GrfDrv`'s
+  do, and the table holds 512. `GrfDrv` has no such limit, only memory; a
+  group holds at most 255, so 512 is startup's 111 and one `gshell` at its
+  fullest. `SS.MpGPB` returns the buffer's address within its block.
+- A failed `GPLoad` still lets its data through, as `CoWin` does.
+- `test_os9_win` loads 400 icons and checks every byte; six planted bugs each
+  failed it. The same four folders then drew all seven icons.
+- Cost: 11 KB of SRAM in the `dev` build (RAM 265,396 to 276,664 bytes).
+
 ## The family's standards: CI, oracles and scripts
 
 2026-12-12. Checked on the host, in CI, and on the PicoCalc by the owner
@@ -15,8 +39,8 @@ other five variants, the UART1 build among them, and the 6309 trap whose
 reason is corrected below.
 
 **Open, found in the same sitting:** in `gshell`, opening `/dd`, then
-`GAMES`, `LEVEL2` and `ARCADE`, streams text onto the window. Not yet
-looked into; for a pull request of its own.
+`GAMES`, `LEVEL2` and `ARCADE`, streams text onto the window. Fixed
+since; see the entry above.
 
 - **CI** on every pull request: `shellcheck`; the host tests under gcc, and
   under clang with ASan and UBSan, a skip failing both; and all six firmware
