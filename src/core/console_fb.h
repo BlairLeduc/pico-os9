@@ -74,6 +74,16 @@ void os9_cfb_set_color(os9_console_fb_t *fb, uint8_t fg, uint8_t bg);
 void os9_cfb_goto(os9_console_fb_t *fb, uint8_t col, uint8_t row);
 void os9_cfb_insert_line(os9_console_fb_t *fb);
 void os9_cfb_delete_line(os9_console_fb_t *fb);
+/* Copy `w` x `h` cells at (x, y) out, and back: character, attribute and
+ * underline, os9_cfb_rect_bytes() of them. Cells off the screen are skipped on
+ * the way back, as it may have lost a row since to the status bar. */
+static inline uint32_t os9_cfb_rect_bytes(uint8_t w, uint8_t h) {
+    return 3u * (uint32_t)w * h;
+}
+void os9_cfb_save_rect(const os9_console_fb_t *fb, uint8_t x, uint8_t y,
+                       uint8_t w, uint8_t h, uint8_t *out);
+void os9_cfb_restore_rect(os9_console_fb_t *fb, uint8_t x, uint8_t y,
+                          uint8_t w, uint8_t h, const uint8_t *in);
 void os9_cfb_mark_all_dirty(os9_console_fb_t *fb);
 void os9_cfb_ctrl(os9_console_fb_t *fb, uint8_t ch);
 void os9_cfb_ctrl_1f(os9_console_fb_t *fb, uint8_t sub);

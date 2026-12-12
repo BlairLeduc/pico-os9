@@ -116,7 +116,7 @@ int main(void) {
     CHECK(fb.ch[5][10] == 'A' && fb.ch[5][11] == 'B' && fb.ch[5][12] == ' ' && fb.ch[5][15] == ' ',
           "$04 erase EOL failed");
     os9_cfb_put_os9(&fb, 0x03u);
-    CHECK(fb.cx == 0u && fb.ch[5][10] == ' ', "$03 erase line failed");
+    CHECK(fb.cx == 12u && fb.ch[5][10] == ' ', "$03 must erase the line and leave the cursor");
 
     /* $05 cursor off/on & $07 bell. */
     os9_cfb_put_os9(&fb, 0x05u);
@@ -134,8 +134,8 @@ int main(void) {
     os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x3Au);                            /* RevOn     */
     os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x3Cu);                            /* UndLnOn   */
     os9_cfb_put_os9(&fb, 'Z');
-    CHECK(fb.attr[5][0] == ((10u << 4) | 1u), "reverse attr mismatch: 0x%02X", fb.attr[5][0]);
-    CHECK((fb.ul[5][0] & 1u) == 1u, "underline bit not set");
+    CHECK(fb.attr[5][12] == ((10u << 4) | 1u), "reverse attr mismatch: 0x%02X", fb.attr[5][12]);
+    CHECK((fb.ul[5][1] & 0x10u) != 0u, "underline bit not set");
     os9_cfb_put_os9(&fb, 0x1Bu); os9_cfb_put_os9(&fb, 0x30u);                            /* DefColr   */
     CHECK(fb.fg == 15u && fb.bg == 0u && !fb.reverse && !fb.underline, "DefColr failed");
 

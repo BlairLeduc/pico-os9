@@ -135,23 +135,39 @@ static uint16_t active_border_rgb565(const os9_win_t *w) {
 
 /* ---- Coordinate Scaling (grfdrv.asm L1E2C + working-area origin) ------ */
 
+/* GrfDrv's arithmetic: a product's low byte is dropped, or rounds up from $CD
+ * (.8), both for the factor (L05E7) and for a coordinate (L1E3A). */
+static int32_t drop_low_byte(int32_t v) {
+    return (v >> 8) + ((v & 0xFF) >= 0xCD);
+}
+
+static int32_t scale_by(int32_t v, int32_t cells, int32_t per_cell) {
+    int32_t factor = drop_low_byte(cells * per_cell) & 0xFF;
+    return (factor == 0) ? v : drop_low_byte(v * factor); /* 0 is 256: full size */
+}
+
+static bool sty_is_native(const os9_win_t *w) {
+    const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+    return info != NULL && info->is_native;
+}
+
 static int32_t scale_x(const os9_win_t *w, int32_t vx) {
-    int32_t cw_px = (int32_t)(w->gfx.clip_x1 - w->gfx.clip_x0);
-    if (!w->scale_on || cw_px <= 0) {
-        return vx;
+    if (!w->scale_on) return vx;
+    if (!sty_is_native(w)) {
+        /* Virtual 0..639 into the working area's columns (XSclMSB). */
+        return scale_by(vx, w->cw_w, 0x0333);
     }
-    /* Map virtual 0..639 into working area width (grfdrv.asm XSclMSB). */
-    return (vx * cw_px) / 640;
+    return (vx * (int32_t)(w->gfx.clip_x1 - w->gfx.clip_x0)) / 640;
 }
 
 static int32_t scale_y(const os9_win_t *w, int32_t vy) {
-    int32_t cw_py = (int32_t)(w->gfx.clip_y1 - w->gfx.clip_y0);
-    if (!w->scale_on || cw_py <= 0) {
-        return vy;
+    if (!w->scale_on) return vy;
+    bool full25 = (w->cw_h == OS9_COCO3_MAX_ROWS);
+    if (!sty_is_native(w)) {
+        /* Virtual 0..191 into its rows, or 0..199 at a full 25 (YScl192/200). */
+        return scale_by(vy, w->cw_h, full25 ? 0x0A3E : 0x0AAB);
     }
-    /* Map virtual 0..191 into working area height (grfdrv.asm YScl192), or
-     * 0..199 when the working area is a full 25 rows (YScl200). */
-    return (vy * cw_py) / ((w->cw_h == OS9_COCO3_MAX_ROWS) ? 200 : 192);
+    return (vy * (int32_t)(w->gfx.clip_y1 - w->gfx.clip_y0)) / (full25 ? 200 : 192);
 }
 
 static int32_t to_surf_x(const os9_win_t *w, int32_t vx) {
@@ -162,13 +178,11 @@ static int32_t to_surf_y(const os9_win_t *w, int32_t vy) {
     return (int32_t)w->gfx.clip_y0 + scale_y(w, vy);
 }
 
+/* A circle's height is half its radius, then scaled as any Y is, on 320-wide
+ * screens too and with scaling off (grfdrv.asm L1856). The native modes' pixels
+ * are square. */
 static int32_t scale_circle_ry(const os9_win_t *w, int32_t r) {
-    int32_t rx = scale_x(w, r);
-    if (w->sty == OS9_STY_GFX_640_2 || w->sty == OS9_STY_GFX_640_4) {
-        /* 640x192 pixels are ~2:1 tall relative to width. */
-        return rx / 2;
-    }
-    return rx;
+    return sty_is_native(w) ? scale_x(w, r) : scale_y(w, r / 2);
 }
 
 static int16_t be_s16(const uint8_t *p) {
@@ -255,7 +269,10 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
 
     /* Release any previous graphics surface & overlays. */
     os9_gfx_surface_free(&w->gfx, w->mgr->mem);
-    w->overlay_depth = 0u;
+    while (w->overlay_depth > 0u) {
+        const os9_win_overlay_t *ov = &w->overlays[--w->overlay_depth];
+        os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
+    }
 
     if (info->is_gfx) {
         if (!os9_gfx_surface_alloc(&w->gfx, w->mgr->mem, sty, max_rows)) {
@@ -501,7 +518,7 @@ static void gfx_text_newline(os9_win_t *w) {
     if ((uint8_t)(w->gfx_cy + 1u) < w->cw_h) {
         w->gfx_cy++;
     } else {
-        os9_gfx_scroll_clip_up(&w->gfx, ch, active_bg_color(w));
+        os9_gfx_scroll_clip(&w->gfx, 0u, (int16_t)-(int16_t)ch, active_bg_color(w));
     }
 }
 
@@ -567,8 +584,7 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
         w->gfx_px = 0u;
         w->gfx_cy = 0u;
         break;
-    case 0x03u: /* ErLine */
-        w->gfx_px = 0u;
+    case 0x03u: /* ErLine: the cursor stays (grfdrv.asm L1352) */
         os9_gfx_bar(&w->gfx,
                     (int32_t)w->gfx.clip_x0,
                     (int32_t)w->gfx.clip_y0 + (int32_t)w->gfx_cy * cell_h,
@@ -602,7 +618,7 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
         if ((uint8_t)(w->gfx_cy + 1u) < w->cw_h) {
             w->gfx_cy++;
         } else {
-            os9_gfx_scroll_clip_up(&w->gfx, cell_h, active_bg_color(w));
+            os9_gfx_scroll_clip(&w->gfx, 0u, (int16_t)-(int16_t)cell_h, active_bg_color(w));
         }
         break;
     case 0x0Bu: /* ErEOScrn */
@@ -627,6 +643,15 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
     default:
         break;
     }
+}
+
+/* $1F $30 / $31: insert or delete a line at the cursor, which stays where it
+ * is (grfdrv.asm L1291, L12C5). */
+static void gfx_insdel_line(os9_win_t *w, bool insert) {
+    const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+    int16_t cell_h = (int16_t)(info ? info->cell_h : 8u);
+    os9_gfx_scroll_clip(&w->gfx, (uint16_t)(w->gfx.clip_y0 + w->gfx_cy * cell_h),
+                        insert ? cell_h : (int16_t)-cell_h, active_bg_color(w));
 }
 
 /* ---- WindInt / GrfDrv $1B Escape Execution ---------------------------- */
@@ -730,19 +755,32 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->mv_nmenus    = w->mv_nmenus;
     memcpy(ov->mv_menus, w->mv_menus, sizeof(w->mv_menus));
 
-    if (ov->saved && w->is_gfx && w->gfx.allocated) {
-        /* Save underlying graphics rectangle in internal overlay group 0xFE. */
-        const os9_sty_info_t *info = os9_sty_lookup(w->sty);
-        uint8_t cw = info ? info->cell_w : 8u;
-        uint8_t ch = info ? info->cell_h : 8u;
+    if (ov->saved) {
+        /* What is underneath goes in a buffer of the internal group 0xFE. Without
+         * room for it there is no overlay (grfdrv.asm L046A). */
+        uint8_t err;
         ov->save_grp = 0xFEu;
         ov->save_buf = (uint8_t)(w->win_id * OS9_MAX_OVERLAYS + w->overlay_depth + 1u);
-        if (os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
-                          ov->save_grp, ov->save_buf,
-                          (int32_t)cpx * cw, (int32_t)cpy * ch,
-                          (uint16_t)(szx * cw), (uint16_t)(szy * ch)) != OS9_E_OK) {
-            ov->save_grp = 0u;
-            ov->save_buf = 0u;
+        if (w->is_gfx) {
+            const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+            uint8_t cw = info ? info->cell_w : 8u;
+            uint8_t ch = info ? info->cell_h : 8u;
+            err = os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
+                                ov->save_grp, ov->save_buf,
+                                (int32_t)cpx * cw, (int32_t)cpy * ch,
+                                (uint16_t)(szx * cw), (uint16_t)(szy * ch));
+        } else {
+            os9_gp_buf_t *b = NULL;
+            err = os9_gp_def(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf,
+                             os9_cfb_rect_bytes(szx, szy), &b);
+            if (err == OS9_E_OK) {
+                b->width  = szx;
+                b->height = szy;
+                os9_cfb_save_rect(&w->text, cpx, cpy, szx, szy, b->data);
+            }
+        }
+        if (err != OS9_E_OK) {
+            return err;
         }
     }
 
@@ -805,6 +843,14 @@ static uint8_t exec_owend(os9_win_t *w) {
         (void)os9_gp_putblk(&w->mgr->gp, &w->gfx,
                             ov->save_grp, ov->save_buf,
                             (int32_t)rx, (int32_t)ry, OS9_LSET_NONE);
+        os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
+    }
+    if (ov->saved && !w->is_gfx) {
+        const os9_gp_buf_t *b = os9_gp_find(&w->mgr->gp, ov->save_grp, ov->save_buf);
+        if (b != NULL) {
+            os9_cfb_restore_rect(&w->text, ov->ov_x, ov->ov_y,
+                                 (uint8_t)b->width, (uint8_t)b->height, b->data);
+        }
         os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
     }
     w->win_x        = ov->win_x;
@@ -1096,8 +1142,8 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         }
     }
         return OS9_E_OK;
-    case 0x3Cu: /* TCharSw */
-        w->tchar_opaque = (a[0] != 0u);
+    case 0x3Cu: /* TCharSw: on is transparent (grfdrv.asm ChkTChr) */
+        w->tchar_opaque = (a[0] == 0u);
         return OS9_E_OK;
     case 0x3Du: /* BoldSw */
         w->bold = (a[0] != 0u);
@@ -1394,18 +1440,19 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
         return OS9_E_OK;
 
     case WESC_CURXY_Y: {
-        uint8_t col = (w->esc_args[0] >= 0x20u) ? (uint8_t)(w->esc_args[0] - 0x20u) : 0u;
-        uint8_t row = (ch >= 0x20u) ? (uint8_t)(ch - 0x20u) : 0u;
+        /* CurXY off the window is ignored (grfdrv.asm L1186). A byte below $20
+         * wraps, and so is off it. */
+        uint8_t col = (uint8_t)(w->esc_args[0] - 0x20u);
+        uint8_t row = (uint8_t)(ch - 0x20u);
         w->esc_state = WESC_IDLE;
         auto_define_if_needed(w);
         if (w->is_gfx) {
-            /* Out-of-window CurXY is ignored (grfdrv.asm L1186). */
             uint16_t fw = gfx_font_width(w);
             if ((unsigned)(col + 1u) * fw <= gfx_clip_w(w) && row < w->cw_h) {
                 w->gfx_px = (uint16_t)(col * fw);
                 w->gfx_cy = row;
             }
-        } else {
+        } else if (col < w->text.cw_w && row < w->text.cw_h) {
             os9_cfb_goto(&w->text, col, row);
         }
         return OS9_E_OK;
@@ -1423,7 +1470,11 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
     case WESC_1F_CMD:
         w->esc_state = WESC_IDLE;
         auto_define_if_needed(w);
-        os9_cfb_ctrl_1f(&w->text, ch);
+        if (w->is_gfx && (ch == 0x30u || ch == 0x31u)) {
+            gfx_insdel_line(w, ch == 0x30u);
+        } else {
+            os9_cfb_ctrl_1f(&w->text, ch);
+        }
         return OS9_E_OK;
 
     case WESC_1B_CMD: {
@@ -3084,6 +3135,17 @@ uint8_t os9_win_cycle(os9_win_mgr_t *mgr) {
     return cur;
 }
 
+/* Rows `*y`..`*y + *h` of a screen that goes from `old` rows to `rows`: one of
+ * full height stays so, another is cut to fit. */
+static void fit_rows(uint8_t *y, uint8_t *h, uint8_t old, uint8_t rows) {
+    if (*y == 0u && *h == old) {
+        *h = rows;
+        return;
+    }
+    if (*y >= rows) *y = (uint8_t)(rows - 1u);
+    if ((unsigned)*y + *h > rows) *h = (uint8_t)(rows - *y);
+}
+
 void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
     if (mgr == NULL || mgr->status_bar == enabled) return;
     mgr_lock(mgr);
@@ -3114,6 +3176,11 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
                 w->win_h = new_rows;
             } else if (w->win_y < new_rows && (unsigned)w->win_y + w->win_h > new_rows) {
                 w->win_h = (uint8_t)(new_rows - w->win_y);
+            }
+            for (unsigned o = 0; o < w->overlay_depth; o++) {
+                os9_win_overlay_t *ov = &w->overlays[o];
+                fit_rows(&ov->win_y, &ov->win_h, w->full_rows, new_rows);
+                fit_rows(&ov->cw_y, &ov->cw_h, w->full_rows, new_rows);
             }
             w->full_rows = new_rows;
             os9_cfb_set_geometry(&w->text, w->text.font, w->full_cols, new_rows);

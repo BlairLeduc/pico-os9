@@ -1,0 +1,301 @@
+/* test_gfx_oracle.c — the window driver against real NitrOS-9, byte for byte.
+ *
+ * Each test/host/gfx/NAME.gfx is one case recorded by tools/record-gfx.py from
+ * NitrOS-9 3.3.0 in XRoar: writes to a window, the error each returned, and
+ * screen memory afterwards. The same writes are replayed here and the same
+ * things compared. A picture that differs is written to gfx_diff/ in the build
+ * tree: NitrOS-9, then pico-os9, then the difference.
+ *
+ * A case with a `gap` is one pico-os9 is known to fail. It must go on failing:
+ * once it passes, the gap is closed and its entry has to say so.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "fm_rbf.h"
+#include "os9_gfx.h"
+#include "os9_kernel.h"
+#include "os9_win.h"
+#include "test_util.h"
+
+static const struct {
+    const char *name;
+    const char *gap;
+} k_cases[] = {
+    { "gtext", NULL },      { "gtchar", NULL },     { "ginsdel", NULL },
+    { "ginsdel8", NULL },   { "gctrl", NULL },      { "gcurxy", NULL },
+    { "gcwarea", NULL },    { "shapes5", NULL },    { "shapes6", NULL },
+    { "shapes7", NULL },    { "shapes8", NULL },    { "circles", NULL },
+    { "circles-cw", NULL }, { "arcs", NULL },       { "arcs-raw", NULL },
+    { "logic", NULL },      { "ffill", NULL },      { "getput", NULL },
+    { "goverlay", NULL },   { "toverlay40", NULL }, { "toverlay80", NULL },
+    { "ttext40", NULL },    { "tinsdel40", NULL },  { "tctrl40", NULL },
+    { "ttext80", NULL },    { "tinsdel80", NULL },  { "tctrl80", NULL },
+    { "lines", "a diagonal takes a different path, and is thinner" },
+    { "patterns", "PSet is misread on 4 and 16 colours, and only bars use it" },
+    { "offscreen", "coordinates off the window draw, clipped, with no error" },
+    { "shared", "every window has a screen to itself" },
+    { "tblink", "text windows do not keep the blink attribute" },
+};
+
+enum { OP_WRITE = 1, OP_GETSTT = 2, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6, OP_USE = 7 };
+
+#define SCREEN_MAX (160u * 200u)
+
+/* ---- NitrOS-9's fonts and patterns, from the released disk ------------- */
+
+static bool disk_read(void *ctx, uint32_t lsn, uint8_t buf[OS9_SECTOR_SIZE]) {
+    FILE *f = (FILE *)ctx;
+    return fseek(f, (long)(lsn * OS9_SECTOR_SIZE), SEEK_SET) == 0 &&
+           fread(buf, 1u, OS9_SECTOR_SIZE, f) == OS9_SECTOR_SIZE;
+}
+
+static bool disk_write(void *ctx, uint32_t lsn, const uint8_t buf[OS9_SECTOR_SIZE]) {
+    (void)ctx;
+    (void)lsn;
+    (void)buf;
+    return false;
+}
+
+/* What the recorder's startup does: merge these to a window. */
+static int load_buffers(os9_win_t *w) {
+    static const char *const k_files[] = {
+        "sys/stdfonts", "sys/stdptrs", "sys/stdpats_2", "sys/stdpats_4", "sys/stdpats_16",
+    };
+    static os9_rbf_cache_t cache;
+    static os9_rbf_vol_t   vol;
+    FILE *f = fopen(PICO_OS9_ROMS_DIR "/nos96309l2v030300coco3_40d_1.dsk", "rb");
+    if (f == NULL) {
+        fprintf(stderr, "SKIP: no NitrOS-9 disk in roms/ (run tools/setup.sh)\n");
+        exit(TEST_SKIP_CODE);
+    }
+    os9_block_dev_t dev = { .ctx = f, .total_sectors = 1440u, .read_only = true,
+                            .read_sector = disk_read, .write_sector = disk_write };
+    os9_rbf_cache_init(&cache);
+    CHECK(os9_rbf_mount(&vol, &cache, 0u, 0u, &dev) == OS9_E_OK, "mount the disk");
+    for (size_t i = 0; i < sizeof(k_files) / sizeof(k_files[0]); i++) {
+        os9_rbf_path_t p;
+        CHECK(os9_rbf_open(&vol, vol.dd_dir, k_files[i], OS9_MODE_READ, &p) == OS9_E_OK,
+              "open %s", k_files[i]);
+        uint8_t  buf[256];
+        uint16_t got = 0u;
+        while (os9_rbf_read(&p, buf, sizeof(buf), false, &got) == OS9_E_OK && got > 0u) {
+            for (uint16_t b = 0; b < got; b++) {
+                CHECK(os9_win_put_byte(w, NULL, buf[b]) == OS9_E_OK, "load %s", k_files[i]);
+            }
+        }
+        (void)os9_rbf_close(&p, NULL);
+    }
+    os9_rbf_unmount(&vol);
+    fclose(f);
+    return 0;
+}
+
+/* ---- Replay ------------------------------------------------------------ */
+
+/* The window's screen as a CoCo 3 holds it: packed pixels, or a character and
+ * a GIME attribute (blink, underline, 3 bits each of colour) for each cell. */
+static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
+    if (w->is_gfx) {
+        size_t have = (size_t)w->gfx.stride * w->gfx.height;
+        if (size > have) return 0u;
+        memcpy(out, w->gfx.pixels, size);
+        return size;
+    }
+    size_t n = 0u;
+    for (unsigned r = 0; r < w->text.rows; r++) {
+        for (unsigned c = 0; c < w->text.cols && n + 2u <= size; c++) {
+            uint8_t a  = w->text.attr[r][c];
+            bool    ul = ((w->text.ul[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
+            out[n++] = w->text.ch[r][c];
+            out[n++] = (uint8_t)((ul ? 0x40u : 0u) | ((a & 7u) << 3) | ((a >> 4) & 7u));
+        }
+    }
+    return n;
+}
+
+static size_t unpack(const uint8_t *in, size_t len, uint8_t *out, size_t max) {
+    size_t i = 0u, n = 0u;
+    while (i < len) {
+        uint8_t h     = in[i++];
+        bool    run   = h >= 128u;
+        size_t  count = run ? h - 126u : h + 1u;
+        if (n + count > max || i + (run ? 1u : count) > len) return 0u;
+        if (run) {
+            memset(&out[n], in[i++], count);
+        } else {
+            memcpy(&out[n], &in[i], count);
+            i += count;
+        }
+        n += count;
+    }
+    return n;
+}
+
+static void write_picture(const char *name, unsigned dump, uint8_t sty,
+                          const uint8_t *want, const uint8_t *got, size_t size) {
+    static const uint8_t k_rgb[8][3] = {
+        { 255, 255, 255 }, { 0, 0, 160 }, { 0, 0, 0 },   { 0, 170, 0 },
+        { 200, 0, 0 },     { 230, 230, 0 }, { 200, 0, 200 }, { 0, 200, 200 },
+    };
+    const os9_sty_info_t *info = os9_sty_lookup(sty);
+    if (info == NULL || !info->is_gfx) return;
+    unsigned bpp = info->bpp, width = info->width;
+    unsigned height = (unsigned)(size * 8u / bpp / width);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s-%u.ppm", PICO_OS9_GFX_DIFF_DIR, name, dump);
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) return;
+    fprintf(f, "P6\n%u %u\n255\n", width * 3u, height);
+    for (unsigned y = 0; y < height; y++) {
+        for (unsigned part = 0; part < 3u; part++) {
+            for (unsigned x = 0; x < width; x++) {
+                size_t   bit   = (size_t)(y * width + x) * bpp;
+                unsigned shift = 8u - bpp - (unsigned)(bit & 7u);
+                unsigned a     = (want[bit >> 3] >> shift) & ((1u << bpp) - 1u);
+                unsigned b     = (got[bit >> 3] >> shift) & ((1u << bpp) - 1u);
+                const uint8_t same[3] = { 225, 225, 225 }, diff[3] = { 255, 0, 0 };
+                fwrite(part == 0u ? k_rgb[a & 7u] : part == 1u ? k_rgb[b & 7u]
+                                  : a == b ? same : diff, 1u, 3u, f);
+            }
+        }
+    }
+    fclose(f);
+    fprintf(stderr, "    picture: %s\n", path);
+}
+
+static unsigned be16(const uint8_t *p) {
+    return (unsigned)(p[0] << 8) | p[1];
+}
+
+/* Replay one recording. Returns how many things differed, or -1 if the file
+ * cannot be read. `say` reports each difference. */
+static int replay(const char *name, bool say) {
+    static uint8_t       ram[128u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static os9_proc_t    proc;
+    static uint8_t       rec[65536], want[SCREEN_MAX], got[SCREEN_MAX];
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s.gfx", PICO_OS9_GFX_DIR, name);
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        fprintf(stderr, "%s: cannot open\n", path);
+        return -1;
+    }
+    size_t len = fread(rec, 1u, sizeof(rec), f);
+    fclose(f);
+    if (len < 5u || len == sizeof(rec) || memcmp(rec, "PGFX", 4u) != 0) {
+        fprintf(stderr, "%s: not a recording\n", path);
+        return -1;
+    }
+    uint8_t sty = rec[4];
+
+    os9_kernel_init(&k, ram, 128u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    memset(&proc, 0, sizeof(proc));
+    if (load_buffers(os9_win_get(&wm, 7u)) != 0) return -1;
+
+    os9_win_t *w     = os9_win_get(&wm, 1u);
+    int        bad   = 0;
+    unsigned   dumps = 0u, writes = 0u;
+    size_t     i     = 5u;
+    while (i + 3u <= len) {
+        uint8_t        op = rec[i];
+        unsigned       n  = be16(&rec[i + 1u]);
+        const uint8_t *pl = &rec[i + 3u];
+        i += 3u + n;
+        if (op == OP_USE) {
+            w = os9_win_get(&wm, (uint8_t)(1u + pl[0]));
+            continue;
+        }
+        uint8_t err = OS9_E_OK, want_err = rec[i++];
+        switch (op) {
+        case OP_WRITE:
+            writes++;
+            for (unsigned b = 0; b < n && err == OS9_E_OK; b++) {
+                err = os9_win_put_byte(w, &proc, pl[b]);
+            }
+            break;
+        case OP_GETSTT: {
+            proc.vm.cpu.a = 0u;
+            proc.vm.cpu.b = pl[0];
+            proc.vm.cpu.x = (uint16_t)be16(&pl[1]);
+            proc.vm.cpu.y = (uint16_t)be16(&pl[3]);
+            err = os9_win_getstt(w, &proc, pl[0]);
+            unsigned wx = be16(&rec[i + 2u]), wy = be16(&rec[i + 4u]);
+            if (err == OS9_E_OK && (proc.vm.cpu.x != wx || proc.vm.cpu.y != wy)) {
+                bad++;
+                if (say) {
+                    fprintf(stderr, "  %s: GetStat $%02X gave X=%u Y=%u, NitrOS-9 X=%u Y=%u\n",
+                            name, pl[0], proc.vm.cpu.x, proc.vm.cpu.y, wx, wy);
+                }
+            }
+            i += 6u;
+            break;
+        }
+        case OP_DUMP: {
+            size_t size = be16(pl), packed = be16(&rec[i]);
+            dumps++;
+            if (size > SCREEN_MAX || unpack(&rec[i + 2u], packed, want, SCREEN_MAX) != size) {
+                fprintf(stderr, "%s: a bad dump\n", path);
+                return -1;
+            }
+            i += 2u + packed;
+            size_t   have = screen_bytes(w, got, size);
+            size_t   diff = 0u, first = 0u;
+            for (size_t b = 0; b < size; b++) {
+                if (b >= have || want[b] != got[b]) {
+                    if (diff++ == 0u) first = b;
+                }
+            }
+            if (diff != 0u) {
+                bad++;
+                if (say) {
+                    fprintf(stderr, "  %s: screen %u differs in %zu of %zu bytes, first at %zu "
+                            "($%02X, NitrOS-9 $%02X)\n",
+                            name, dumps, diff, size, first, got[first], want[first]);
+                    if (have == size) write_picture(name, dumps, sty, want, got, size);
+                }
+            }
+            break;
+        }
+        default: /* open, close: the window is the manager's */
+            break;
+        }
+        if (err != want_err) {
+            bad++;
+            if (say) {
+                fprintf(stderr, "  %s: write %u gave error %u, NitrOS-9 %u\n",
+                        name, writes, err, want_err);
+            }
+        }
+    }
+    if (dumps == 0u) {
+        fprintf(stderr, "%s: nothing to compare\n", path);
+        return -1;
+    }
+    return bad;
+}
+
+int main(void) {
+    unsigned same = 0u, gaps = 0u;
+    for (size_t i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
+        const char *name = k_cases[i].name, *gap = k_cases[i].gap;
+        int bad = replay(name, gap == NULL);
+        CHECK(bad >= 0, "%s did not replay", name);
+        if (gap == NULL) {
+            CHECK(bad == 0, "%s is not what NitrOS-9 draws", name);
+            same += bad == 0;
+        } else {
+            CHECK(bad != 0, "%s now matches NitrOS-9: take its gap out of the table", name);
+            printf("known gap: %s: %s\n", name, gap);
+            gaps++;
+        }
+    }
+    printf("%u cases the same as NitrOS-9, %u known gaps\n", same, gaps);
+    TEST_DONE();
+}

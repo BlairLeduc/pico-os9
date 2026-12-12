@@ -499,118 +499,86 @@ void os9_gfx_bar(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
     }
 }
 
+/* One quarter of an ellipse stands for four points, or two lines if filled. */
+typedef struct {
+    os9_gfx_surface_t *s;
+    int32_t  cx, cy;
+    uint16_t color;
+    uint8_t  logic;
+    bool     filled;
+    bool     clipped;               /* an arc: only one side of its clip line */
+    int32_t  xo1, yo1, xo2, yo2;
+} ellipse_t;
+
+/* grfdrv.asm L1AB7/L1ADF arc clip-line half-plane test.
+ * Given clip line from (xo1, yo1) to (xo2, yo2) (offsets from center):
+ * plot point (dx, dy) iff (dy - yo2)*(xo1 - xo2) - (dx - xo2)*(yo1 - yo2) >= 0,
+ * which is also what the vertical and horizontal cases (L1A9D-L1AB1) test. */
+static bool arc_point_visible(const ellipse_t *e, int32_t dx, int32_t dy) {
+    if (e->xo1 == e->xo2 && e->yo1 == e->yo2) return dx <= e->xo1; /* no line: L1AA4 */
+    int64_t cross = (int64_t)(dy - e->yo2) * (int64_t)(e->xo1 - e->xo2) -
+                    (int64_t)(dx - e->xo2) * (int64_t)(e->yo1 - e->yo2);
+    return cross >= 0;
+}
+
+static void ellipse_point(const ellipse_t *e, int32_t dx, int32_t dy) {
+    if (e->clipped && !arc_point_visible(e, dx, dy)) return;
+    os9_gfx_put_pixel(e->s, e->cx + dx, e->cy + dy, e->color, e->logic);
+}
+
+static void ellipse_quad(const ellipse_t *e, int32_t x, int32_t y) {
+    if (e->filled) {
+        hline_clipped(e->s, e->cx - x, e->cx + x, e->cy + y, e->color, e->logic);
+        hline_clipped(e->s, e->cx - x, e->cx + x, e->cy - y, e->color, e->logic);
+        return;
+    }
+    ellipse_point(e, x, y);
+    ellipse_point(e, -x, y);
+    ellipse_point(e, -x, -y);
+    ellipse_point(e, x, -y);
+}
+
+/* grfdrv.asm L18C5: GrfDrv's own decision terms, which are not quite the
+ * textbook's, and so its own pixels. Points drawn twice cancel under XOR there
+ * too. */
+static void ellipse_draw(const ellipse_t *e, int32_t rx, int32_t ry) {
+    int64_t a = (int64_t)rx * rx, b = (int64_t)ry * ry;
+    int32_t x = 0, y = ry;
+
+    int64_t d = 2 * b - 2 * a * ry + a;
+    while (a * y > b * x) {
+        bool step = d >= 0;
+        /* A line inside the next one at the same height shows only under XOR. */
+        if (!e->filled || step || e->logic == OS9_LSET_XOR || a * y <= b * (x + 1)) {
+            ellipse_quad(e, x, y);
+        }
+        if (step) {
+            y--;
+            d -= 4 * a * y;
+        }
+        d += b * (4 * x + 6);
+        x++;
+    }
+
+    d = 2 * b * x * (x + 1) + 2 * a * (y - 1) * (y - 1) + b - 2 * a * b;
+    while (y >= 0) {
+        ellipse_quad(e, x, y);
+        if (d < 0) {
+            x++;
+            d += 4 * b * x;
+        }
+        d += a * (6 - 4 * y);
+        y--;
+    }
+}
+
 void os9_gfx_ellipse(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
                      int32_t rx, int32_t ry, uint16_t color, uint8_t logic,
                      bool filled) {
     if (s == NULL || !s->allocated) return;
-    if (rx < 0) rx = -rx;
-    if (ry < 0) ry = -ry;
-    if (rx == 0 && ry == 0) {
-        os9_gfx_put_pixel(s, cx, cy, color, logic);
-        return;
-    }
-    if (rx == 0) {
-        os9_gfx_line(s, cx, cy - ry, cx, cy + ry, color, logic);
-        return;
-    }
-    if (ry == 0) {
-        hline_clipped(s, cx - rx, cx + rx, cy, color, logic);
-        return;
-    }
-
-    int64_t rx2 = (int64_t)rx * (int64_t)rx;
-    int64_t ry2 = (int64_t)ry * (int64_t)ry;
-    int64_t two_rx2 = 2 * rx2;
-    int64_t two_ry2 = 2 * ry2;
-
-    int32_t x = 0;
-    int32_t y = ry;
-    int64_t px = 0;
-    int64_t py = two_rx2 * y;
-
-    /* For filled ellipses under XOR/etc., avoid double-drawing any scanline. */
-    int32_t last_fill_y = -1;
-
-    /* Region 1 */
-    int64_t p = ry2 - (rx2 * ry) + (rx2 / 4);
-    while (px < py) {
-        if (filled) {
-            if (y != last_fill_y) {
-                hline_clipped(s, cx - x, cx + x, cy + y, color, logic);
-                if (y != 0) {
-                    hline_clipped(s, cx - x, cx + x, cy - y, color, logic);
-                }
-                last_fill_y = y;
-            }
-        } else {
-            os9_gfx_put_pixel(s, cx + x, cy + y, color, logic);
-            if (x != 0) os9_gfx_put_pixel(s, cx - x, cy + y, color, logic);
-            if (y != 0) {
-                os9_gfx_put_pixel(s, cx + x, cy - y, color, logic);
-                if (x != 0) os9_gfx_put_pixel(s, cx - x, cy - y, color, logic);
-            }
-        }
-        x++;
-        px += two_ry2;
-        if (p < 0) {
-            p += ry2 + px;
-        } else {
-            y--;
-            py -= two_rx2;
-            p += ry2 + px - py;
-        }
-    }
-
-    /* Region 2 */
-    int64_t x2p = (int64_t)(2 * x + 1);
-    p = (ry2 * x2p * x2p) / 4 + rx2 * (int64_t)(y - 1) * (int64_t)(y - 1) - rx2 * ry2;
-    while (y >= 0) {
-        if (filled) {
-            if (y != last_fill_y) {
-                hline_clipped(s, cx - x, cx + x, cy + y, color, logic);
-                if (y != 0) {
-                    hline_clipped(s, cx - x, cx + x, cy - y, color, logic);
-                }
-                last_fill_y = y;
-            }
-        } else {
-            os9_gfx_put_pixel(s, cx + x, cy + y, color, logic);
-            if (x != 0) os9_gfx_put_pixel(s, cx - x, cy + y, color, logic);
-            if (y != 0) {
-                os9_gfx_put_pixel(s, cx + x, cy - y, color, logic);
-                if (x != 0) os9_gfx_put_pixel(s, cx - x, cy - y, color, logic);
-            }
-        }
-        y--;
-        py -= two_rx2;
-        if (p > 0) {
-            p += rx2 - py;
-        } else {
-            x++;
-            px += two_ry2;
-            p += rx2 - py + px;
-        }
-    }
-}
-
-/* grfdrv.asm L1AB7/L1ADF arc clip-line half-plane test.
- * Given clip line from (xo1, yo1) to (xo2, yo2) (offsets from center):
- * plot point (dx, dy) iff (dy - yo2)*(xo1 - xo2) - (dx - xo2)*(yo1 - yo2) <= 0. */
-static inline bool arc_point_visible(int32_t dx, int32_t dy,
-                                     int32_t xo1, int32_t yo1,
-                                     int32_t xo2, int32_t yo2) {
-    int64_t cross = (int64_t)(dy - yo2) * (int64_t)(xo1 - xo2) -
-                    (int64_t)(dx - xo2) * (int64_t)(yo1 - yo2);
-    return cross <= 0;
-}
-
-static inline void arc_plot(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
-                            int32_t dx, int32_t dy,
-                            int32_t xo1, int32_t yo1, int32_t xo2, int32_t yo2,
-                            uint16_t color, uint8_t logic) {
-    if (arc_point_visible(dx, dy, xo1, yo1, xo2, yo2)) {
-        os9_gfx_put_pixel(s, cx + dx, cy + dy, color, logic);
-    }
+    ellipse_t e = { .s = s, .cx = cx, .cy = cy, .color = color, .logic = logic,
+                    .filled = filled };
+    ellipse_draw(&e, (rx < 0) ? -rx : rx, (ry < 0) ? -ry : ry);
 }
 
 void os9_gfx_arc(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
@@ -618,61 +586,9 @@ void os9_gfx_arc(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
                  int32_t xo1, int32_t yo1, int32_t xo2, int32_t yo2,
                  uint16_t color, uint8_t logic) {
     if (s == NULL || !s->allocated) return;
-    if (rx < 0) rx = -rx;
-    if (ry < 0) ry = -ry;
-    if (rx == 0 && ry == 0) {
-        arc_plot(s, cx, cy, 0, 0, xo1, yo1, xo2, yo2, color, logic);
-        return;
-    }
-
-    int64_t rx2 = (int64_t)rx * (int64_t)rx;
-    int64_t ry2 = (int64_t)ry * (int64_t)ry;
-    int64_t two_rx2 = 2 * rx2;
-    int64_t two_ry2 = 2 * ry2;
-
-    int32_t x = 0;
-    int32_t y = ry;
-    int64_t px = 0;
-    int64_t py = two_rx2 * y;
-
-    int64_t p = ry2 - (rx2 * ry) + (rx2 / 4);
-    while (px < py) {
-        arc_plot(s, cx, cy,  x,  y, xo1, yo1, xo2, yo2, color, logic);
-        if (x != 0) arc_plot(s, cx, cy, -x,  y, xo1, yo1, xo2, yo2, color, logic);
-        if (y != 0) {
-            arc_plot(s, cx, cy,  x, -y, xo1, yo1, xo2, yo2, color, logic);
-            if (x != 0) arc_plot(s, cx, cy, -x, -y, xo1, yo1, xo2, yo2, color, logic);
-        }
-        x++;
-        px += two_ry2;
-        if (p < 0) {
-            p += ry2 + px;
-        } else {
-            y--;
-            py -= two_rx2;
-            p += ry2 + px - py;
-        }
-    }
-
-    int64_t x2p = (int64_t)(2 * x + 1);
-    p = (ry2 * x2p * x2p) / 4 + rx2 * (int64_t)(y - 1) * (int64_t)(y - 1) - rx2 * ry2;
-    while (y >= 0) {
-        arc_plot(s, cx, cy,  x,  y, xo1, yo1, xo2, yo2, color, logic);
-        if (x != 0) arc_plot(s, cx, cy, -x,  y, xo1, yo1, xo2, yo2, color, logic);
-        if (y != 0) {
-            arc_plot(s, cx, cy,  x, -y, xo1, yo1, xo2, yo2, color, logic);
-            if (x != 0) arc_plot(s, cx, cy, -x, -y, xo1, yo1, xo2, yo2, color, logic);
-        }
-        y--;
-        py -= two_rx2;
-        if (p > 0) {
-            p += rx2 - py;
-        } else {
-            x++;
-            px += two_ry2;
-            p += rx2 - py + px;
-        }
-    }
+    ellipse_t e = { .s = s, .cx = cx, .cy = cy, .color = color, .logic = logic,
+                    .clipped = true, .xo1 = xo1, .yo1 = yo1, .xo2 = xo2, .yo2 = yo2 };
+    ellipse_draw(&e, (rx < 0) ? -rx : rx, (ry < 0) ? -ry : ry);
 }
 
 /* Iterative scanline flood fill with fixed-size stack (zero recursion/malloc). */
@@ -747,24 +663,35 @@ void os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy, uint16_t color)
     }
 }
 
-void os9_gfx_scroll_clip_up(os9_gfx_surface_t *s, uint16_t dy, uint16_t bg) {
-    if (s == NULL || !s->allocated || dy == 0u) return;
-    if (s->clip_y0 + dy >= s->clip_y1) {
-        os9_gfx_surface_clear(s, bg, true);
-        return;
+static void copy_clip_row(os9_gfx_surface_t *s, uint16_t dst_y, uint16_t src_y) {
+    for (uint16_t x = s->clip_x0; x < s->clip_x1; x++) {
+        set_pixel_unchecked(s, x, dst_y, get_pixel_unchecked(s, x, src_y));
     }
-    for (uint16_t y = s->clip_y0; y < (uint16_t)(s->clip_y1 - dy); y++) {
-        uint16_t src_y = (uint16_t)(y + dy);
-        for (uint16_t x = s->clip_x0; x < s->clip_x1; x++) {
-            uint16_t v = get_pixel_unchecked(s, x, src_y);
-            set_pixel_unchecked(s, x, y, v);
+}
+
+void os9_gfx_scroll_clip(os9_gfx_surface_t *s, uint16_t y0, int16_t dy, uint16_t bg) {
+    if (s == NULL || !s->allocated || dy == 0) return;
+    if (y0 < s->clip_y0) y0 = s->clip_y0;
+    if (y0 >= s->clip_y1) return;
+    uint16_t y1 = s->clip_y1;
+    uint16_t n  = (uint16_t)((dy < 0) ? -dy : dy);
+    if (n > y1 - y0) n = (uint16_t)(y1 - y0);
+    uint16_t fill = y0;
+    if (dy < 0) {
+        for (uint16_t y = y0; y < (uint16_t)(y1 - n); y++) {
+            copy_clip_row(s, y, (uint16_t)(y + n));
+        }
+        fill = (uint16_t)(y1 - n);
+    } else {
+        for (uint16_t y = y1; y > (uint16_t)(y0 + n); y--) {
+            copy_clip_row(s, (uint16_t)(y - 1u), (uint16_t)(y - 1u - n));
         }
     }
-    for (uint16_t y = (uint16_t)(s->clip_y1 - dy); y < s->clip_y1; y++) {
+    for (uint16_t y = fill; y < (uint16_t)(fill + n); y++) {
         hline_clipped(s, (int32_t)s->clip_x0, (int32_t)s->clip_x1 - 1,
                       (int32_t)y, bg, OS9_LSET_NONE);
     }
-    mark_surface_yrange(s, (int32_t)s->clip_y0, (int32_t)s->clip_y1 - 1);
+    mark_surface_yrange(s, (int32_t)y0, (int32_t)y1 - 1);
 }
 
 void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,

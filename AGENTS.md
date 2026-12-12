@@ -15,7 +15,7 @@ per-process VM whose `SWI2` system calls trap directly into ARM.
 
 **Status: M0–M9 complete (2026-12-11)** (`docs/design.md` §7,
 `docs/milestones.md`; all 14 rows of `docs/design.md` §8 settled). Host CTest
-(23/23, including the CPU oracles against XRoar, real NitrOS-9 3.3.0
+(24/24, including the CPU and window-driver oracles against XRoar, real NitrOS-9 3.3.0
 6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
 `display`, `setime`, `date`, concurrent multi-window + `/t1` shells,
 `F$Alarm`/`F$TimAlm`/`F$VIRQ`, `SS.Tone`, keyboard `SS.Mouse`/`SS.MsSig`,
@@ -63,6 +63,9 @@ Carried over from `pico-coco` and `pico-coco3`:
 - **The VM is pure OS-9 Level 2 ABI (`SWI2` trap):** do not add CoCo 3
   GIME/PIA hardware emulation inside `pico-os9`. Software requiring
   direct CoCo 3 hardware access belongs on `pico-coco3`.
+- **What a window draws is checked against real NitrOS-9**, not against a
+  picture of our own: add a case to `tools/record-gfx.py`, record it, and
+  list it in `test_gfx_oracle.c`. A gap closed comes out of its table.
 - **A bug fix brings the test that fails without it.** Plant a bug to show
   that a new test bites, one at a time, and wait a second before restoring
   the file, or `make` will not see it (`EL §3.3`).
@@ -78,6 +81,7 @@ tools/test.sh fm_rbf          # only matching tests
 tools/test.sh --strict        # a skip is a failure, as in CI
 tools/test.sh --sanitize      # ASan and UBSan, in build/host-san
 tools/run-host.sh             # NitrOS-9's shell in this terminal, on a copy of the disk
+tools/record-gfx.py arcs      # record what real NitrOS-9 draws, in XRoar, for test_gfx_oracle
 
 tools/build.sh                # firmware for the Plus 2, boot log on USB-C
 tools/build.sh all            # every variant: dev, dev-w, uart1, uart1-w, release-*

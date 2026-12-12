@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""record-gfx.py — record what real NitrOS-9 draws, for test_gfx_oracle.
+
+  tools/record-gfx.py            # record every case into test/host/gfx/
+  tools/record-gfx.py arcs tins  # only these
+  tools/record-gfx.py --cpu 6809 # from the 6809 disk, into out/gfx-6809/
+
+Each case below is a list of writes to a window. They are replayed on
+NitrOS-9 3.3.0 in XRoar by tools/gfx_replay.asm, which logs the error each
+write returned and the bytes of screen memory. A recording is committed, so
+the test itself needs no XRoar; only a new or changed case does. A new case
+also goes in test/host/test_gfx_oracle.c's table.
+
+The 6309 disk is the reference: 3.3.0's 6809 GrfDrv rejects arcs with
+negative coordinates. GrfDrv has two more faults that pico-os9 does not copy,
+so cases keep clear of them:
+  - the arc's clip test (L1ADF) compares the low 16 bits of its products as
+    signed, so an arc whose products pass 32,767 comes out in pieces;
+  - PutBlk under AND, OR or XOR, at the pixel-in-byte the block was got from
+    (L0DD5), does not mask its first byte, and so draws left of the block.
+
+Needs xroar and lwasm on PATH, the disks (tools/setup.sh), and the CoCo 3 and
+disk ROMs, which are not this project's to distribute, in $XROAR_ROMS or
+~/.xroar/roms. Boots copies of the disks, in out/gfx/.
+"""
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORK = os.path.join(ROOT, 'out', 'gfx')
+
+# ---- The cases -------------------------------------------------------------
+
+
+def w16(*v):
+    return b''.join(struct.pack('>H', x & 0xFFFF) for x in v)
+
+
+def esc(code, *a):
+    return bytes([0x1B, code]) + b''.join(x if isinstance(x, bytes) else bytes([x]) for x in a)
+
+
+def at(x, y): return esc(0x40, w16(x, y))          # SetDPtr
+def line(x, y): return esc(0x44, w16(x, y))
+def box(x, y): return esc(0x48, w16(x, y))
+def bar(x, y): return esc(0x4A, w16(x, y))
+def circle(r): return esc(0x50, w16(r))
+def ellipse(x, y): return esc(0x51, w16(x, y))
+def arc(*v): return esc(0x52, w16(*v))
+def fcircle(r): return esc(0x53, w16(r))
+def fellipse(x, y): return esc(0x54, w16(x, y))
+def fg(c): return esc(0x32, c)
+def bg(c): return esc(0x33, c)
+def cwarea(x, y, w, h): return esc(0x25, x, y, w, h)
+def xy(x, y): return bytes([2, 0x20 + x, 0x20 + y])
+
+
+FFILL = b'\x1b\x4f'
+CLS = b'\x0c'
+NOSCALE = b'\x1b\x35\x00'
+INS, DEL = b'\x1f\x30', b'\x1f\x31'
+STRIDE = {1: 80, 2: 160, 5: 80, 6: 80, 7: 160, 8: 160}
+COLS = {1: 40, 2: 80, 5: 80, 6: 40, 7: 80, 8: 40}
+
+
+class Case:
+    """One case: op records, starting with a window of type `sty`."""
+
+    def __init__(self, name, sty, fore=0, back=1, border=1, rows=24):
+        self.name, self.sty, self.ops = name, sty, []
+        self.w(esc(0x20, sty, 0, 0, COLS[sty], rows, fore, back, border))
+        self.w(b'\x1b\x21')                     # Select
+        self.w(b'\x05\x20')                     # cursor off
+        self.ops.append((8, b''))
+
+    def w(self, *b):
+        self.ops.append((1, b''.join(b)))
+
+    def getstat(self, code):
+        self.ops.append((2, bytes([code, 0, 0, 0, 0])))
+
+    def open(self, slot):
+        self.ops.append((5, bytes([slot]) + b'/w\r'))
+        self.use(slot)
+
+    def use(self, slot):
+        self.ops.append((7, bytes([slot])))
+
+    def dump(self):
+        size = STRIDE[self.sty] * (24 if self.sty < 5 else 192)
+        self.ops.append((4, struct.pack('>H', size)))
+
+
+def lines(n, width=12):
+    return b''.join(b'%02d %s\r\n' % (i, b'abcdefghijklmnopqrstuvwxyz'[:width]) for i in range(n))
+
+
+def cases():
+    out = []
+
+    def new(*a, **k):
+        out.append(Case(*a, **k))
+        return out[-1]
+
+    # Text in graphics windows.
+    c = new('gtext', 6)
+    c.w(esc(0x3A, 0xC8, 2), bytes(range(0x20, 0x7F)), b'\r\nWrap ' * 12)
+    c.w(b'\r\n\x1f\x20Inv\x1f\x21 \x1f\x22Under\x1f\x23 ', esc(0x3D, 1), b'Bold', esc(0x3D, 0))
+    c.w(b' ', esc(0x3F, 1), b'Proportional will it', esc(0x3F, 0))
+    c.dump()
+    c = new('gtchar', 6)
+    c.w(at(0, 0), bar(639, 50), fg(3), b'default ')
+    c.w(esc(0x3C, 1), b'clear \x1f\x20inverse\x1f\x21\r\n', esc(0x3C, 0), b'solid')
+    c.dump()
+    for name, sty in (('ginsdel', 6), ('ginsdel8', 8)):
+        c = new(name, sty)
+        c.w(lines(23), xy(4, 3), INS, b'INS', xy(4, 7), DEL, b'DEL')
+        c.dump()
+        c.w(xy(9, 23), INS, b'last', xy(2, 23), DEL, b'LAST', xy(1, 0), DEL, b'FIRST')
+        c.dump()
+        c.w(cwarea(5, 5, 20, 10), bg(2), xy(3, 2), INS, b'ins', xy(3, 5), DEL, b'del', xy(0, 9), INS)
+        c.dump()
+    c = new('gctrl', 6)
+    c.w(lines(26), xy(4, 3), b'\x03X', xy(4, 5), b'\x04', xy(4, 16), b'\x0b')
+    c.w(b'\x01Home\x06\x06R\x08\x08L\x0aD\x09U')
+    c.dump()
+    c = new('gcurxy', 6)
+    c.w(lines(5), xy(3, 3), bytes([2, 0x60, 0x23]), b'offx', bytes([2, 0x22, 0x60]), b'offy')
+    c.w(bytes([2, 0x10, 0x22]), b'lowx', bytes([2, 0x22, 0x10]), b'lowy', xy(39, 23), b'Zq')
+    c.dump()
+    c = new('gcwarea', 6)
+    c.w(cwarea(5, 5, 20, 10), bg(2), CLS, b'Text in a working area that wraps ' * 7)
+    c.getstat(0x26)
+    c.dump()
+
+    # Shapes, on each screen type with the default scaling.
+    for sty in (5, 6, 7, 8):
+        c = new('shapes%d' % sty, sty, fore=1 if sty == 5 else 0, back=0 if sty == 5 else 1)
+        c.w(at(20, 10), box(200, 60), at(30, 15), bar(101, 50), at(110, 20), esc(0x49, w16(70, 20)))
+        c.w(at(320, 96), circle(100), circle(33), ellipse(200, 60), ellipse(15, 90), at(110, 140))
+        c.w(fcircle(71), at(540, 140), fellipse(60, 40), at(5, 100), esc(0x46, w16(90, 100)))
+        c.w(esc(0x47, w16(0, 30)), esc(0x42, w16(630, 5)), at(540, 30), circle(2), circle(1), circle(0))
+        c.dump()
+    c = new('circles', 6)
+    c.w(NOSCALE, at(160, 96), circle(90), circle(31), fcircle(20), ellipse(150, 90), ellipse(5, 80))
+    c.w(at(20, 20), circle(60), fg(3), at(300, 180), fcircle(50), at(60, 150), fellipse(50, 21))
+    c.dump()
+    c = new('circles-cw', 6)
+    c.w(cwarea(10, 5, 20, 10), bg(2), CLS, at(320, 96), circle(200), fg(3), fcircle(100))
+    c.w(ellipse(300, 90), NOSCALE, at(80, 40), circle(60), fg(0), fcircle(13))
+    c.dump()
+
+    # Arcs: the clip line each way along both axes and both diagonals.
+    c = new('arcs', 6)
+    for i, v in enumerate([(-80, 0, 80, 0), (80, 0, -80, 0), (0, -30, 0, 30), (0, 30, 0, -30),
+                           (70, 25, -70, -25), (-70, -25, 70, 25), (70, -25, -70, 25),
+                           (-70, -20, 70, -20), (40, -30, 40, 30), (60, 10, 60, 10)]):
+        c.w(at(90 + 150 * (i % 4), 35 + 60 * (i // 4)), arc(70, 25, *v))
+    c.dump()
+    c = new('arcs-raw', 7)
+    c.w(NOSCALE, at(320, 96), arc(200, 90, 10, 0, 100, 50), arc(180, 80, 100, 50, 10, 0))
+    c.w(fg(3), arc(160, 70, 0, 0, -1, 1), at(10, 10), arc(60, 60, -60, 0, 60, 0), arc(80, 80, 60, 0, -60, 0))
+    c.dump()
+
+    # A shape drawn over itself: GrfDrv goes over some points twice, seen under XOR.
+    c = new('logic', 6)
+    c.w(NOSCALE, at(0, 40), bar(319, 80), fg(3), at(0, 120), bar(319, 160))
+    for i in range(4):
+        c.w(esc(0x2F, i), fg(2), at(40 + 80 * i, 45), fcircle(35), circle(39), at(40 + 80 * i, 120))
+        c.w(fellipse(25, 45), fg(0), arc(38, 50, -38, 0, 38, 0), at(15 + 80 * i, 30), bar(30 + 80 * i, 170))
+    c.dump()
+
+    c = new('ffill', 6)
+    c.w(NOSCALE, at(20, 20), box(120, 120), at(70, 70), circle(30), fg(3), at(25, 25), FFILL)
+    c.w(fg(2), at(70, 70), FFILL, fg(0))
+    for i in range(20):
+        c.w(at(160 + i * 7, 20), line(160 + i * 7, 100 if i % 2 else 110))
+    c.w(at(150, 15), box(305, 115), fg(3), at(155, 18), FFILL)
+    c.dump()
+    c = new('getput', 6)
+    c.w(NOSCALE, at(5, 5), box(40, 30), at(10, 10), bar(20, 20), fg(3), at(22, 8), bar(38, 12))
+    c.w(esc(0x2C, 7, 1, w16(5, 5, 36, 26)), esc(0x2C, 7, 2, w16(7, 6, 13, 17)))
+    for i in range(6):
+        c.w(esc(0x2D, 7, 1, w16(50 + 41 * i, 40 + 11 * i)), esc(0x2D, 7, 2, w16(3 + 19 * i, 60)))
+    for i in range(4):
+        c.w(esc(0x2F, i), esc(0x2D, 7, 1, w16(10 + 44 * i, 110)), esc(0x2D, 7, 1, w16(19 + 44 * i, 117)))
+    c.w(esc(0x2F, 0), esc(0x2D, 7, 1, w16(300, 100)), esc(0x2D, 7, 1, w16(200, 180)), esc(0x2A, 7, 0))
+    c.dump()
+
+    # Overlays: saved and not, nested, on graphics and text screens.
+    for name, sty in (('goverlay', 6), ('toverlay40', 1), ('toverlay80', 2)):
+        c = new(name, sty, fore=2, back=0)
+        c.w(b'the quick brown fox ' * 25, b'\x1f\x22under\x1f\x23', esc(0x22, 1, 5, 5, 20, 10, 1, 3))
+        c.w(b'overlay text wraps in the box ' * 8)
+        c.dump()
+        c.w(esc(0x22, 1, 12, 8, 25, 12, 3, 1), b'the second one', esc(0x22, 0, 0, 0, 9, 3, 0, 2), b'no save')
+        c.dump()
+        c.w(b'\x1b\x23back in two\x1b\x23back in one')
+        c.dump()
+        c.w(b'\x1b\x23back')
+        c.getstat(0x26)
+        c.dump()
+
+    # Text windows.
+    for n, sty in (('40', 1), ('80', 2)):
+        c = new('ttext' + n, sty, fore=2, back=0)
+        c.w(b'A\x1f\x20Inv\x1f\x21 \x1f\x22Under\x1f\x23 ', esc(0x3D, 1), b'Bold', esc(0x3D, 0))
+        c.w(fg(4), bg(1), b'col\r\n', b'wrap at the edge ' * 8)
+        c.w(cwarea(3, 12, 10, 5), b'\x0cIn the area wraps and scrolls here we go again and again')
+        c.dump()
+        c = new('tinsdel' + n, sty, fore=2, back=0)
+        c.w(lines(23), xy(4, 3), INS, b'INS', xy(4, 7), DEL, b'DEL', xy(9, 23), INS, b'last')
+        c.w(xy(2, 23), DEL, b'LAST', cwarea(5, 5, 20, 10), bg(1), xy(3, 2), INS, b'ins', xy(3, 5), DEL, b'del')
+        c.dump()
+        c = new('tctrl' + n, sty, fore=2, back=0)
+        c.w(lines(26), xy(4, 3), b'\x03X', xy(4, 5), b'\x04', xy(4, 16), b'\x0b')
+        c.w(b'\x01Home\x06\x06R\x08\x08L\x0aD\x09U\x09|\x0d>')
+        c.w(xy(6, 10), bytes([2, 0x20 + COLS[sty], 0x23]), b'offx', bytes([2, 0x22, 0x60]), b'offy')
+        c.w(bytes([2, 0x10, 0x22]), b'lowx', bytes([2, 0x22, 0x10]), b'lowy', xy(COLS[sty] - 1, 11), b'Z')
+        c.dump()
+
+    # Known gaps when recorded; the test's table says which are still open.
+    c = new('lines', 6)
+    c.w(NOSCALE)
+    for x in range(0, 320, 40):
+        c.w(at(160, 96), line(x, 0), at(160, 96), line(x, 191))
+    for y in range(0, 192, 32):
+        c.w(at(160, 96), line(0, y), at(160, 96), line(319, y))
+    c.dump()
+    c = new('patterns', 6)
+    c.w(NOSCALE, esc(0x2E, 0xCC, 3), at(10, 10), bar(150, 90), at(160, 10), box(300, 90))
+    c.w(fg(3), at(200, 20), bar(280, 60), at(5, 5), FFILL)
+    c.dump()
+    c = new('offscreen', 6)
+    for b in (line(50, 250), box(700, 50), bar(700, 50), esc(0x42, w16(640, 10)), esc(0x42, w16(-1, 10))):
+        c.w(at(10, 20), b)
+    c.dump()
+    c = new('shared', 6, rows=12)
+    c.w(b'window A')
+    c.open(1)
+    c.w(esc(0x20, 0, 0, 12, 40, 12, 2, 0))
+    c.w(b'\x05\x20window B')
+    c.use(0)
+    c.dump()
+    c.use(1)
+    c.w(b'\x1b\x24')
+    c.ops.append((6, b'\x01'))
+    c.use(0)
+    c = new('tblink', 2, fore=2, back=0)
+    c.w(b'\x1f\x24Blink\x1f\x25 steady')
+    c.dump()
+    for c in out:
+        c.use(0)
+        c.w(b'\x1b\x24')                        # DWEnd
+    return out
+
+
+# ---- Disks -----------------------------------------------------------------
+
+
+def be(b):
+    return int.from_bytes(b, 'big')
+
+
+def read_file(img, name):
+    """The contents of a file in the root directory of an RBF image."""
+    def body(fd):
+        s, data = img[fd * 256:fd * 256 + 256], b''
+        for i in range(16, 256, 5):
+            lsn, n = be(s[i:i + 3]), be(s[i + 3:i + 5])
+            if n == 0:
+                break
+            data += img[lsn * 256:(lsn + n) * 256]
+        return data[:be(s[9:13])]
+    d = body(be(img[8:11]))
+    for i in range(0, len(d), 32):
+        e = d[i:i + 29]
+        n = next((j for j, ch in enumerate(e) if ch & 0x80), 28) + 1
+        if e[0] and bytes(ch & 0x7F for ch in e[:n]).decode().lower() == name:
+            return body(be(d[i + 29:i + 32]))
+    return None
+
+
+def make_disk(files):
+    """A 40-track double-sided RBF disk: files in its root, the rest free."""
+    total, used = 40 * 18 * 2, 4
+    img = bytearray(total * 256)
+
+    def put(lsn, data):
+        img[lsn * 256:lsn * 256 + len(data)] = data
+
+    def fd(lsn, attr, size, start, count):
+        s = bytes([attr, 0, 0, 126, 1, 1, 0, 0, 1]) + struct.pack('>I', size) + bytes([126, 1, 1])
+        put(lsn, s + (start.to_bytes(3, 'big') + struct.pack('>H', count) if count else b''))
+
+    def entry(name, lsn):
+        b = name.encode()
+        return (b[:-1] + bytes([b[-1] | 0x80])).ljust(29, b'\0') + lsn.to_bytes(3, 'big')
+
+    root = entry('..', 2) + entry('.', 2)
+    for name, attr, data in files:
+        n = (len(data) + 255) // 256
+        fd(used, attr, len(data), used + 1, n)
+        put((used + 1), data)
+        root += entry(name, used)
+        used += 1 + n
+    fd(2, 0xBF, len(root), 3, 1)
+    put(3, root)
+    z = bytearray(256)
+    z[0:3] = total.to_bytes(3, 'big')
+    z[3:11] = bytes([18]) + struct.pack('>HH', total // 8, 1) + (2).to_bytes(3, 'big')
+    z[13:19] = b'\xff\x12\x34\x03\x00\x12'
+    z[31:35] = b'REC\xc4'
+    z[63:77] = bytes([1, 1, 0x20, 1, 0, 40, 2, 1, 0, 18, 0, 18, 3, 8])
+    put(0, z)
+    for s in range(2048):
+        if s < used or s >= total:
+            img[256 + s // 8] |= 0x80 >> (s % 8)
+    return bytes(img)
+
+
+def boot_disk(cpu):
+    """The released disk, its startup replaced in place by ours."""
+    name = 'nos9%dl2v030300coco3_40d_1.dsk' % cpu
+    img = bytearray(open(os.path.join(ROOT, 'roms', name), 'rb').read())
+    old = read_file(img, 'startup')
+    new = (b'merge sys/stdfonts sys/stdptrs sys/stdpats_2 sys/stdpats_4 sys/stdpats_16>/w7\r'
+           b'/d1/gfx_replay\r')
+    i = img.find(old[:200])
+    if i < 0 or len(old) < len(new) + 1:
+        sys.exit('record-gfx.py: no startup to replace on ' + name)
+    img[i:i + len(old)] = new + b'*' * (len(old) - len(new) - 1) + b'\r'
+    return bytes(img)
+
+
+# ---- Recording -------------------------------------------------------------
+
+
+def packbits(d):
+    """Runs and literals: n < 128 is n + 1 bytes as they are, else a byte n - 126 times."""
+    out, i, lit = bytearray(), 0, bytearray()
+
+    def flush():
+        for j in range(0, len(lit), 128):
+            part = lit[j:j + 128]
+            out.extend(bytes([len(part) - 1]) + part)
+        lit.clear()
+    while i < len(d):
+        n = 1
+        while i + n < len(d) and n < 129 and d[i + n] == d[i]:
+            n += 1
+        if n >= 3:
+            flush()
+            out.extend([n + 126, d[i]])
+        else:
+            lit.extend(d[i:i + n])
+        i += n
+    flush()
+    return bytes(out)
+
+
+def run(cpu, todo):
+    lwasm = shutil.which('lwasm') or os.path.join(ROOT, 'out/lwtools/bin/lwasm')
+    prog = os.path.join(WORK, 'gfx_replay')
+    subprocess.run([lwasm, '--6809', '--format=os9', '-o', prog,
+                    os.path.join(ROOT, 'tools', 'gfx_replay.asm')], check=True)
+    script = struct.pack('>BH', 5, 4) + b'\x00/w\r' + struct.pack('>BHB', 7, 1, 0)
+    for c in todo:
+        for op, pl in c.ops:
+            script += struct.pack('>BH', op, len(pl)) + pl
+    d0, d1 = os.path.join(WORK, 'boot.dsk'), os.path.join(WORK, 'data.dsk')
+    open(d0, 'wb').write(boot_disk(cpu))
+    open(d1, 'wb').write(make_disk([('gfx_replay', 0x3F, open(prog, 'rb').read()), ('in', 0x1B, script)]))
+    roms = os.environ.get('XROAR_ROMS', os.path.expanduser('~/.xroar/roms'))
+    subprocess.run(['xroar', '-c', os.devnull, '-machine', 'coco3' if cpu == 6809 else 'coco3h',
+                    '-ram', '512', '-ui', 'null', '-ao', 'null', '-no-ratelimit',
+                    '-machine-cart', 'rsdos', '-rompath', roms, '-load-fd0', d0, '-load-fd1', d1,
+                    '-type', 'DOS\\r', '-timeout', '600'],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    return read_file(open(d1, 'rb').read(), 'out') or b''
+
+
+def main():
+    args, cpu, dest = sys.argv[1:], 6309, os.path.join(ROOT, 'test', 'host', 'gfx')
+    if '-h' in args or '--help' in args:
+        print(__doc__)
+        return
+    if '--cpu' in args:
+        i = args.index('--cpu')
+        cpu = int(args[i + 1])
+        del args[i:i + 2]
+        if cpu != 6309:
+            dest = os.path.join(ROOT, 'out', 'gfx-%d' % cpu)
+    todo = cases()
+    bad = set(args) - {c.name for c in todo}
+    if bad:
+        sys.exit('record-gfx.py: no such case: ' + ' '.join(sorted(bad)))
+    todo = [c for c in todo if not args or c.name in args]
+    os.makedirs(WORK, exist_ok=True)
+    os.makedirs(dest, exist_ok=True)
+    # The log shares a 360 KB disk with the script: a boot for each 250 KB.
+    batch, size = [], 0
+    for c in todo + [None]:
+        n = sum(be(pl) for op, pl in c.ops if op == 4) if c else 0
+        if batch and (c is None or size + n > 250000):
+            save(run(cpu, batch), batch, dest)
+            batch, size = [], 0
+        batch.append(c)
+        size += n
+
+
+def save(log, batch, dest):
+    """Cut one boot's log into the cases' recordings."""
+    pos = 8                                     # the first open
+    for c in batch:
+        out = b'PGFX' + bytes([c.sty])
+        for op, pl in c.ops:
+            if op in (7, 8):
+                if op == 7:
+                    out += struct.pack('>BH', op, len(pl)) + pl
+                continue
+            res = log[pos:pos + 8]
+            kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O'}[op]
+            if len(res) < 8 or res[:1] != kind:
+                sys.exit('record-gfx.py: the log stops in %s: %r' % (c.name, res))
+            pos += 8
+            out += struct.pack('>BH', op, len(pl)) + pl + res[1:2]
+            if op == 2:
+                out += res[2:8]
+            if op == 4:
+                size = be(pl)
+                packed = packbits(log[pos:pos + size])
+                pos += size
+                out += struct.pack('>H', len(packed)) + packed
+        open(os.path.join(dest, c.name + '.gfx'), 'wb').write(out)
+        print('%-12s %5d bytes' % (c.name, len(out)))
+
+
+if __name__ == '__main__':
+    main()

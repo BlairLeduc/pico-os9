@@ -1081,8 +1081,92 @@ static int test_gp_capacity(void) {
     return 0;
 }
 
+/* What test_gfx_oracle's recordings cannot reach: no memory left, the status
+ * bar taking a row, and the native modes. */
+static int test_overlays_and_lines(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static const uint8_t ow_open[]  = { 0x1B, 0x22, 1, 10, 20, 30, 12, 3, 4 };
+    static const uint8_t ow_close[] = { 0x1B, 0x23 };
+
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    uint16_t   free0 = k.mem.free_blocks;
+    os9_win_t *w     = os9_win_get(&wm, 0u);
+    for (unsigned i = 0; i < 53u * 32u - 1u; i++) {
+        win_send(w, (const uint8_t[]){ (uint8_t)('a' + i % 23u) }, 1u);
+    }
+    static os9_console_fb_t before;
+    before = w->text;
+
+    /* A text overlay over the last rows comes back whole, underline and all. */
+    win_send(w, ow_open, sizeof(ow_open));
+    win_send(w, (const uint8_t *)"\x1F\x22over\x1F\x23", 8u);
+    CHECK(w->text.ch[20][10] == 'o' && w->text.ch[25][10] == ' ', "the overlay is drawn");
+    win_send(w, ow_close, sizeof(ow_close));
+    CHECK(memcmp(w->text.ch, before.ch, sizeof(before.ch)) == 0 &&
+          memcmp(w->text.attr, before.attr, sizeof(before.attr)) == 0 &&
+          memcmp(w->text.ul, before.ul, sizeof(before.ul)) == 0, "OWEnd restores text");
+    CHECK(k.mem.free_blocks == free0, "OWEnd frees what it saved");
+
+    /* The status bar takes row 31 from under an open one. */
+    win_send(w, ow_open, sizeof(ow_open));
+    os9_win_set_status_bar(&wm, true);
+    win_send(w, ow_close, sizeof(ow_close));
+    CHECK(memcmp(w->text.ch, before.ch, 31u * sizeof(before.ch[0])) == 0,
+          "OWEnd restores the rows there are");
+    CHECK(w->win_h == 31u && w->cw_w == 53u && w->cw_h == 31u, "and the window is all of them");
+    os9_win_set_status_bar(&wm, false);
+    CHECK(w->win_h == 32u && w->cw_h == 32u, "then 32 again");
+
+    /* Defining the window again drops its overlay, and what that had saved. */
+    os9_win_t *w1 = os9_win_get(&wm, 1u);
+    win_send(w1, (const uint8_t *)"x", 1u);
+    win_send(w1, ow_open, sizeof(ow_open));
+    CHECK(k.mem.free_blocks == free0 - 1u, "the overlay holds a block");
+    win_send(w1, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 0, 1, 1 }, 10u);
+    CHECK(w1->overlay_depth == 0u && k.mem.free_blocks == free0 - 2u,
+          "DWSet frees the overlay (%u, was %u)", k.mem.free_blocks, free0);
+
+    /* With no memory to save what is underneath, OWSet fails and changes nothing. */
+    while (os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, true) != OS9_DAT_FREE) {
+    }
+    for (unsigned i = 0; i < 2u; i++) {
+        os9_win_t *t   = (i == 0u) ? w : w1;
+        uint8_t    err = OS9_E_OK;
+        for (size_t b = 0; b < sizeof(ow_open); b++) {
+            err = os9_win_put_byte(t, NULL, (i == 1u && b == 4u) ? 2u : ow_open[b]);
+        }
+        CHECK(err == OS9_E_NORAM, "OWSet with no memory gave %u", err);
+        CHECK(t->overlay_depth == 0u && t->win_w == (i == 0u ? 53u : 40u), "and opened one");
+    }
+    CHECK(memcmp(w->text.ch, before.ch, 31u * sizeof(before.ch[0])) == 0, "and cleared it");
+
+    /* Native modes: 10-line rows, and a circle is round. */
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    w = os9_win_get(&wm, 2u);
+    const uint8_t native[] = {
+        0x1B, 0x20, OS9_STY_PC_256C, 0, 0, 40, 32, 200, 0, 0,
+        0x1B, 0x40, 0, 0, 0, 50, 0x1B, 0x4A, 0, 9, 0, 59,   /* row 5 */
+        0x02, 0x20 + 3, 0x20 + 2, 0x1F, 0x30,               /* insert at row 2 */
+    };
+    win_send(w, native, sizeof(native));
+    CHECK(os9_gfx_get_pixel(&w->gfx, 5, 59) == 0u && os9_gfx_get_pixel(&w->gfx, 5, 60) == 200u &&
+          os9_gfx_get_pixel(&w->gfx, 5, 69) == 200u, "insert moves down a 10-line row");
+    win_send(w, (const uint8_t[]){ 0x1F, 0x31, 0x1F, 0x31 }, 4u);
+    CHECK(os9_gfx_get_pixel(&w->gfx, 5, 40) == 200u && os9_gfx_get_pixel(&w->gfx, 5, 50) == 0u,
+          "delete twice moves it up one from where it was");
+    win_send(w, (const uint8_t[]){ 0x0C, 0x1B, 0x40, 0, 160, 0, 160, 0x1B, 0x50, 0, 60 }, 11u);
+    CHECK(os9_gfx_get_pixel(&w->gfx, 220, 160) == 200u && os9_gfx_get_pixel(&w->gfx, 160, 220) == 200u,
+          "a native circle is as high as it is wide");
+    return 0;
+}
+
 int main(void) {
     if (test_graphics_and_windows_unit() != 0) return 1;
+    if (test_overlays_and_lines() != 0) return 1;
     if (test_ascrn_montr_joy_unit() != 0) return 1;
     if (test_gp_capacity() != 0) return 1;
 
