@@ -2278,6 +2278,12 @@ bool os9_kernel_step(os9_kernel_t *k, uint32_t slice_cycles) {
         }
     }
 
+    /* A process in SYNC or CWAI is READY again only after a tick or a signal:
+     * end the wait before a signal handler's frame goes on the stack. */
+    if (os9_vm_in_wait(&p->vm)) {
+        os9_vm_end_wait(&p->vm);
+    }
+
     if (!deliver_pending_signal(k, p)) {
         k->current_slot = -1;
         return true;
@@ -2289,6 +2295,16 @@ bool os9_kernel_step(os9_kernel_t *k, uint32_t slice_cycles) {
     if (p->state == OS9_PROC_READY) {
         switch (p->vm.stop_reason) {
         case OS9_VM_STOP_SLICE:
+            /* SYNC and CWAI wait for an interrupt. The CoCo's clock gives one
+             * every tick, so that is how long they sleep, X untouched. */
+            if (os9_vm_in_wait(&p->vm)) {
+                p->sleep_timed      = true;
+                p->sleep_preserve_x = true;
+                p->sleep_ticks      = 1u;
+                p->p_state_flags   |= OS9_PS_TIMSLEEP;
+                p->state            = OS9_PROC_SLEEP;
+            }
+            break;
         case OS9_VM_STOP_YIELD:
             break;
         case OS9_VM_STOP_TRAP_DIV0:

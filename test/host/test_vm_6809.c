@@ -49,7 +49,58 @@ static bool on_swi2(os9_vm_t *vm, uint8_t func, void *ctx) {
     return true;
 }
 
+/* $FF00-$FFFF is the CoCo 3's I/O page whatever the DAT maps there, so a
+ * program can write to it: Koronis Rift sets a PIA bit at $FF20 on its way to
+ * a rift, and its own module is in that slot. There is no hardware here to
+ * take the write, but it is no fault, and the module must not change. */
+static int test_io_page_writes(os9_vm_cpu_mode_t mode, bool mapped) {
+    static const uint8_t code[] = {
+        0xB6u, 0xFFu, 0x20u,    /* 0100 lda >$FF20 */
+        0x8Au, 0x02u,           /* 0103 ora #2     */
+        0xB7u, 0xFFu, 0x20u,    /* 0105 sta >$FF20 */
+        0xFDu, 0xFFu, 0x00u,    /* 0108 std >$FF00 */
+        0xFDu, 0xFFu, 0xFEu,    /* 010B std >$FFFE */
+        0x0Cu, 0x10u,           /* 010E inc <$10   */
+        0xB7u, 0xFEu, 0xFFu,    /* 0110 sta >$FEFF: below the page, a fault */
+    };
+    static uint8_t ram[OS9_BLOCK_SIZE], top[OS9_BLOCK_SIZE];
+    memset(ram, 0, sizeof(ram));
+    memset(top, 0x55, sizeof(top));
+    memcpy(ram + 0x0100, code, sizeof(code));
+
+    os9_vm_t vm;
+    os9_vm_init(&vm, mode);
+    os9_vm_map_slot(&vm, 0u, 0u, ram, OS9_DAT_PROT_RW);
+    if (mapped) {
+        os9_vm_map_slot(&vm, 7u, 7u, top, OS9_DAT_PROT_RO);
+    } else {
+        ram[0x0100] = 0x86u;    /* lda #2, ora #2: only writes are let through */
+        ram[0x0101] = 0x02u;
+        ram[0x0102] = 0x12u;
+    }
+    vm.cpu.pc = 0x0100u;
+    os9_vm_run(&vm, 200u);
+
+    CHECK(ram[0x0010] == 1u && vm.stop_reason == OS9_VM_STOP_FAULT_WR &&
+          vm.fault_addr == 0xFEFFu,
+          "mode %d mapped %d: expected only $FEFF to fault, got reason=%d addr=$%04X",
+          (int)mode, (int)mapped, vm.stop_reason, vm.fault_addr);
+    bool same = true;
+    for (unsigned i = 0; i < sizeof(top); i++) {
+        same = same && top[i] == 0x55u;
+    }
+    CHECK(same, "mode %d: an I/O page write changed the R/O module", (int)mode);
+    return 0;
+}
+
 int main(void) {
+    for (int mapped = 0; mapped < 2; mapped++) {
+        if (test_io_page_writes(OS9_VM_CPU_6809, mapped != 0) != 0 ||
+            test_io_page_writes(OS9_VM_CPU_6309_NAT, mapped != 0) != 0) {
+            return 1;
+        }
+    }
+
     memset(s_ram0, 0, sizeof(s_ram0));
     memset(s_ram1, 0, sizeof(s_ram1));
     memset(s_code, 0, sizeof(s_code));

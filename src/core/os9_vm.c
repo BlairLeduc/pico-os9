@@ -65,6 +65,19 @@ uint32_t os9_vm_step(os9_vm_t *vm) {
     return hd6309_step(vm);
 }
 
+bool os9_vm_in_wait(const os9_vm_t *vm) {
+    return vm->cpu.wait == MC6809_SYNC || vm->cpu.wait == MC6809_CWAI;
+}
+
+void os9_vm_end_wait(os9_vm_t *vm) {
+    if (vm->cpu.wait == MC6809_CWAI) {
+        bool native = vm->mode != OS9_VM_CPU_6809 &&
+                      (vm->cpu.md & HD6309_MD_NM) != 0u;
+        vm->cpu.s = (uint16_t)(vm->cpu.s + (native ? 14u : 12u));
+    }
+    vm->cpu.wait = MC6809_RUNNING;
+}
+
 /* ---- Trap and fault hooks called from mc6809.c / hd6309.c ------------- */
 
 uint8_t OS9_HOT1(os9_vm_fault_read)(os9_vm_t *vm, uint16_t addr) {
@@ -78,6 +91,12 @@ uint8_t OS9_HOT1(os9_vm_fault_read)(os9_vm_t *vm, uint16_t addr) {
 }
 
 void OS9_HOT1(os9_vm_fault_write)(os9_vm_t *vm, uint16_t addr) {
+    /* The CoCo 3 decodes $FF00-$FFFF as I/O whatever the DAT maps there, so a
+     * program's write never meets its own R/O module. There is no hardware
+     * here to take it: drop it (design.md §4, §8 #19). */
+    if (addr >= OS9_IO_PAGE) {
+        return;
+    }
     if (vm->stop_reason == OS9_VM_STOP_SLICE) {
         vm->stop_reason = OS9_VM_STOP_FAULT_WR;
         vm->fault_addr  = addr;

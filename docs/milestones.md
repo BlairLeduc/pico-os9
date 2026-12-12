@@ -4,6 +4,40 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The original Rogue stuck at "(Press spacebar)"
+
+2026-12-12, on the host and on the PicoCalc, where the game now works.
+
+Found on the board, through the debug probe: 30 spaces were waiting in the
+console's queue, and between two reads of the running board's memory Rogue's
+cycle count rose while its instruction count did not. It was in `SYNC`, which
+it runs after each poll of the keyboard. The VM asserts no interrupt, so the
+first one never ended. `SYNC` and `CWAI` now last until the next tick or
+signal, and use no CPU (`design.md` §8 #20); `test_os9_kernel` fails without it.
+
+On the host the game now goes on to the dungeon. EOU's Rogue calls `F$Sleep`
+instead, and never had the fault.
+
+**Not a fault of ours:** Rogue keeps 23 lines of map and does not check for a
+window of more than 25 rows, so the native 32-row consoles garble it after the
+inventory. Its disk has scripts that set a 24-row window first: `make40`,
+`make80`, and `makegw` for the graphics font. All three work on the host.
+
+## Koronis Rift stopped with error 228 on leaving the ship
+
+2026-12-12, on the host and on the PicoCalc, where the game now goes on to the
+rift.
+
+Koronis Rift sets a bit of the PIA at `$FF20` before it draws each rift. Its
+own write-protected module is mapped there, so the VM stopped it with
+`E$PrcAbt`. On a CoCo 3 the write goes to the hardware. The VM now drops a
+refused write to `$FF00`–`$FFFF` and lets the program go on (`design.md` §8
+#19); `test_vm_6809` fails without it.
+
+On the host, with EOU 1.0.1's disk, the game was played from the ship to
+rifts 1 and 2 and back with no fault. Rescue on Fractalus, which starts only
+from its own folder, flies and reaches its score screen.
+
 ## The window driver compared with real NitrOS-9
 
 2026-12-12, on the host only; **not yet checked on the PicoCalc**. The same
