@@ -13,13 +13,14 @@
 #include "fm_pcf.h"
 
 #define HOST_PCF_ROOT_MAX 512u
+#define HOST_PCF_FULL_MAX (HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u) /* root, path */
 
 typedef struct {
     char  root[HOST_PCF_ROOT_MAX];
     bool  read_only;
     int   fds[OS9_PCF_MAX_FILES];
     void *dirs[OS9_PCF_MAX_OPEN_DIRS]; /* DIR* */
-    char  dir_paths[OS9_PCF_MAX_OPEN_DIRS][HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 2u];
+    char  dir_paths[OS9_PCF_MAX_OPEN_DIRS][HOST_PCF_FULL_MAX];
 } host_pcf_ctx_t;
 
 /* Initialize a POSIX hostfs backend rooted at host directory `root_dir`.

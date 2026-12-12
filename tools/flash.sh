@@ -41,7 +41,7 @@ if [ -z "$openocd" ]; then
     if command -v openocd >/dev/null 2>&1; then
         openocd="$(command -v openocd)"
     else
-        openocd="$(find "$HOME/.pico-sdk/openocd" -mindepth 2 -maxdepth 2 -name openocd -type f 2>/dev/null | sort -V | tail -n 1)"
+        openocd="$( { find "$HOME/.pico-sdk/openocd" -mindepth 2 -maxdepth 2 -name openocd -type f 2>/dev/null || true; } | sort -V | tail -n 1)"
     fi
 fi
 if [ -z "$openocd" ] || [ ! -x "$openocd" ]; then

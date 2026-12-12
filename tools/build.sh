@@ -64,7 +64,8 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$dir" ] && [ ${#names[@]} -gt 1 ]; then die "one directory for ${#names[@]} variants"; fi
 
-newest() { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1; }
+# Nothing, and no failure, if the directory is not there.
+newest() { { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | sort -V | tail -n 1; }
 
 if [ -z "${PICO_SDK_PATH:-}" ] || [ ! -d "$PICO_SDK_PATH" ]; then
     PICO_SDK_PATH="$(newest "$HOME/.pico-sdk/sdk")"

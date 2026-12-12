@@ -35,7 +35,8 @@ missing=0
 row() { printf '  %-16s %s\n' "$1" "$2"; }
 need() { row "$1" "MISSING: $2"; missing=1; }
 want() { row "$1" "not found: $2"; }
-newest() { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1; }
+# Nothing, and no failure, if the directory is not there.
+newest() { { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | sort -V | tail -n 1; }
 
 echo "Host tests (tools/test.sh):"
 for t in cmake cc; do

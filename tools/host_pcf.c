@@ -80,7 +80,7 @@ static bool build_host_path(const host_pcf_ctx_t *ctx, const char *rel_path,
         if (cur_len + 1u + clen >= cap) {
             return false;
         }
-        char try_path[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u];
+        char try_path[HOST_PCF_FULL_MAX];
         snprintf(try_path, sizeof(try_path), "%s/%s", out, comp);
         struct stat st;
         if (stat(try_path, &st) == 0) {
@@ -132,7 +132,7 @@ static void fill_stat(const struct stat *sb, bool vol_ro, os9_hostfs_stat_t *out
 
 static uint8_t op_stat(void *vctx, const char *rel_path, os9_hostfs_stat_t *out) {
     host_pcf_ctx_t *ctx = (host_pcf_ctx_t *)vctx;
-    char full[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u];
+    char full[HOST_PCF_FULL_MAX];
     if (!build_host_path(ctx, rel_path, full, sizeof(full))) {
         return OS9_E_BPNAM;
     }
@@ -149,7 +149,7 @@ static uint8_t op_mkdir(void *vctx, const char *rel_path) {
     if (ctx->read_only) {
         return OS9_E_WP;
     }
-    char full[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u];
+    char full[HOST_PCF_FULL_MAX];
     if (!build_host_path(ctx, rel_path, full, sizeof(full))) {
         return OS9_E_BPNAM;
     }
@@ -164,7 +164,7 @@ static uint8_t op_unlink(void *vctx, const char *rel_path) {
     if (ctx->read_only) {
         return OS9_E_WP;
     }
-    char full[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u];
+    char full[HOST_PCF_FULL_MAX];
     if (!build_host_path(ctx, rel_path, full, sizeof(full))) {
         return OS9_E_BPNAM;
     }
@@ -179,7 +179,7 @@ static uint8_t op_rmdir(void *vctx, const char *rel_path) {
     if (ctx->read_only) {
         return OS9_E_WP;
     }
-    char full[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u];
+    char full[HOST_PCF_FULL_MAX];
     if (!build_host_path(ctx, rel_path, full, sizeof(full))) {
         return OS9_E_BPNAM;
     }
@@ -208,7 +208,7 @@ static uint8_t op_file_open(void *vctx, const char *rel_path,
         return OS9_E_PTHFUL;
     }
 
-    char full[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u];
+    char full[HOST_PCF_FULL_MAX];
     if (!build_host_path(ctx, rel_path, full, sizeof(full))) {
         return OS9_E_BPNAM;
     }
@@ -303,7 +303,7 @@ static uint8_t op_dir_open(void *vctx, const char *rel_path, int *out_handle) {
         return OS9_E_PTHFUL;
     }
 
-    char full[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 4u];
+    char full[HOST_PCF_FULL_MAX];
     if (!build_host_path(ctx, rel_path, full, sizeof(full))) {
         return OS9_E_BPNAM;
     }
@@ -338,7 +338,10 @@ static uint8_t op_dir_next(void *vctx, int handle, os9_hostfs_dirent_t *out) {
         }
 
         char child[HOST_PCF_ROOT_MAX + OS9_PCF_PATH_MAX + 64u];
-        snprintf(child, sizeof(child), "%s/%s", ctx->dir_paths[handle], de->d_name);
+        int n = snprintf(child, sizeof(child), "%s/%s", ctx->dir_paths[handle], de->d_name);
+        if (n < 0 || (size_t)n >= sizeof(child)) {
+            continue; /* never the file a cut-off name would be */
+        }
         struct stat sb;
         if (stat(child, &sb) != 0) {
             continue;
@@ -375,7 +378,7 @@ bool host_pcf_init(host_pcf_ctx_t *ctx, const char *root_dir, bool read_only,
         return false;
     }
     struct stat sb;
-    if (stat(root_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
+    if (strlen(root_dir) >= sizeof(ctx->root) || stat(root_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
         return false;
     }
     memset(ctx, 0, sizeof(*ctx));

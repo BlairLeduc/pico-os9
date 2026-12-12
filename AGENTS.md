@@ -63,7 +63,6 @@ Carried over from `pico-coco` and `pico-coco3`:
 - **The VM is pure OS-9 Level 2 ABI (`SWI2` trap):** do not add CoCo 3
   GIME/PIA hardware emulation inside `pico-os9`. Software requiring
   direct CoCo 3 hardware access belongs on `pico-coco3`.
-
 - **A bug fix brings the test that fails without it.** Plant a bug to show
   that a new test bites, one at a time, and wait a second before restoring
   the file, or `make` will not see it (`EL §3.3`).
