@@ -52,9 +52,11 @@ typedef struct {
     uint16_t rx_count;
     bool     eof_pending;      /* out-of-band host stdin EOF                 */
 
-    /* Active signal characters (synced from last path's PD.OPT). */
+    /* Active signal & pause characters (synced from last path's PD.OPT). */
     uint8_t  int_char;         /* V.INTR (default Ctrl-C = 0x03)             */
     uint8_t  qut_char;         /* V.QUIT (default Ctrl-E = 0x05)             */
+    uint8_t  psc_char;         /* V.PAUS (default Ctrl-W = 0x17)             */
+    bool     paused;           /* output paused (PD.PAU page end or V.PAUS)  */
     uint8_t  last_proc_pid;    /* V.LPRC (signal target PID)                 */
 
     /* SS.SSig armed notification (data ready signal). */

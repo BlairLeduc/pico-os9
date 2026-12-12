@@ -77,6 +77,7 @@ static void sync_dev_sig_chars(os9_scf_path_t *p, uint8_t pid) {
     }
     d->int_char = p->opts[OS9_SCF_INT];
     d->qut_char = p->opts[OS9_SCF_QUT];
+    d->psc_char = p->opts[OS9_SCF_PSC];
     if (pid != 0u) {
         d->last_proc_pid = pid;
     }
@@ -130,6 +131,8 @@ void os9_scf_dev_init(os9_scf_dev_t *dev, void (*tx_byte)(void *ctx, uint8_t ch)
 
     dev->int_char = o[OS9_SCF_INT];
     dev->qut_char = o[OS9_SCF_QUT];
+    dev->psc_char = o[OS9_SCF_PSC];
+    dev->paused   = false;
 }
 
 void os9_scf_set_size(os9_scf_dev_t *dev, uint16_t cols, uint16_t rows) {
@@ -152,6 +155,7 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
         return false;
     }
     if (dev->int_char != 0u && ch == dev->int_char) {
+        dev->paused           = false;
         dev->edit_in_progress = false;
         dev->edit_len         = 0u;
         if (out_sig != NULL) {
@@ -166,6 +170,7 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
         return true;
     }
     if (dev->qut_char != 0u && ch == dev->qut_char) {
+        dev->paused           = false;
         dev->edit_in_progress = false;
         dev->edit_len         = 0u;
         if (out_sig != NULL) {
@@ -176,6 +181,15 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
             dev->rx_head = (uint16_t)((dev->rx_head + 1u) % OS9_SCF_RX_SIZE);
             dev->rx_count++;
         }
+        return true;
+    }
+    if (dev->paused) {
+        /* Any key resumes paused output (PD.PAU / V.PAUS) and is consumed. */
+        dev->paused = false;
+        return true;
+    }
+    if (dev->psc_char != 0u && ch == dev->psc_char) {
+        dev->paused = true;
         return true;
     }
     if (dev->rx_count >= OS9_SCF_RX_SIZE) {
@@ -189,6 +203,7 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
 
 void os9_scf_push_eof(os9_scf_dev_t *dev) {
     if (dev != NULL && dev->active && !dev->is_null) {
+        dev->paused      = false;
         dev->eof_pending = true;
     }
 }
@@ -233,6 +248,8 @@ os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
         return OS9_SCF_STEP_DONE;
     }
     sync_dev_sig_chars(p, proc->pid);
+    p->lines_left = p->opts[OS9_SCF_PAG];
+    dev->paused   = false;
 
     if (!line_mode) {
         /* Raw I$Read (scf.asm:696-765). */
@@ -438,6 +455,9 @@ os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
     sync_dev_sig_chars(p, proc->pid);
 
     while (*io_done < req) {
+        if (line_mode && dev->paused) {
+            return OS9_SCF_STEP_BLOCK;
+        }
         if (dev->tx_ready != NULL && !dev->tx_ready(dev->tx_ctx)) {
             return OS9_SCF_STEP_BLOCK;
         }
@@ -463,15 +483,27 @@ os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
             out_ch = to_upper_ascii(out_ch);
         }
         uint8_t werr = OS9_E_OK;
-        if (out_ch == OS9_C_LF) {
-            if (p->opts[OS9_SCF_ALF] != 0u) {
-                dev_tx_cr(dev, p->opts);
-            } else {
-                werr = dev_tx_raw_ex(dev, proc, OS9_C_CR);
-                if (werr == OS9_E_OK) werr = dev_tx_raw_ex(dev, proc, OS9_C_LF);
+        if (out_ch == OS9_C_LF || out_ch == OS9_C_CR) {
+            /* End-of-page pause (PD.PAU / PD.PAG, scf.asm): block before
+             * emitting the newline that would scroll the top line off-screen. */
+            if (p->opts[OS9_SCF_PAU] != 0u && p->opts[OS9_SCF_PAG] > 0u) {
+                if (p->lines_left <= 1u) {
+                    p->lines_left = p->opts[OS9_SCF_PAG];
+                    dev->paused   = true;
+                    return OS9_SCF_STEP_BLOCK;
+                }
+                p->lines_left--;
             }
-        } else if (out_ch == OS9_C_CR) {
-            dev_tx_cr(dev, p->opts);
+            if (out_ch == OS9_C_LF) {
+                if (p->opts[OS9_SCF_ALF] != 0u) {
+                    dev_tx_cr(dev, p->opts);
+                } else {
+                    werr = dev_tx_raw_ex(dev, proc, OS9_C_CR);
+                    if (werr == OS9_E_OK) werr = dev_tx_raw_ex(dev, proc, OS9_C_LF);
+                }
+            } else {
+                dev_tx_cr(dev, p->opts);
+            }
         } else {
             werr = dev_tx_raw_ex(dev, proc, out_ch);
         }

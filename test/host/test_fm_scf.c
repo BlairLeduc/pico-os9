@@ -154,6 +154,50 @@ int main(void) {
     os9_io_scf_feed(&io, &k, &term, OS9_C_INTR);
     CHECK(p->state == OS9_PROC_READY, "woken by ctrl-c");
     CHECK(p->pending_sig == OS9_S_INTRPT, "sig=%u", (unsigned)p->pending_sig);
+    p->pending_sig = 0u;
+    term.rx_count = term.rx_head = term.rx_tail = 0u;
+
+    /* 5. Test PD.PAU / PD.PAG page pause (`tmode pause`) and Ctrl-W pause. */
+    p->vm.cpu.a = 1u;
+    p->vm.cpu.b = OS9_SS_OPT;
+    p->vm.cpu.x = 0x0300u;
+    CHECK(k.io.on_io_call(&k, p, OS9_I_GETSTT, k.io.ctx), "opt get for pau");
+    CHECK(os9_vm_write8(&p->vm, 0x0300u + OS9_SCF_PAU, 1u), "set pau=1");
+    CHECK(os9_vm_write8(&p->vm, 0x0300u + OS9_SCF_PAG, 3u), "set pag=3");
+    CHECK(k.io.on_io_call(&k, p, OS9_I_SETSTT, k.io.ctx), "opt set pau=1 pag=3");
+
+    const char *ln = "row\r";
+    for (int i = 0; i < 4; i++) {
+        CHECK(os9_vm_write8(&p->vm, (uint16_t)(0x0400u + i), (uint8_t)ln[i]), "write ln");
+    }
+    /* First 2 lines complete immediately (lines_left 3 -> 2 -> 1). */
+    for (int n = 0; n < 2; n++) {
+        p->vm.cpu.a = 1u;
+        p->vm.cpu.x = 0x0400u;
+        p->vm.cpu.y = 4u;
+        CHECK(k.io.on_io_call(&k, p, OS9_I_WRITLN, k.io.ctx), "line %d ok", n + 1);
+        CHECK((p->vm.cpu.cc & MC6809_CC_C) == 0u, "line %d no err", n + 1);
+    }
+    /* 3rd line blocks at end-of-page before emitting CR. */
+    p->vm.cpu.a = 1u;
+    p->vm.cpu.x = 0x0400u;
+    p->vm.cpu.y = 4u;
+    CHECK(!k.io.on_io_call(&k, p, OS9_I_WRITLN, k.io.ctx), "line 3 pauses");
+    CHECK(p->state == OS9_PROC_WAIT_IO && term.paused, "paused on page end");
+    /* Pressing space resumes output and consumes the keypress. */
+    os9_io_scf_feed(&io, &k, &term, ' ');
+    CHECK(p->state == OS9_PROC_READY && !term.paused, "resumed by keypress");
+    CHECK(term.rx_count == 0u, "resume key consumed");
+
+    /* Ctrl-W manually pauses subsequent cooked output until next keypress. */
+    os9_io_scf_feed(&io, &k, &term, OS9_C_PAUS);
+    CHECK(term.paused, "ctrl-w paused");
+    p->vm.cpu.a = 1u;
+    p->vm.cpu.x = 0x0400u;
+    p->vm.cpu.y = 4u;
+    CHECK(!k.io.on_io_call(&k, p, OS9_I_WRITLN, k.io.ctx), "blocked by ctrl-w");
+    os9_io_scf_feed(&io, &k, &term, ' ');
+    CHECK(p->state == OS9_PROC_READY && !term.paused, "resumed after ctrl-w");
 
     TEST_DONE();
 }

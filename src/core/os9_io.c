@@ -1958,6 +1958,7 @@ void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
             (void)os9_kernel_send_signal(k, tpid, tsig);
         }
         pump_scf_waiters(io, k, dev);
+        os9_io_scf_pump_tx(io, k, dev);
     }
 }
 
@@ -1965,6 +1966,7 @@ void os9_io_scf_feed_eof(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev) {
     os9_scf_push_eof(dev);
     if (k != NULL) {
         pump_scf_waiters(io, k, dev);
+        os9_io_scf_pump_tx(io, k, dev);
     }
 }
 
