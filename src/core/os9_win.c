@@ -644,8 +644,18 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         return exec_owset(w, a);
     case 0x23u: /* OWEnd */
         return exec_owend(w);
-    case 0x25u: /* CWArea */
-        return apply_cwarea(w, a[0], a[1], a[2], a[3]);
+    case 0x25u: /* CWArea */ {
+        uint8_t cpx = a[0], cpy = a[1], szx = a[2], szy = a[3];
+        /* Preserve bottom horizontal scroll bar row on WT.FSWin framed windows. */
+        if (w->mv_wtype == OS9_WT_FSWIN && w->mv_outer_h > 2u &&
+            (unsigned)cpy + szy >= (unsigned)w->mv_outer_y + w->mv_outer_h) {
+            uint8_t max_y = (uint8_t)(w->mv_outer_y + w->mv_outer_h - 1u);
+            if (cpy < max_y) {
+                szy = (uint8_t)(max_y - cpy);
+            }
+        }
+        return apply_cwarea(w, cpx, cpy, szx, szy);
+    }
 
     case 0x29u: { /* DefGPB: grp, buf, len(2B BE) */
         uint16_t len = os9_be16(&a[2]);
@@ -1825,7 +1835,7 @@ static uint8_t mv_draw_menubar(os9_win_t *w, os9_proc_t *proc, uint16_t desc_add
     int32_t bar_y1 = fy0 + (int32_t)ch - 1;
     if (bar_y1 > fy1) bar_y1 = fy1;
 
-    /* Solid inverted menu/title bar across top row of frame. */
+    /* Solid menu/title bar across top row of frame. */
     os9_gfx_bar(&w->gfx, fx0, fy0, fx1, bar_y1, fg, OS9_LSET_NONE);
 
     /* Close box gadget at leftmost cell [fx0+1..fx0+cw-2]. */
@@ -1853,7 +1863,7 @@ static uint8_t mv_draw_menubar(os9_win_t *w, os9_proc_t *proc, uint16_t desc_add
             uint8_t start_c = col;
             for (size_t k = 0u; k < tlen && col < max_col; k++, col++) {
                 os9_gfx_draw_char(&w->gfx, (int32_t)col * cw, fy0,
-                                  &os9_font_8x10, mn[k], bg, fg, true, false, false);
+                                  &os9_font_8x10, mn[k], bg, fg, false, false, false);
             }
             if (w->mv_nmenus < OS9_MV_MAX_MENUS) {
                 w->mv_menus[w->mv_nmenus].id        = mn[15];
@@ -1877,10 +1887,12 @@ static uint8_t mv_draw_menubar(os9_win_t *w, os9_proc_t *proc, uint16_t desc_add
             uint8_t max_col = (uint8_t)(w->mv_outer_x + w->mv_outer_w);
             for (size_t k = 0u; k < tlen && col < max_col; k++, col++) {
                 os9_gfx_draw_char(&w->gfx, (int32_t)col * cw, fy0,
-                                  &os9_font_8x10, wn[k], bg, fg, true, false, false);
+                                  &os9_font_8x10, wn[k], bg, fg, false, false, false);
             }
         }
     }
+    /* Crisp bottom separator rule drawn after text so descenders/fills don't break it. */
+    os9_gfx_line(&w->gfx, fx0, bar_y1, fx1, bar_y1, bg, OS9_LSET_NONE);
 
     w->gfx.clip_x0 = saved_x0;
     w->gfx.clip_y0 = saved_y0;
@@ -1907,22 +1919,24 @@ static void mv_draw_sbars(os9_win_t *w, uint8_t hpos, uint8_t vpos) {
     uint16_t fg = active_fg_color(w);
     uint16_t bg = active_bg_color(w);
 
-    /* Right vertical scroll bar (1 cell wide) */
+    /* Right vertical scroll bar (1 cell wide): fg track with bg outline/arrows/thumb. */
     int32_t vx0 = fx1 - (int32_t)cw + 1;
     int32_t vy0 = fy0 + (int32_t)ch;
     int32_t vy1 = fy1 - (int32_t)ch;
     if (vy1 > vy0 + (int32_t)ch) {
-        os9_gfx_bar(&w->gfx, vx0, vy0, fx1, vy1, bg, OS9_LSET_NONE);
-        os9_gfx_box(&w->gfx, vx0, vy0, fx1, vy1, fg, OS9_LSET_NONE);
+        os9_gfx_bar(&w->gfx, vx0, vy0, fx1, vy1, fg, OS9_LSET_NONE);
+        os9_gfx_box(&w->gfx, vx0, vy0, fx1, vy1, bg, OS9_LSET_NONE);
         /* Up & down arrow boxes */
-        os9_gfx_draw_char(&w->gfx, vx0, vy0, &os9_font_8x10, '^', fg, bg, true, false, false);
-        os9_gfx_draw_char(&w->gfx, vx0, vy1 - (int32_t)ch + 1, &os9_font_8x10, 'v', fg, bg, true, false, false);
+        os9_gfx_box(&w->gfx, vx0, vy0, fx1, vy0 + (int32_t)ch - 1, bg, OS9_LSET_NONE);
+        os9_gfx_draw_char(&w->gfx, vx0, vy0, &os9_font_8x10, '^', bg, fg, false, false, false);
+        os9_gfx_box(&w->gfx, vx0, vy1 - (int32_t)ch + 1, fx1, vy1, bg, OS9_LSET_NONE);
+        os9_gfx_draw_char(&w->gfx, vx0, vy1 - (int32_t)ch + 1, &os9_font_8x10, 'v', bg, fg, false, false, false);
         /* Vertical thumb */
         uint8_t max_v = (w->mv_outer_h > 4u) ? (uint8_t)(w->mv_outer_h - 4u) : 1u;
         uint8_t vp = (vpos >= max_v) ? (uint8_t)(max_v - 1u) : vpos;
         int32_t ty = vy0 + (int32_t)(vp + 1u) * ch;
         if (ty + (int32_t)ch - 2 <= vy1 - (int32_t)ch) {
-            os9_gfx_bar(&w->gfx, vx0 + 2, ty + 1, fx1 - 2, ty + (int32_t)ch - 2, fg, OS9_LSET_NONE);
+            os9_gfx_bar(&w->gfx, vx0 + 2, ty + 1, fx1 - 2, ty + (int32_t)ch - 2, bg, OS9_LSET_NONE);
         }
     }
 
@@ -1931,22 +1945,24 @@ static void mv_draw_sbars(os9_win_t *w, uint8_t hpos, uint8_t vpos) {
     int32_t hx1 = fx1 - (int32_t)cw;
     int32_t hy0 = fy1 - (int32_t)ch + 1;
     if (hx1 > hx0 + (int32_t)cw) {
-        os9_gfx_bar(&w->gfx, hx0, hy0, hx1, fy1, bg, OS9_LSET_NONE);
-        os9_gfx_box(&w->gfx, hx0, hy0, hx1, fy1, fg, OS9_LSET_NONE);
-        os9_gfx_draw_char(&w->gfx, hx0, hy0, &os9_font_8x10, '<', fg, bg, true, false, false);
-        os9_gfx_draw_char(&w->gfx, hx1 - (int32_t)cw + 1, hy0, &os9_font_8x10, '>', fg, bg, true, false, false);
+        os9_gfx_bar(&w->gfx, hx0, hy0, hx1, fy1, fg, OS9_LSET_NONE);
+        os9_gfx_box(&w->gfx, hx0, hy0, hx1, fy1, bg, OS9_LSET_NONE);
+        os9_gfx_box(&w->gfx, hx0, hy0, hx0 + (int32_t)cw - 1, fy1, bg, OS9_LSET_NONE);
+        os9_gfx_draw_char(&w->gfx, hx0, hy0, &os9_font_8x10, '<', bg, fg, false, false, false);
+        os9_gfx_box(&w->gfx, hx1 - (int32_t)cw + 1, hy0, hx1, fy1, bg, OS9_LSET_NONE);
+        os9_gfx_draw_char(&w->gfx, hx1 - (int32_t)cw + 1, hy0, &os9_font_8x10, '>', bg, fg, false, false, false);
         uint8_t max_h = (w->mv_outer_w > 4u) ? (uint8_t)(w->mv_outer_w - 4u) : 1u;
         uint8_t hp = (hpos >= max_h) ? (uint8_t)(max_h - 1u) : hpos;
         int32_t tx = hx0 + (int32_t)(hp + 1u) * cw;
         if (tx + (int32_t)cw - 2 <= hx1 - (int32_t)cw) {
-            os9_gfx_bar(&w->gfx, tx + 1, hy0 + 2, tx + (int32_t)cw - 2, fy1 - 2, fg, OS9_LSET_NONE);
+            os9_gfx_bar(&w->gfx, tx + 1, hy0 + 2, tx + (int32_t)cw - 2, fy1 - 2, bg, OS9_LSET_NONE);
         }
     }
 
     /* Bottom-right corner/grow box */
-    os9_gfx_bar(&w->gfx, vx0, hy0, fx1, fy1, bg, OS9_LSET_NONE);
-    os9_gfx_box(&w->gfx, vx0, hy0, fx1, fy1, fg, OS9_LSET_NONE);
-    os9_gfx_box(&w->gfx, vx0 + 2, hy0 + 2, fx1 - 2, fy1 - 2, fg, OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, vx0, hy0, fx1, fy1, fg, OS9_LSET_NONE);
+    os9_gfx_box(&w->gfx, vx0, hy0, fx1, fy1, bg, OS9_LSET_NONE);
+    os9_gfx_box(&w->gfx, vx0 + 2, hy0 + 2, fx1 - 2, fy1 - 2, bg, OS9_LSET_NONE);
 
     w->gfx.clip_x0 = saved_x0;
     w->gfx.clip_y0 = saved_y0;
@@ -1994,6 +2010,7 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
     w->gfx.clip_y1 = w->gfx.height;
 
     uint16_t fg = active_fg_color(w);
+    uint16_t bg = active_bg_color(w);
     uint8_t err = OS9_E_OK;
 
     if (wtype == OS9_WT_FWIN || wtype == OS9_WT_FSWIN) {
@@ -2001,8 +2018,8 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
         w->mv_wtype     = wtype;
         w->mv_owner_pid = proc->pid;
         w->mv_desc_addr = desc_addr;
-        /* Outer single-line border */
-        os9_gfx_box(&w->gfx, fx0, fy0, fx1, fy1, fg, OS9_LSET_NONE);
+        /* Outer single-line border in contrasting bg color (black on gray Multi-Vue). */
+        os9_gfx_box(&w->gfx, fx0, fy0, fx1, fy1, bg, OS9_LSET_NONE);
         err = mv_draw_menubar(w, proc, desc_addr);
         if (err != OS9_E_OK) {
             w->mv_wtype = OS9_WT_NBOX;
