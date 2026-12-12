@@ -18,7 +18,7 @@
 #define OS9_OVERLAY_MAX_IMGS   16u
 #define OS9_OVERLAY_PATH_MAX   96u
 #define OS9_OVERLAY_COLS       42u
-#define OS9_OVERLAY_ROWS       17u
+#define OS9_OVERLAY_ROWS       18u
 
 typedef enum {
     OS9_OV_VIEW_MAIN   = 0,
@@ -51,6 +51,8 @@ typedef struct {
     void (*on_set_mouse)(void *ctx, bool on);
     void (*on_set_lcd_bkl)(void *ctx, uint8_t val);
     void (*on_set_kbd_bkl)(void *ctx, uint8_t val);
+    uint32_t (*on_get_speed_khz)(void *ctx);
+    void (*on_set_speed_khz)(void *ctx, uint32_t khz);
     bool (*on_save_ini)(void *ctx);
     void (*on_reboot)(void *ctx);
 } os9_overlay_ops_t;
@@ -68,6 +70,7 @@ typedef struct {
     bool                 mouse_mode;
     uint8_t              lcd_bkl;     /* 16..240                             */
     uint8_t              kbd_bkl;     /* 0..240                              */
+    uint32_t             speed_khz;   /* 0=Max, 3580, 1790 (CoCo 3), 895     */
 
     char                 imgs[OS9_OVERLAY_MAX_IMGS][OS9_OVERLAY_PATH_MAX];
     unsigned             img_count;

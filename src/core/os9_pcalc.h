@@ -33,6 +33,7 @@ typedef struct {
     uint8_t  kbd_bkl;       /* 0..240                          */
     uint16_t clk_mhz;       /* RP2350 clk_sys in MHz (0=host)  */
     uint16_t cfg_clk_mhz;   /* configured os9.ini clock (0/150/300) */
+    uint32_t vm_speed_khz;  /* VM cycle limit in kHz (0 = Max) */
 } os9_pcalc_hw_info_t;
 
 typedef struct {
@@ -51,6 +52,7 @@ typedef struct {
     void (*set_kbd_bkl)(void *ctx, uint8_t val);
     /* M9 config & benchmark callbacks (optional). */
     bool (*set_clock_mhz)(void *ctx, uint16_t mhz);
+    void (*set_vm_speed_khz)(void *ctx, uint32_t khz);
     bool (*save_ini)(void *ctx);
     bool (*run_bench)(void *ctx, char *out, size_t cap, size_t *len);
 } os9_pcalc_ops_t;

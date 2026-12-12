@@ -25,14 +25,15 @@ enum {
     ITEM_D2 = 2,
     ITEM_D3 = 3,
     ITEM_FONT = 4,
-    ITEM_BAR = 5,
-    ITEM_MOUSE = 6,
-    ITEM_LCD_BKL = 7,
-    ITEM_KBD_BKL = 8,
-    ITEM_SAVE_INI = 9,
-    ITEM_REBOOT = 10,
-    ITEM_CLOSE = 11,
-    ITEM_COUNT = 12,
+    ITEM_SPEED = 5,
+    ITEM_BAR = 6,
+    ITEM_MOUSE = 7,
+    ITEM_LCD_BKL = 8,
+    ITEM_KBD_BKL = 9,
+    ITEM_SAVE_INI = 10,
+    ITEM_REBOOT = 11,
+    ITEM_CLOSE = 12,
+    ITEM_COUNT = 13,
 };
 
 #define PICKER_VISIBLE 10u
@@ -63,11 +64,34 @@ static const char *font_mode_name(uint8_t idx) {
     }
 }
 
+static const uint32_t k_speed_presets[4] = { 0u, 3580u, 1790u, 895u };
+
+static uint8_t speed_preset_idx(uint32_t khz) {
+    if (khz == 0u)     return 0u;
+    if (khz >= 2600u)  return 1u;
+    if (khz >= 1300u)  return 2u;
+    return 3u;
+}
+
+static const char *speed_label(uint32_t khz, char buf[24]) {
+    if (khz == 0u)    return "Max (Full)";
+    if (khz == 3580u) return "3.58 MHz (2x)";
+    if (khz == 1790u) return "1.79 MHz (CoCo 3)";
+    if (khz == 895u)  return "0.89 MHz (CoCo 2)";
+    snprintf(buf, 24u, "%lu.%02lu MHz",
+             (unsigned long)(khz / 1000u),
+             (unsigned long)((khz % 1000u) / 10u));
+    return buf;
+}
+
 static void refresh_state(os9_overlay_t *ov) {
     if (ov->ops.on_refresh != NULL) {
         ov->ops.on_refresh(ov->ops.ctx, ov->drives,
                            &ov->font_idx, &ov->status_bar, &ov->mouse_mode,
                            &ov->lcd_bkl, &ov->kbd_bkl);
+    }
+    if (ov->ops.on_get_speed_khz != NULL) {
+        ov->speed_khz = ov->ops.on_get_speed_khz(ov->ops.ctx);
     }
 }
 
@@ -170,6 +194,15 @@ static void handle_main_adjust(os9_overlay_t *ov, int dir) {
         ov->font_idx = next;
         if (ov->ops.on_set_font != NULL) {
             ov->ops.on_set_font(ov->ops.ctx, next);
+        }
+        break;
+    }
+    case ITEM_SPEED: {
+        uint8_t cur  = speed_preset_idx(ov->speed_khz);
+        uint8_t next = (uint8_t)((cur + (dir > 0 ? 1u : 3u)) & 3u);
+        ov->speed_khz = k_speed_presets[next];
+        if (ov->ops.on_set_speed_khz != NULL) {
+            ov->ops.on_set_speed_khz(ov->ops.ctx, ov->speed_khz);
         }
         break;
     }
@@ -400,6 +433,12 @@ static void format_row(const os9_overlay_t *ov, uint8_t r,
                 snprintf(tmp, sizeof(tmp), "%s Font Mode : %s",
                          mark, font_mode_name(ov->font_idx));
                 break;
+            case ITEM_SPEED: {
+                char sbuf[24];
+                snprintf(tmp, sizeof(tmp), "%s VM Speed  : %s",
+                         mark, speed_label(ov->speed_khz, sbuf));
+                break;
+            }
             case ITEM_BAR:
                 snprintf(tmp, sizeof(tmp), "%s Status Bar: %s",
                          mark, ov->status_bar ? "ON" : "OFF");

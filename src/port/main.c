@@ -763,14 +763,41 @@ static uint8_t pcalc_unmount_drive(void *ctx, uint8_t drive_idx) {
     return OS9_E_OK;
 }
 
+static uint32_t s_vm_speed_khz = 0u; /* 0 = Max (unthrottled), else target kHz */
+static uint64_t s_pace_last_us = 0u;
+static int64_t  s_pace_budget  = 0;
+static uint32_t s_pace_rem     = 0u;
+
+static uint32_t get_vm_speed_khz(void *ctx) {
+    (void)ctx;
+    return s_vm_speed_khz;
+}
+
+static void set_vm_speed_khz(void *ctx, uint32_t khz) {
+    (void)ctx;
+    s_vm_speed_khz = khz;
+    s_pace_last_us = time_us_64();
+    s_pace_budget  = 0;
+    s_pace_rem     = 0u;
+    if (khz == 0u) {
+        log_printf("vm: speed=Max (unthrottled)\n");
+    } else {
+        log_printf("vm: speed=%lu.%02lu MHz (%lu kHz)\n",
+                   (unsigned long)(khz / 1000u),
+                   (unsigned long)((khz % 1000u) / 10u),
+                   (unsigned long)khz);
+    }
+}
+
 static void pcalc_get_hw_info(void *ctx, os9_pcalc_hw_info_t *out) {
     (void)ctx;
-    out->battery_pct = s_bat_pct;
-    out->charging    = s_bat_chg;
-    out->lcd_bkl     = s_backlight;
-    out->kbd_bkl     = s_kbd_bkl;
-    out->clk_mhz     = (uint16_t)(g_board.clk_sys_hz / 1000000u);
-    out->cfg_clk_mhz = g_ini.clock_mhz;
+    out->battery_pct  = s_bat_pct;
+    out->charging     = s_bat_chg;
+    out->lcd_bkl      = s_backlight;
+    out->kbd_bkl      = s_kbd_bkl;
+    out->clk_mhz      = (uint16_t)(g_board.clk_sys_hz / 1000000u);
+    out->cfg_clk_mhz  = g_ini.clock_mhz;
+    out->vm_speed_khz = s_vm_speed_khz;
 }
 
 static bool pcalc_set_clock_mhz(void *ctx, uint16_t mhz) {
@@ -1352,33 +1379,36 @@ int main(void) {
         &s_rbf_vols[1], &s_rbf_vols[2], &s_rbf_vols[3], &s_rbf_vols[4]
     };
     os9_pcalc_ops_t pc_ops = {
-        .ctx            = NULL,
-        .get_drive_info = pcalc_get_drive_info,
-        .mount_drive    = pcalc_mount_drive,
-        .unmount_drive  = pcalc_unmount_drive,
-        .get_hw_info    = pcalc_get_hw_info,
-        .set_lcd_bkl    = req_set_lcd_bkl,
-        .set_kbd_bkl    = req_set_kbd_bkl,
-        .set_clock_mhz  = pcalc_set_clock_mhz,
-        .save_ini       = save_current_ini,
-        .run_bench      = pcalc_run_bench,
+        .ctx              = NULL,
+        .get_drive_info   = pcalc_get_drive_info,
+        .mount_drive      = pcalc_mount_drive,
+        .unmount_drive    = pcalc_unmount_drive,
+        .get_hw_info      = pcalc_get_hw_info,
+        .set_lcd_bkl      = req_set_lcd_bkl,
+        .set_kbd_bkl      = req_set_kbd_bkl,
+        .set_clock_mhz    = pcalc_set_clock_mhz,
+        .set_vm_speed_khz = set_vm_speed_khz,
+        .save_ini         = save_current_ini,
+        .run_bench        = pcalc_run_bench,
     };
     os9_pcalc_init(&s_pcalc, &s_kernel, &s_io, &s_win_mgr, d_vols, &pc_ops);
     (void)os9_pcalc_install_modules(&s_kernel);
 
     os9_overlay_ops_t ov_ops = {
-        .ctx            = NULL,
-        .on_refresh     = ov_on_refresh,
-        .on_list_imgs   = ov_on_list_imgs,
-        .on_mount       = ov_on_mount,
-        .on_unmount     = ov_on_unmount,
-        .on_set_font    = ov_on_set_font,
-        .on_set_bar     = ov_on_set_bar,
-        .on_set_mouse   = ov_on_set_mouse,
-        .on_set_lcd_bkl = req_set_lcd_bkl,
-        .on_set_kbd_bkl = req_set_kbd_bkl,
-        .on_save_ini    = save_current_ini,
-        .on_reboot      = ov_on_reboot,
+        .ctx              = NULL,
+        .on_refresh       = ov_on_refresh,
+        .on_list_imgs     = ov_on_list_imgs,
+        .on_mount         = ov_on_mount,
+        .on_unmount       = ov_on_unmount,
+        .on_set_font      = ov_on_set_font,
+        .on_set_bar       = ov_on_set_bar,
+        .on_set_mouse     = ov_on_set_mouse,
+        .on_set_lcd_bkl   = req_set_lcd_bkl,
+        .on_set_kbd_bkl   = req_set_kbd_bkl,
+        .on_get_speed_khz = get_vm_speed_khz,
+        .on_set_speed_khz = set_vm_speed_khz,
+        .on_save_ini      = save_current_ini,
+        .on_reboot        = ov_on_reboot,
     };
     os9_overlay_init(&s_overlay, &ov_ops);
     os9_overlay_set_lock(&s_overlay, win_lock_cb, win_unlock_cb, NULL);
@@ -1555,14 +1585,46 @@ int main(void) {
             next_tick_us = now + 16667u;
         }
 
-        /* Execute one OS-9 process slice and measure VM throughput (§8 #12). */
-        uint64_t c0 = s_kernel.total_cycles;
-        uint64_t t0 = time_us_64();
-        bool ran = os9_kernel_step(&s_kernel, 4096u);
-        uint64_t t1 = time_us_64();
-        if (ran) {
-            hb_cycles  += (s_kernel.total_cycles - c0);
-            hb_busy_us += (t1 - t0);
+        /* Execute one OS-9 process slice (optionally paced to s_vm_speed_khz)
+         * and measure VM throughput (§8 #12). */
+        bool     ran = false;
+        uint64_t t1  = now;
+        if (s_vm_speed_khz == 0u) {
+            uint64_t c0 = s_kernel.total_cycles;
+            uint64_t t0 = time_us_64();
+            ran = os9_kernel_step(&s_kernel, 4096u);
+            t1  = time_us_64();
+            if (ran) {
+                hb_cycles  += (s_kernel.total_cycles - c0);
+                hb_busy_us += (t1 - t0);
+            }
+        } else {
+            uint64_t dt_us = (now >= s_pace_last_us) ? (now - s_pace_last_us) : 0u;
+            if (dt_us > 20000u) dt_us = 20000u;
+            if (dt_us > 0u) {
+                s_pace_last_us = now;
+                uint64_t num   = dt_us * (uint64_t)s_vm_speed_khz + s_pace_rem;
+                s_pace_budget += (int64_t)(num / 1000u);
+                s_pace_rem     = (uint32_t)(num % 1000u);
+                int64_t max_b  = (int64_t)s_vm_speed_khz * 20;
+                if (s_pace_budget > max_b) s_pace_budget = max_b;
+            }
+            if (s_pace_budget > 0) {
+                uint32_t slice = (s_pace_budget > 512) ? 512u : (uint32_t)s_pace_budget;
+                uint64_t c0    = s_kernel.total_cycles;
+                uint64_t t0    = time_us_64();
+                ran = os9_kernel_step(&s_kernel, slice);
+                t1  = time_us_64();
+                if (ran) {
+                    uint64_t used  = s_kernel.total_cycles - c0;
+                    s_pace_budget -= (int64_t)used;
+                    hb_cycles     += used;
+                    hb_busy_us    += (t1 - t0);
+                } else {
+                    s_pace_budget = 0;
+                    s_pace_rem    = 0u;
+                }
+            }
         }
 
         g_free_kb = (uint16_t)(s_kernel.mem.free_blocks * (OS9_BLOCK_SIZE / 1024u));

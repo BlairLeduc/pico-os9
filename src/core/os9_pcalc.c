@@ -314,6 +314,11 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         if (pc->kernel != NULL) {
             out_append(out, cap, len, " (%s)", os9_ini_cpu_name(pc->kernel->default_cpu_mode));
         }
+        if (hw.vm_speed_khz > 0u) {
+            out_append(out, cap, len, " Lim:%lu.%02luMHz",
+                       (unsigned long)(hw.vm_speed_khz / 1000u),
+                       (unsigned long)((hw.vm_speed_khz % 1000u) / 10u));
+        }
         out_append(out, cap, len, "\n");
         return OS9_E_OK;
     }
@@ -327,6 +332,7 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
                    "       pcalc bkl <16..240>    LCD light\n"
                    "       pcalc kbkl <0..240>    key light\n"
                    "       pcalc cpu 6809|6309    default CPU\n"
+                   "       pcalc speed <max|1.79> VM speed\n"
                    "       pcalc clock 150|300    next boot MHz\n"
                    "       pcalc save             write os9.ini\n"
                    "       pcalc bench            run VM bench\n"
@@ -427,6 +433,59 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         }
         out_append(out, cap, len, "CPU default=%s (pcalc save to persist)\n",
                    os9_ini_cpu_name(pc->kernel->default_cpu_mode));
+        return OS9_E_OK;
+    }
+
+    if (streq_ci(tok1, "speed")) {
+        if (tok2[0] == '\0') {
+            if (hw.vm_speed_khz == 0u) {
+                out_append(out, cap, len, "VM speed: Max (unthrottled)\n");
+            } else {
+                out_append(out, cap, len, "VM speed: %lu.%02lu MHz (%lu kHz)\n",
+                           (unsigned long)(hw.vm_speed_khz / 1000u),
+                           (unsigned long)((hw.vm_speed_khz % 1000u) / 10u),
+                           (unsigned long)hw.vm_speed_khz);
+            }
+            return OS9_E_OK;
+        }
+        uint32_t khz = 0u;
+        bool ok = true;
+        if (streq_ci(tok2, "max") || streq_ci(tok2, "full") ||
+            streq_ci(tok2, "off") || strcmp(tok2, "0") == 0) {
+            khz = 0u;
+        } else if (streq_ci(tok2, "coco") || streq_ci(tok2, "coco3") ||
+                   strcmp(tok2, "1.79") == 0 || strcmp(tok2, "1.78") == 0) {
+            khz = 1790u;
+        } else if (streq_ci(tok2, "coco2") || streq_ci(tok2, "coco1") ||
+                   strcmp(tok2, "0.89") == 0 || strcmp(tok2, "0.9") == 0) {
+            khz = 895u;
+        } else if (strcmp(tok2, "3.58") == 0 || streq_ci(tok2, "2x")) {
+            khz = 3580u;
+        } else {
+            char *endp = NULL;
+            long  val  = strtol(tok2, &endp, 10);
+            if (endp == tok2 || *endp != '\0' || val < 100 || val > 20000) {
+                ok = false;
+            } else {
+                khz = (uint32_t)val;
+            }
+        }
+        if (!ok) {
+            out_append(out, cap, len,
+                       "pcalc speed: use max, 3.58, 1.79 (coco), 0.89, or 100..20000 kHz\n");
+            return OS9_E_ILLARG;
+        }
+        if (pc->ops.set_vm_speed_khz != NULL) {
+            pc->ops.set_vm_speed_khz(pc->ops.ctx, khz);
+        }
+        if (khz == 0u) {
+            out_append(out, cap, len, "VM speed=Max (unthrottled)\n");
+        } else {
+            out_append(out, cap, len, "VM speed=%lu.%02lu MHz (%lu kHz)\n",
+                       (unsigned long)(khz / 1000u),
+                       (unsigned long)((khz % 1000u) / 10u),
+                       (unsigned long)khz);
+        }
         return OS9_E_OK;
     }
 
