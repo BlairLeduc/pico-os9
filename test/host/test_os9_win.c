@@ -957,7 +957,7 @@ static int test_ascrn_montr_joy_unit(void) {
 
 /* ---- Get/Put buffer capacity (grfdrv.asm L08E1-L0A52) ----------------- */
 
-#define GPC_N 400u /* EOU's startup loads 120; gshell then adds 2 per icon */
+#define GPC_N 400u /* EOU's startup loads 111, gshell 9, then 2 per icon */
 
 static uint8_t gpc_byte(unsigned n, unsigned i) {
     return (uint8_t)(n * 31u + i * 7u + (n >> 8));

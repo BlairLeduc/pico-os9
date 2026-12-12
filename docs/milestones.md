@@ -11,13 +11,13 @@ file keeps the record (`EL §14.3`).
 window. Reproduced on the host build from a copy of the owner's 128 MB VHD.
 
 - **Cause:** the buffer table held 128 entries, and each took a whole 8 KB
-  block. EOU's startup loads 120 buffers (fonts, patterns, pointers) and
-  `gshell` two more per icon, so the fifth icon's `GPLoad` returned
+  block. EOU's startup loads 111 buffers (fonts, patterns, pointers),
+  `gshell` 9 as it starts and two more per icon, so the fifth icon's `GPLoad` returned
   `E$TblFul` and the data that followed it was printed. The 128 buffers
   held about 60 KB of data, in 1 MB.
 - **Now** buffers of up to 8 KB share blocks in 32-byte units, as `GrfDrv`'s
   do, and the table holds 512. `GrfDrv` has no such limit, only memory; a
-  group holds at most 255, so 512 is startup's 120 and one `gshell` at its
+  group holds at most 255, so 512 is startup's 111 and one `gshell` at its
   fullest. `SS.MpGPB` returns the buffer's address within its block.
 - A failed `GPLoad` still lets its data through, as `CoWin` does.
 - `test_os9_win` loads 400 icons and checks every byte; six planted bugs each
