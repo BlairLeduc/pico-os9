@@ -9,9 +9,9 @@ process executes unmodified **MC6809 or HD6309 NitrOS-9 Level 2
 binaries** inside a lightweight per-process virtual machine whose
 `SWI2` system calls trap directly into the ARM kernel.
 
-**Status: M0–M7 complete (ready for M8)**, 2026-12-11. Core scoping
-decisions (§1, §5) are approved; M0–M7 passed both host CTest (17/17)
-and real PicoCalc hardware verification (`docs/milestones.md`).
+**Status: M0–M9 complete**, 2026-12-11. Core scoping
+decisions (§1, §5) are approved; M0–M9 passed both host CTest and real
+PicoCalc hardware verification (`docs/milestones.md`).
 Guest ABI facts taken from memory rather than verified directly against
 NitrOS-9 sources or executed binaries are tracked in §8 and must be
 settled before becoming constants.
@@ -340,6 +340,14 @@ source (CoCo3's pattern):
 
   An optional per-process or global speed cap can be added later if any
   game runs too fast.
+
+- **Held to XRoar.** `test_mc6809_oracle` and `test_hd6309_oracle` run every
+  opcode, documented or not, on random registers against XRoar 1.13's own
+  CPUs: registers, cycles, writes, and no read the chip does not make. The
+  traps of §4.3 must come exactly where the chip's do, for the same reason.
+  They are pico-coco3's oracles less its interrupt tests, since the VM
+  asserts no interrupt line. Ported 2026-12-12; until then the core was
+  verified in pico-coco3 and not here.
 
 ### 4.3 `SWI2` system call trap, `SWI`/`SWI3`, and signals
 

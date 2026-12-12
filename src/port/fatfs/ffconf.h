@@ -1,4 +1,4 @@
-/* ffconf.h — FatFs configuration for pico-coco3, from pico-coco (CoCo §12.6).
+/* ffconf.h — FatFs configuration for pico-os9, from pico-coco3 (CoCo §12.6).
  *
  * FatFs itself is not in the tree: CMake copies ff.c, ff.h and
  * ffunicode.c out of the Pico SDK (lib/tinyusb/lib/fatfs) into the build

@@ -1,7 +1,8 @@
 # Host unit tests (AGENTS.md). Every test links src/core/ compiled with the
 # system C11 compiler and no Pico SDK. Exit 77 marks a skipped test.
 
-find_program(LWASM lwasm)
+# On PATH, or built by tools/fetch-lwtools.sh.
+find_program(LWASM lwasm HINTS ${PROJECT_SOURCE_DIR}/out/lwtools/bin)
 
 set(PICO_OS9_TEST_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/asm_bins")
 file(MAKE_DIRECTORY "${PICO_OS9_TEST_BIN_DIR}")
@@ -18,13 +19,19 @@ if (LWASM)
         "mod_parent:--6809:os9:os9"
         "mod_m7:--6809:os9:os9"
         "mod_mouse:--6809:os9:os9"
+        # What the core embeds, for test_embedded_mods.
+        "../../../src/core/mods/mount:--6809:os9:os9"
+        "../../../src/core/mods/pcalc:--6809:os9:os9"
+        "../../../src/core/mods/bench_tight:--6809:raw:bin"
+        "../../../src/core/mods/bench_sweep:--6809:raw:bin"
     )
         string(REPLACE ":" ";" parts "${spec}")
-        list(GET parts 0 name)
+        list(GET parts 0 path)
+        get_filename_component(name "${path}" NAME)
         list(GET parts 1 cpuflag)
         list(GET parts 2 fmt)
         list(GET parts 3 ext)
-        set(src "${CMAKE_CURRENT_SOURCE_DIR}/asm/${name}.asm")
+        set(src "${CMAKE_CURRENT_SOURCE_DIR}/asm/${path}.asm")
         set(out "${PICO_OS9_TEST_BIN_DIR}/${name}.${ext}")
         add_custom_command(
             OUTPUT "${out}"
@@ -36,7 +43,7 @@ if (LWASM)
     endforeach()
     add_custom_target(pico_os9_test_asm ALL DEPENDS ${PICO_OS9_ASM_TARGETS})
 else()
-    message(STATUS "pico-os9: lwasm not found; VM assembly tests will exit 77 (SKIP)")
+    message(STATUS "pico-os9: lwasm not found; tests that need it will skip (tools/setup.sh)")
 endif()
 
 set(PICO_OS9_HOST_TESTS
@@ -59,6 +66,7 @@ set(PICO_OS9_HOST_TESTS
     test_os9_m8
     test_os9_ini
     test_nitros9_shell
+    test_embedded_mods
 )
 
 foreach(t ${PICO_OS9_HOST_TESTS})
@@ -79,4 +87,55 @@ foreach(t ${PICO_OS9_HOST_TESTS})
     endif()
     add_test(NAME ${t} COMMAND ${t})
     set_tests_properties(${t} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+
+# The core's rules: no SDK header, no allocation (AGENTS.md).
+add_test(NAME check_core
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_core.sh
+            ${PROJECT_SOURCE_DIR}/src/core ${CMAKE_NM} $<TARGET_FILE:pico_os9_core>)
+
+# The CPU oracles (design.md §4.2): the VM's two CPUs against XRoar's, from
+# the pinned checkout tools/fetch-xroar.sh makes. XRoar's files are compiled
+# here as a tool and linked only into these tests; none is in the tree.
+# Without the checkout each is built as a skip, so CTest says so.
+set(PICO_OS9_XROAR_DIR ${PROJECT_SOURCE_DIR}/reference/xroar
+    CACHE PATH "XRoar checkout at the pinned release (tools/fetch-xroar.sh)")
+
+if (EXISTS ${PICO_OS9_XROAR_DIR}/src/mc6809/mc6809.c)
+    foreach(cpu mc6809 hd6309)
+        # XRoar's own warnings are not ours to fix: no -Werror on its files,
+        # nor UBSan under tools/test.sh --sanitize (hd6309.c shifts into an
+        # int's sign).
+        add_library(xroar_${cpu} STATIC
+            ${PICO_OS9_XROAR_DIR}/src/mc6809/mc6809.c
+            ${PICO_OS9_XROAR_DIR}/portalib/delegate.c
+            xroar_cpu.c)
+        target_include_directories(xroar_${cpu} PRIVATE
+            ${PICO_OS9_XROAR_DIR} ${PICO_OS9_XROAR_DIR}/src
+            ${PICO_OS9_XROAR_DIR}/portalib ${CMAKE_CURRENT_SOURCE_DIR})
+        set_target_properties(xroar_${cpu} PROPERTIES C_EXTENSIONS ON)
+        target_compile_options(xroar_${cpu} PRIVATE -fno-sanitize=undefined)
+
+        # Optimised in every build type: about a tenth of the time.
+        add_executable(test_${cpu}_oracle test_mc6809_oracle.c traced_cpu.c)
+        target_link_libraries(test_${cpu}_oracle PRIVATE pico_os9_core xroar_${cpu})
+        target_include_directories(test_${cpu}_oracle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(test_${cpu}_oracle PRIVATE ${PICO_OS9_WARNINGS} -O2)
+    endforeach()
+    target_sources(xroar_hd6309 PRIVATE ${PICO_OS9_XROAR_DIR}/src/mc6809/hd6309.c)
+    target_compile_definitions(xroar_hd6309 PRIVATE XR_HD6309=1)
+    target_compile_definitions(test_hd6309_oracle PRIVATE ORACLE_HD6309=1)
+else()
+    message(STATUS "pico-os9: no XRoar at ${PICO_OS9_XROAR_DIR}; the CPU oracles will skip "
+                   "(tools/fetch-xroar.sh)")
+    foreach(cpu mc6809 hd6309)
+        add_executable(test_${cpu}_oracle test_skip.c)
+        target_include_directories(test_${cpu}_oracle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_definitions(test_${cpu}_oracle PRIVATE
+            SKIP_REASON="no XRoar checkout: run tools/fetch-xroar.sh")
+    endforeach()
+endif()
+foreach(cpu mc6809 hd6309)
+    add_test(NAME test_${cpu}_oracle COMMAND test_${cpu}_oracle)
+    set_tests_properties(test_${cpu}_oracle PROPERTIES SKIP_RETURN_CODE 77 LABELS oracle)
 endforeach()

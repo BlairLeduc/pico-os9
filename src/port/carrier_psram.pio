@@ -1,6 +1,9 @@
 ; carrier_psram.pio — PIO SPI programs for ClockworkPi PicoCalc mainboard
 ; 8 MB APS6404L SPI PSRAM (CS=GP20, SCK=GP21, MOSI=GP2, MISO=GP3).
 ;
+; Adapted from psram_spi.pio in polpo/rp2040-psram, Copyright © 2023 Ian
+; Scott, under the MIT licence in THIRD-PARTY.md.
+;
 ; Two programs are provided:
 ;   1. carrier_psram_std   — exact SPI Mode 0 (rising-edge sample, 0 extra
 ;      clocks). Used for Reset, Read ID (0x9F, <= 33 MHz), and conservative

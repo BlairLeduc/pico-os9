@@ -162,12 +162,14 @@ uint32_t rtc_now_secs(void) {
     return secs;
 }
 
+#if PICO_OS9_DS3231
 static uint32_t apply_tz_utc_to_local(uint32_t utc_y2k_secs, int16_t tz_min) {
     int64_t loc = (int64_t)utc_y2k_secs + ((int64_t)tz_min * 60LL);
     if (loc < 0) return 0u;
     if (loc > (int64_t)UINT32_MAX) return UINT32_MAX;
     return (uint32_t)loc;
 }
+#endif
 
 rtc_source_t rtc_init(int16_t fallback_tz_min) {
     if (fallback_tz_min < -840 || fallback_tz_min > 840) {
