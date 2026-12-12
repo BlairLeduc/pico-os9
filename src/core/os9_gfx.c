@@ -1201,3 +1201,35 @@ uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
     }
     return OS9_E_OK;
 }
+
+void os9_gfx_bar_pat(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
+                     int32_t x1, int32_t y1, const os9_gp_buf_t *pat,
+                     uint16_t fallback_color, uint8_t logic) {
+    if (pat == NULL || !pat->in_use || pat->data == NULL ||
+        pat->width == 0u || pat->height == 0u || pat->bpp == 0u) {
+        os9_gfx_bar(s, x0, y0, x1, y1, fallback_color, logic);
+        return;
+    }
+    if (s == NULL || !s->allocated) return;
+    if (x0 > x1) { int32_t t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { int32_t t = y0; y0 = y1; y1 = t; }
+    if (x1 < (int32_t)s->clip_x0 || x0 >= (int32_t)s->clip_x1 ||
+        y1 < (int32_t)s->clip_y0 || y0 >= (int32_t)s->clip_y1) {
+        return;
+    }
+    if (x0 < (int32_t)s->clip_x0) x0 = (int32_t)s->clip_x0;
+    if (x1 >= (int32_t)s->clip_x1) x1 = (int32_t)s->clip_x1 - 1;
+    if (y0 < (int32_t)s->clip_y0) y0 = (int32_t)s->clip_y0;
+    if (y1 >= (int32_t)s->clip_y1) y1 = (int32_t)s->clip_y1 - 1;
+
+    uint16_t pw = pat->width;
+    uint16_t ph = pat->height;
+    for (int32_t y = y0; y <= y1; y++) {
+        uint16_t py = (uint16_t)((uint32_t)y % ph);
+        for (int32_t x = x0; x <= x1; x++) {
+            uint16_t px = (uint16_t)((uint32_t)x % pw);
+            uint16_t v  = gp_read_pixel(pat, px, py);
+            os9_gfx_put_pixel(s, x, y, v, logic);
+        }
+    }
+}

@@ -128,6 +128,25 @@ typedef struct {
     uint8_t             ms_timeout;
     bool                ms_auto_follow;
 
+    /* Multi-Vue WindInt framed window & menu bar state (cowin.asm). */
+    uint8_t             mv_wtype;       /* OS9_WT_NBOX..OS9_WT_PBOX        */
+    uint8_t             mv_owner_pid;   /* creator PID                     */
+    uint16_t            mv_desc_addr;   /* caller's WN.* address           */
+    uint8_t             mv_outer_x;     /* pre-frame window col            */
+    uint8_t             mv_outer_y;     /* pre-frame window row            */
+    uint8_t             mv_outer_w;     /* pre-frame window cols           */
+    uint8_t             mv_outer_h;     /* pre-frame window rows           */
+    uint8_t             mv_sbar_h;      /* horizontal scroll thumb pos     */
+    uint8_t             mv_sbar_v;      /* vertical scroll thumb pos       */
+    uint8_t             mv_nmenus;      /* 0..OS9_MV_MAX_MENUS             */
+    struct {
+        uint8_t id;
+        uint8_t start_col;
+        uint8_t end_col;
+        uint8_t nitems;
+        uint8_t enabled;
+    } mv_menus[OS9_MV_MAX_MENUS];
+
     /* Optional raw byte tee (e.g. host CLI stdout mirror for /term). */
     void              (*raw_tx)(void *ctx, uint8_t ch);
     void               *raw_tx_ctx;

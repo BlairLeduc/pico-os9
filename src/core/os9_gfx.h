@@ -171,5 +171,8 @@ uint8_t os9_gp_getblk(os9_gp_mgr_t *mgr, os9_mem_t *mem,
 uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
                       uint8_t group, uint8_t buf_id,
                       int32_t x, int32_t y, uint8_t logic);
+void os9_gfx_bar_pat(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
+                     int32_t x1, int32_t y1, const os9_gp_buf_t *pat,
+                     uint16_t fallback_color, uint8_t logic);
 
 #endif /* PICO_OS9_GFX_H */

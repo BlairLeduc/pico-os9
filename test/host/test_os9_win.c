@@ -677,6 +677,66 @@ static int test_ascrn_montr_joy_unit(void) {
           "SS.Joy override values");
     os9_win_set_joy_override(wm, false, 31u, 31u, 0u);
 
+    /* 6. Multi-Vue WindInt: SS.WnSet(WT.FSWin), SS.UMBar, SS.SBar, SS.MnSel. */
+    {
+        /* Define STy=6 (320x192x4) graphics window on w0. */
+        const uint8_t dw6[] = { 0x1Bu, 0x20u, 6u, 0u, 0u, 40u, 24u, 0u, 2u, 2u };
+        for (size_t i = 0; i < sizeof(dw6); i++) {
+            CHECK(os9_win_put_byte(w0, p1, dw6[i]) == OS9_E_OK, "DWSet STy=6");
+        }
+        /* Build 1-menu Multi-Vue WN.* (34 B at $0500) + MN.* (23 B at $0540) in p1 RAM. */
+        uint16_t wn_blk = os9_mem_alloc(&mem, OS9_BLK_RAM_IN_USE, false);
+        CHECK(wn_blk != OS9_DAT_FREE, "alloc p1 RAM for WN");
+        os9_vm_map_slot(&p1->vm, 0u, wn_blk, os9_mem_ptr(&mem, wn_blk), OS9_DAT_PROT_RW);
+        uint8_t wn[OS9_MV_WN_SIZ];
+        memset(wn, 0, sizeof(wn));
+        memcpy(wn, "Desktop", 7u);
+        wn[20] = 1u; /* WN.NMNS */
+        wn[21] = 10u;
+        wn[22] = 6u;
+        wn[23] = 0xC0u; wn[24] = 0xC0u; /* WN.SYNC */
+        wn[32] = 0x05u; wn[33] = 0x40u; /* WN.BAR = $0540 */
+        uint8_t mn[OS9_MV_MN_SIZ];
+        memset(mn, 0, sizeof(mn));
+        memcpy(mn, "Files", 5u);
+        mn[15] = 21u; /* MN.ID */
+        mn[16] = 12u; /* MN.XSIZ */
+        mn[17] = 3u;  /* MN.NITS */
+        mn[18] = 1u;  /* MN.ENBL */
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0500u, wn, sizeof(wn)), "write WN");
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0540u, mn, sizeof(mn)), "write MN");
+
+        p1->vm.cpu.x = 0x0500u;
+        p1->vm.cpu.y = OS9_WT_FSWIN;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_OK, "SS.WnSet FSWin");
+        CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->mv_nmenus == 1u, "mv_wtype/nmenus");
+        CHECK(w0->mv_menus[0].id == 21u && w0->mv_menus[0].start_col == 2u, "menu[0] layout");
+        CHECK(w0->cw_x == 1u && w0->cw_y == 1u && w0->cw_w == 38u && w0->cw_h == 22u,
+              "working area shrunk inside frame");
+
+        /* SS.SBar & SS.UMBar */
+        p1->vm.cpu.x = 4u;
+        p1->vm.cpu.y = 3u;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_SBAR, NULL) == OS9_E_OK, "SS.SBar");
+        CHECK(w0->mv_sbar_h == 4u && w0->mv_sbar_v == 3u, "sbar thumbs saved");
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_UMBAR, NULL) == OS9_E_OK, "SS.UMBar");
+
+        /* SS.MnSel: close box (col 0, y=2) -> MId.Cls (2) */
+        wm->mouse.x = 4u; /* CoCo 0..639 -> px 2 */
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel close");
+        CHECK(p1->vm.cpu.a == OS9_MID_CLS && p1->vm.cpu.b == 0u, "close box hit");
+
+        /* SS.MnSel: menu "Files" (col 3 -> px 24 -> mouse.x=48, y=2) -> id=21, item=1 */
+        wm->mouse.x = 48u;
+        wm->mouse.y = 2u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel menu");
+        CHECK(p1->vm.cpu.a == 21u && p1->vm.cpu.b == 1u, "Files menu hit");
+
+        os9_vm_unmap_slot(&p1->vm, 0u);
+        os9_mem_release(&mem, wn_blk);
+    }
+
     free(p2);
     free(p1);
     free(wm);
