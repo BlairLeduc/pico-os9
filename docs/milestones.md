@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## The original Rogue stuck at "(Press spacebar)"
 
-2026-12-12, fix checked on the host only; **not yet checked on the PicoCalc**.
+2026-12-12, on the host and on the PicoCalc, where the game now works.
 
 Found on the board, through the debug probe: 30 spaces were waiting in the
 console's queue, and between two reads of the running board's memory Rogue's
