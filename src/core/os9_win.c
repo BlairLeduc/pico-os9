@@ -695,18 +695,8 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         return exec_owset(w, a);
     case 0x23u: /* OWEnd */
         return exec_owend(w);
-    case 0x25u: /* CWArea */ {
-        uint8_t cpx = a[0], cpy = a[1], szx = a[2], szy = a[3];
-        /* Preserve bottom horizontal scroll bar row on WT.FSWin framed windows. */
-        if (w->mv_wtype == OS9_WT_FSWIN && w->mv_outer_h > 2u &&
-            (unsigned)cpy + szy >= (unsigned)w->mv_outer_y + w->mv_outer_h) {
-            uint8_t max_y = (uint8_t)(w->mv_outer_y + w->mv_outer_h - 1u);
-            if (cpy < max_y) {
-                szy = (uint8_t)(max_y - cpy);
-            }
-        }
-        return apply_cwarea(w, cpx, cpy, szx, szy);
-    }
+    case 0x25u: /* CWArea */
+        return apply_cwarea(w, a[0], a[1], a[2], a[3]);
 
     case 0x29u: { /* DefGPB: grp, buf, len(2B BE) */
         uint16_t len = os9_be16(&a[2]);
@@ -1406,29 +1396,43 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
             uint16_t acx   = (m->x > max_x) ? max_x : m->x;
             uint16_t acy   = (m->y > max_y) ? max_y : m->y;
 
-            /* Compute working-area relative coordinates and region (WR.Cntnt/OfWin).
-             * M7: CoCo 3 pointer X spans 0..639, so 40-col modes (STy 1/6/8) use
-             * 16 mouse units/col and 80-col modes (STy 2/5/7) use 8 units/col. */
-            uint16_t col_u = is_native
-                                 ? (uint16_t)(w->text.font ? w->text.font->width : 6u)
-                                 : ((w->full_cols > 0u) ? (uint16_t)(640u / w->full_cols) : 8u);
-            uint16_t row_u = is_native
-                                 ? (uint16_t)(w->text.font ? w->text.font->height : 10u)
-                                 : 8u;
+            /* Exact cowin.asm L1CC8 / L1CFA / L1D24:
+             * On 320-wide CoCo 3 graphics modes (STy=6/8), L1D24 halves Pt.AcX
+             * before subtracting Wt.CPX * 8, so Pt.WRX is in 0..319 surface pixels. */
+            bool is_320_gfx = (!is_native && w->is_gfx && w->gfx.width == 320u);
+            uint16_t sx     = is_320_gfx ? (uint16_t)(acx >> 1) : acx;
+            uint16_t col_u  = is_native
+                                  ? (uint16_t)(w->text.font ? w->text.font->width : 6u)
+                                  : (is_320_gfx
+                                         ? 8u
+                                         : ((w->full_cols > 0u) ? (uint16_t)(640u / w->full_cols) : 8u));
+            uint16_t row_u  = is_native
+                                  ? (uint16_t)(w->text.font ? w->text.font->height : 10u)
+                                  : 8u;
             uint16_t cw_px_x = (uint16_t)w->cw_x * col_u;
             uint16_t cw_px_y = (uint16_t)w->cw_y * row_u;
             uint16_t cw_px_w = (uint16_t)w->cw_w * col_u;
             uint16_t cw_px_h = (uint16_t)w->cw_h * row_u;
-            uint8_t  stat    = 0u; /* WR.Cntnt */
+            uint8_t  stat    = 2u; /* WR.OfWin */
             uint16_t wrx     = 0u;
             uint16_t wry     = 0u;
-            if (acx >= cw_px_x && acx < (uint16_t)(cw_px_x + cw_px_w) &&
+            if (sx >= cw_px_x && sx < (uint16_t)(cw_px_x + cw_px_w) &&
                 acy >= cw_px_y && acy < (uint16_t)(cw_px_y + cw_px_h)) {
-                wrx  = (uint16_t)(acx - cw_px_x);
+                wrx  = (uint16_t)(sx - cw_px_x);
                 wry  = (uint16_t)(acy - cw_px_y);
                 stat = 0u; /* WR.Cntnt */
             } else {
-                stat = 2u; /* WR.OfWin */
+                uint8_t ox = (w->mv_outer_w > 0u) ? w->mv_outer_x : 0u;
+                uint8_t oy = (w->mv_outer_h > 0u) ? w->mv_outer_y : 0u;
+                uint8_t ow = (w->mv_outer_w > 0u) ? w->mv_outer_w : w->full_cols;
+                uint8_t oh = (w->mv_outer_h > 0u) ? w->mv_outer_h : w->full_rows;
+                uint16_t ox0 = (uint16_t)ox * col_u;
+                uint16_t oy0 = (uint16_t)oy * row_u;
+                uint16_t ox1 = (uint16_t)(ox + ow) * col_u;
+                uint16_t oy1 = (uint16_t)(oy + oh) * row_u;
+                if (sx >= ox0 && sx < ox1 && acy >= oy0 && acy < oy1) {
+                    stat = 1u; /* WR.Cntrl */
+                }
             }
 
             pkt[0]  = 1u;                              /* Pt.Valid */
@@ -2151,32 +2155,34 @@ static void mv_dd_redraw(os9_win_mgr_t *mgr) {
     w->gfx.clip_x1 = w->gfx.width;
     w->gfx.clip_y1 = w->gfx.height;
 
-    uint16_t fg = active_fg_color(w);
-    uint16_t bg = active_bg_color(w);
+    /* High-contrast Multi-Vue dropdown palette: white box, black border/text,
+     * inverted white-on-black selection bar (independent of current FColor/BColor). */
+    uint16_t box_bg = (w->gfx.bpp >= 2u) ? 3u : 1u;
+    uint16_t box_fg = 0u;
     int32_t x0 = (int32_t)dd->box_x;
     int32_t y0 = (int32_t)dd->box_y;
     int32_t x1 = x0 + (int32_t)dd->box_w - 1;
     int32_t y1 = y0 + (int32_t)dd->box_h - 1;
 
     /* Drop shadow + filled box + border. */
-    os9_gfx_bar(&w->gfx, x1 + 1, y0 + 2, x1 + 2, y1 + 2, bg, OS9_LSET_NONE);
-    os9_gfx_bar(&w->gfx, x0 + 2, y1 + 1, x1 + 2, y1 + 2, bg, OS9_LSET_NONE);
-    os9_gfx_bar(&w->gfx, x0, y0, x1, y1, fg, OS9_LSET_NONE);
-    os9_gfx_box(&w->gfx, x0, y0, x1, y1, bg, OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, x1 + 1, y0 + 2, x1 + 2, y1 + 2, box_fg, OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, x0 + 2, y1 + 1, x1 + 2, y1 + 2, box_fg, OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, x0, y0, x1, y1, box_bg, OS9_LSET_NONE);
+    os9_gfx_box(&w->gfx, x0, y0, x1, y1, box_fg, OS9_LSET_NONE);
 
     for (uint8_t i = 0u; i < dd->nitems; i++) {
         int32_t iy0 = y0 + 2 + (int32_t)i * dd->ch;
         int32_t iy1 = iy0 + (int32_t)dd->ch - 1;
         bool is_sel = (i == dd->sel && dd->enabled[i] != 0u);
-        uint16_t ifg = is_sel ? fg : bg;
-        uint16_t ibg = is_sel ? bg : fg;
-        if (is_sel) {
-            os9_gfx_bar(&w->gfx, x0 + 1, iy0, x1 - 1, iy1, ibg, OS9_LSET_NONE);
-        }
-        w->gfx.clip_x0 = (uint16_t)(x0 + 2);
+        uint16_t ifg = is_sel ? box_bg : box_fg;
+        uint16_t ibg = is_sel ? box_fg : box_bg;
+        w->gfx.clip_x0 = (uint16_t)(x0 + 1);
         w->gfx.clip_y0 = (uint16_t)iy0;
         w->gfx.clip_x1 = (uint16_t)x1;
         w->gfx.clip_y1 = (uint16_t)(iy1 + 1);
+        if (is_sel) {
+            os9_gfx_bar(&w->gfx, x0 + 1, iy0, x1 - 1, iy1, ibg, OS9_LSET_NONE);
+        }
         for (size_t k = 0u; dd->items[i][k] != '\0'; k++) {
             os9_gfx_draw_char(&w->gfx, x0 + 3 + (int32_t)k * dd->cw, iy0,
                               &os9_font_8x10, (uint8_t)dd->items[i][k],

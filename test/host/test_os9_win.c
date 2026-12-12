@@ -802,6 +802,22 @@ static int test_ascrn_montr_joy_unit(void) {
             CHECK(os9_win_put_byte(w0, p1, (uint8_t)msg[i]) == OS9_E_OK, "dialog text");
         }
         CHECK(w0->gfx_cy == 0u && w0->gfx_cx == 14u, "Fnt.S6x8 fits 14 chars in 96px without wrap");
+        /* SS.Mouse on 320-wide STy=6: Pt.WRX is halved (cowin.asm L1D24) and Pt.Stat=1 on border. */
+        wm->mouse.x = (uint16_t)((6u * 8u + 28u) * 2u); /* wrx = 28 */
+        wm->mouse.y = (uint16_t)(6u * 8u + 20u);        /* wry = 20 */
+        p1->vm.cpu.x = 0x0600u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse inside DBox");
+        uint8_t mpkt[32];
+        CHECK(os9_vm_copy_from_guest(&p1->vm, 0x0600u, mpkt, sizeof(mpkt)), "read mpkt");
+        CHECK(mpkt[22] == 0u, "Pt.Stat == WR.Cntnt");
+        CHECK((((uint16_t)mpkt[28] << 8) | mpkt[29]) == 28u, "Pt.WRX == 28 (320-wide)");
+        CHECK((((uint16_t)mpkt[30] << 8) | mpkt[31]) == 20u, "Pt.WRY == 20");
+        wm->mouse.x = (uint16_t)((5u * 8u + 2u) * 2u);  /* on dialog border */
+        wm->mouse.y = (uint16_t)(5u * 8u + 2u);
+        p1->vm.cpu.x = 0x0600u;
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse on DBox border");
+        CHECK(os9_vm_copy_from_guest(&p1->vm, 0x0600u, mpkt, sizeof(mpkt)), "read mpkt 2");
+        CHECK(mpkt[22] == 1u, "Pt.Stat == WR.Cntrl on border");
         const uint8_t ow_end[] = { 0x1Bu, 0x23u };
         for (size_t i = 0; i < sizeof(ow_end); i++) {
             CHECK(os9_win_put_byte(w0, p1, ow_end[i]) == OS9_E_OK, "OWEnd dialog");
