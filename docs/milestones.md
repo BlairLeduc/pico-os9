@@ -6,7 +6,8 @@ file keeps the record (`EL §14.3`).
 
 ## Koronis Rift stopped with error 228 on leaving the ship
 
-2026-12-12, fix checked on the host only; **not yet checked on the PicoCalc**.
+2026-12-12, on the host and on the PicoCalc, where the game now goes on to the
+rift.
 
 Koronis Rift sets a bit of the PIA at `$FF20` before it draws each rift. Its
 own write-protected module is mapped there, so the VM stopped it with
