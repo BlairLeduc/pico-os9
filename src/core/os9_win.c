@@ -1745,7 +1745,8 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
     }
 }
 
-/* Helper to map/unmap a GP buffer's contiguous blocks into caller's DAT. */
+/* Helper to map/unmap a GP buffer's contiguous blocks into caller's DAT. A small
+ * buffer shares its block, so X adds its offset (cowin.asm MapGPBReturn). */
 static uint8_t handle_mpgpb(os9_win_t *w, os9_proc_t *proc) {
     uint8_t grp = (uint8_t)(proc->vm.cpu.x >> 8);
     uint8_t bid = (uint8_t)(proc->vm.cpu.x & 0xFFu);
@@ -1767,7 +1768,7 @@ static uint8_t handle_mpgpb(os9_win_t *w, os9_proc_t *proc) {
                 }
             }
             if (match) {
-                proc->vm.cpu.x = (uint16_t)(s * OS9_BLOCK_SIZE);
+                proc->vm.cpu.x = (uint16_t)(s * OS9_BLOCK_SIZE + b->blk_off);
                 proc->vm.cpu.y = (uint16_t)(b->data_bytes > 0xFFFFu ? 0xFFFFu : b->data_bytes);
                 return OS9_E_OK;
             }
@@ -1795,7 +1796,7 @@ static uint8_t handle_mpgpb(os9_win_t *w, os9_proc_t *proc) {
             os9_vm_map_slot(&proc->vm, (unsigned)found + j, blk,
                             os9_mem_ptr(w->mgr->mem, blk), OS9_DAT_PROT_RW);
         }
-        proc->vm.cpu.x = (uint16_t)((unsigned)found * OS9_BLOCK_SIZE);
+        proc->vm.cpu.x = (uint16_t)((unsigned)found * OS9_BLOCK_SIZE + b->blk_off);
         proc->vm.cpu.y = (uint16_t)(b->data_bytes > 0xFFFFu ? 0xFFFFu : b->data_bytes);
         return OS9_E_OK;
     }

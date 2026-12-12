@@ -45,7 +45,8 @@
 #define OS9_COCO3_MAX_ROWS    25u     /* grfdrv.asm MaxLines (200-line gfx)     */
 #define OS9_MAX_OVERLAYS      4u      /* nested OWSet overlays per window     */
 #define OS9_MAX_ASCRNS        3u      /* SS.AScrn direct screens per window   */
-#define OS9_MAX_GP_BUFS       128u    /* system Get/Put buffers (os9_mem)     */
+#define OS9_MAX_GP_BUFS       512u    /* system Get/Put buffers (os9_mem)     */
+#define OS9_GP_GRAIN          32u     /* small buffers share blocks in these  */
 #define OS9_FFILL_STACK       256u    /* scanline flood-fill stack entries    */
 #define OS9_TEXT_MAX_COLS     80u
 #define OS9_TEXT_MAX_ROWS     32u

@@ -144,7 +144,10 @@ void os9_gfx_render_ascrn_scanline(uint8_t ascrn_type,
                                    uint16_t panel_y,
                                    uint16_t out[OS9_PANEL_W]);
 
-/* ---- Get/Put Buffer Manager (os9_mem OS9_BLK_VID_RAM backed) ---------- */
+/* ---- Get/Put Buffer Manager (os9_mem OS9_BLK_VID_RAM backed) ----------
+ *
+ * Buffers of up to 8 KB share blocks, as grfdrv.asm's do (L08E1, L0975): 144
+ * bytes of icon must not cost 8 KB. A larger one has its blocks to itself. */
 
 typedef struct {
     bool     in_use;
@@ -158,11 +161,13 @@ typedef struct {
     uint32_t data_bytes;      /* allocated payload capacity in bytes       */
     uint16_t first_blk;       /* first contiguous block in os9_mem         */
     uint16_t num_blks;
+    uint16_t blk_off;         /* data's offset in first_blk                */
     uint8_t *data;
 } os9_gp_buf_t;
 
 typedef struct {
     os9_gp_buf_t bufs[OS9_MAX_GP_BUFS];
+    uint16_t     top;         /* no entry at or above this is in use       */
 } os9_gp_mgr_t;
 
 void          os9_gp_init(os9_gp_mgr_t *mgr);

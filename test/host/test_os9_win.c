@@ -955,9 +955,136 @@ static int test_ascrn_montr_joy_unit(void) {
     return 0;
 }
 
+/* ---- Get/Put buffer capacity (grfdrv.asm L08E1-L0A52) ----------------- */
+
+#define GPC_N 400u /* EOU's startup loads 120; gshell then adds 2 per icon */
+
+static uint8_t gpc_byte(unsigned n, unsigned i) {
+    return (uint8_t)(n * 31u + i * 7u + (n >> 8));
+}
+
+/* GPLoad buffer `n` (group 0x12 + n/200) as STy 6, 24 rows, header then payload. */
+static uint8_t gpc_load(os9_win_t *w, unsigned n, uint16_t xsz) {
+    uint16_t len = (uint16_t)(xsz / 4u * 24u);
+    const uint8_t hdr[] = { 0x1Bu, 0x2Bu, (uint8_t)(0x12u + n / 200u),
+                            (uint8_t)(n % 200u + 1u), OS9_STY_GFX_320_4,
+                            (uint8_t)(xsz >> 8), (uint8_t)xsz, 0x00u, 24u,
+                            (uint8_t)(len >> 8), (uint8_t)len };
+    uint8_t err = OS9_E_OK;
+    for (size_t i = 0; i < sizeof(hdr) && err == OS9_E_OK; i++) {
+        err = os9_win_put_byte(w, NULL, hdr[i]);
+    }
+    for (unsigned i = 0; i < len && err == OS9_E_OK; i++) {
+        err = os9_win_put_byte(w, NULL, gpc_byte(n, i));
+    }
+    return err;
+}
+
+static unsigned gpc_bad(os9_win_mgr_t *wm, unsigned n, unsigned len) {
+    const os9_gp_buf_t *b = os9_gp_find(&wm->gp, (uint8_t)(0x12u + n / 200u),
+                                        (uint8_t)(n % 200u + 1u));
+    unsigned bad = 0u;
+    if (b == NULL || b->data_bytes < len) return 1u;
+    for (unsigned i = 0; i < len; i++) {
+        if (b->data[i] != gpc_byte(n, i)) bad++;
+    }
+    return bad;
+}
+
+static int test_gp_capacity(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_TXT_80);
+    uint16_t   free_start = k.mem.free_blocks;
+    os9_win_t *w = os9_win_get(&wm, 1u);
+    const uint8_t dw[] = { 0x1Bu, 0x20u, OS9_STY_GFX_320_4, 0, 0, 40, 24, 0, 1, 1 };
+    win_send(w, dw, sizeof(dw));
+    uint16_t free0 = k.mem.free_blocks;
+
+    /* Thin (144 B) and wide (288 B) icons, as gshell loads them. They must all
+     * fit, share blocks, and never reach the window as text. */
+    for (unsigned n = 0; n < GPC_N; n++) {
+        uint8_t err = gpc_load(w, n, (n & 1u) ? 48u : 24u);
+        CHECK(err == OS9_E_OK, "GPLoad %u: error #%u", n, (unsigned)err);
+    }
+    CHECK(w->gfx_px == 0u && w->gfx_cy == 0u, "icon payload printed as text");
+    unsigned used = (unsigned)(free0 - k.mem.free_blocks);
+    CHECK(used <= 12u, "%u icons (88 KB) hold %u blocks", GPC_N, used);
+    for (unsigned n = 0; n < GPC_N; n++) {
+        unsigned bad = gpc_bad(&wm, n, (n & 1u) ? 288u : 144u);
+        CHECK(bad == 0u, "buffer %u: %u bytes overwritten", n, bad);
+    }
+
+    /* Killed buffers leave gaps that later ones fill, around live neighbours. */
+    for (unsigned n = 1u; n < GPC_N; n += 2u) {
+        os9_gp_kill(&wm.gp, &k.mem, (uint8_t)(0x12u + n / 200u),
+                    (uint8_t)(n % 200u + 1u));
+    }
+    for (unsigned n = 1u; n < GPC_N; n += 2u) {
+        CHECK(gpc_load(w, n, 48u) == OS9_E_OK, "reload %u", n);
+    }
+    CHECK((unsigned)(free0 - k.mem.free_blocks) == used, "gaps were not reused");
+    for (unsigned n = 0; n < GPC_N; n++) {
+        CHECK(gpc_bad(&wm, n, (n & 1u) ? 288u : 144u) == 0u, "buffer %u after reload", n);
+    }
+
+    /* Above 8 KB a buffer has its blocks to itself; a new one reads as zero. */
+    os9_gp_buf_t *big = NULL;
+    uint16_t before = k.mem.free_blocks;
+    CHECK(os9_gp_def(&wm.gp, &k.mem, 0x40u, 1u, OS9_BLOCK_SIZE + 1u, &big) == OS9_E_OK &&
+          k.mem.free_blocks == before - 2u, "9 KB buffer takes two blocks");
+    os9_gp_kill(&wm.gp, &k.mem, 0x12u, 3u);
+    os9_gp_buf_t *z = NULL;
+    CHECK(os9_gp_def(&wm.gp, &k.mem, 0x40u, 2u, 100u, &z) == OS9_E_OK, "small def");
+    unsigned dirty = 0u;
+    for (unsigned i = 0; z != NULL && i < 100u; i++) dirty += (z->data[i] != 0u);
+    CHECK(dirty == 0u, "new buffer holds %u stale bytes", dirty);
+    CHECK(gpc_load(w, 2u, 24u) == OS9_E_OK, "put buffer 2 back");
+
+    /* SS.MpGPB: X is the buffer's own address, not its block's (cowin.asm
+     * MapGPBReturn), whether the block is newly mapped or already there. */
+    static os9_proc_t p;
+    memset(&p, 0, sizeof(p));
+    os9_vm_init(&p.vm, OS9_VM_CPU_6309_NAT);
+    uint16_t at[2] = { 0u, 0u };
+    for (unsigned n = 0; n < 2u; n++) {
+        p.vm.cpu.x = (uint16_t)(0x1200u + n + 1u);
+        p.vm.cpu.y = 1u;
+        CHECK(os9_win_setstt(w, &p, OS9_SS_MPGPB, &k) == OS9_E_OK, "SS.MpGPB map %u", n);
+        at[n] = p.vm.cpu.x;
+        uint8_t got[16];
+        CHECK(os9_vm_copy_from_guest(&p.vm, at[n], got, sizeof(got)), "read map %u", n);
+        for (unsigned i = 0; i < sizeof(got); i++) {
+            CHECK(got[i] == gpc_byte(n, i), "mapped buffer %u byte %u", n, i);
+        }
+    }
+    CHECK(at[0] != at[1] && at[0] / OS9_BLOCK_SIZE == at[1] / OS9_BLOCK_SIZE,
+          "both in one mapped block ($%04X, $%04X)", at[0], at[1]);
+    p.vm.cpu.x = 0x1201u;
+    p.vm.cpu.y = 0u;
+    CHECK(os9_win_setstt(w, &p, OS9_SS_MPGPB, &k) == OS9_E_OK, "SS.MpGPB unmap");
+
+    /* A full table is an error, and killing everything returns every block. */
+    uint8_t err = OS9_E_OK;
+    for (unsigned n = 0; n <= OS9_MAX_GP_BUFS && err == OS9_E_OK; n++) {
+        err = os9_gp_def(&wm.gp, &k.mem, (uint8_t)(0x50u + n / 200u),
+                         (uint8_t)(n % 200u + 1u), 32u, NULL);
+    }
+    CHECK(err == OS9_E_TBLFUL, "full table: error #%u", (unsigned)err);
+    os9_gp_kill_all(&wm.gp, &k.mem);
+    CHECK(k.mem.free_blocks == free0, "blocks leaked by KillBuf");
+    const uint8_t dwend[] = { 0x1Bu, 0x24u };
+    win_send(w, dwend, sizeof(dwend));
+    CHECK(k.mem.free_blocks == free_start, "blocks leaked by DWEnd");
+    return 0;
+}
+
 int main(void) {
     if (test_graphics_and_windows_unit() != 0) return 1;
     if (test_ascrn_montr_joy_unit() != 0) return 1;
+    if (test_gp_capacity() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);

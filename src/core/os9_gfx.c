@@ -1033,7 +1033,7 @@ void os9_gp_init(os9_gp_mgr_t *mgr) {
 
 os9_gp_buf_t *os9_gp_find(os9_gp_mgr_t *mgr, uint8_t group, uint8_t buf_id) {
     if (mgr == NULL || group == 0u || buf_id == 0u) return NULL;
-    for (unsigned i = 0; i < OS9_MAX_GP_BUFS; i++) {
+    for (unsigned i = 0; i < mgr->top; i++) {
         if (mgr->bufs[i].in_use &&
             mgr->bufs[i].group == group &&
             mgr->bufs[i].buf_id == buf_id) {
@@ -1043,15 +1043,65 @@ os9_gp_buf_t *os9_gp_find(os9_gp_mgr_t *mgr, uint8_t group, uint8_t buf_id) {
     return NULL;
 }
 
-static void gp_free_entry(os9_gp_buf_t *b, os9_mem_t *mem) {
+static void gp_free_entry(os9_gp_mgr_t *mgr, os9_gp_buf_t *b, os9_mem_t *mem) {
     if (!b->in_use) return;
-    if (mem != NULL && b->first_blk != OS9_DAT_FREE) {
-        for (uint16_t i = 0; i < b->num_blks; i++) {
-            os9_mem_free(mem, (uint16_t)(b->first_blk + i));
-        }
-    }
+    uint16_t first = b->first_blk;
+    uint16_t nblks = b->num_blks;
     memset(b, 0, sizeof(*b));
     b->first_blk = OS9_DAT_FREE;
+    while (mgr->top > 0u && !mgr->bufs[mgr->top - 1u].in_use) {
+        mgr->top--;
+    }
+    if (mem == NULL || first == OS9_DAT_FREE) return;
+    for (unsigned i = 0; i < mgr->top; i++) {
+        if (mgr->bufs[i].in_use && mgr->bufs[i].first_blk == first) {
+            return; /* the block still holds another buffer */
+        }
+    }
+    for (uint16_t i = 0; i < nblks; i++) {
+        os9_mem_free(mem, (uint16_t)(first + i));
+    }
+}
+
+/* Find `len` (<= 8 KB) free bytes in a block that already holds small buffers. */
+static bool gp_find_gap(const os9_gp_mgr_t *mgr, uint32_t len,
+                        uint16_t *out_blk, uint16_t *out_off) {
+    enum { GRAINS = OS9_BLOCK_SIZE / OS9_GP_GRAIN };
+    unsigned want = (unsigned)((len + OS9_GP_GRAIN - 1u) / OS9_GP_GRAIN);
+    int32_t  prev = -1;
+    for (;;) {
+        /* The shared blocks in ascending order, each visited once. */
+        int32_t blk = -1;
+        for (unsigned i = 0; i < mgr->top; i++) {
+            const os9_gp_buf_t *b = &mgr->bufs[i];
+            if (b->in_use && b->num_blks == 1u && (int32_t)b->first_blk > prev &&
+                (blk < 0 || (int32_t)b->first_blk < blk)) {
+                blk = (int32_t)b->first_blk;
+            }
+        }
+        if (blk < 0) return false;
+        prev = blk;
+
+        uint32_t taken[GRAINS / 32u] = { 0u }; /* a bit each: Core 0's stack is 4 KB */
+        for (unsigned i = 0; i < mgr->top; i++) {
+            const os9_gp_buf_t *b = &mgr->bufs[i];
+            if (!b->in_use || (int32_t)b->first_blk != blk) continue;
+            unsigned g0 = b->blk_off / OS9_GP_GRAIN;
+            unsigned n  = (unsigned)((b->data_bytes + OS9_GP_GRAIN - 1u) / OS9_GP_GRAIN);
+            for (unsigned g = g0; g < g0 + n && g < GRAINS; g++) {
+                taken[g / 32u] |= 1u << (g % 32u);
+            }
+        }
+        unsigned run = 0u;
+        for (unsigned g = 0; g < GRAINS; g++) {
+            run = ((taken[g / 32u] >> (g % 32u)) & 1u) ? 0u : run + 1u;
+            if (run == want) {
+                *out_blk = (uint16_t)blk;
+                *out_off = (uint16_t)((g + 1u - want) * OS9_GP_GRAIN);
+                return true;
+            }
+        }
+    }
 }
 
 uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
@@ -1068,26 +1118,30 @@ uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
             if (out_buf != NULL) *out_buf = existing;
             return OS9_E_OK;
         }
-        gp_free_entry(existing, mem);
+        gp_free_entry(mgr, existing, mem);
     }
 
-    os9_gp_buf_t *slot = NULL;
-    for (unsigned i = 0; i < OS9_MAX_GP_BUFS; i++) {
-        if (!mgr->bufs[i].in_use) {
-            slot = &mgr->bufs[i];
-            break;
-        }
+    unsigned idx = 0u;
+    while (idx < mgr->top && mgr->bufs[idx].in_use) {
+        idx++;
     }
-    if (slot == NULL) {
+    if (idx >= OS9_MAX_GP_BUFS) {
         return OS9_E_TBLFUL;
     }
 
     uint16_t nblks = (uint16_t)((byte_len + OS9_BLOCK_SIZE - 1u) / OS9_BLOCK_SIZE);
-    uint16_t first = os9_mem_alloc_contig(mem, nblks, OS9_BLK_VID_RAM, true);
-    if (first == OS9_DAT_FREE) {
-        return OS9_E_NORAM;
+    uint16_t first = OS9_DAT_FREE;
+    uint16_t off   = 0u;
+    if (nblks == 1u && gp_find_gap(mgr, byte_len, &first, &off)) {
+        memset(os9_mem_ptr(mem, first) + off, 0, byte_len);
+    } else {
+        first = os9_mem_alloc_contig(mem, nblks, OS9_BLK_VID_RAM, true);
+        if (first == OS9_DAT_FREE) {
+            return OS9_E_NORAM;
+        }
     }
 
+    os9_gp_buf_t *slot = &mgr->bufs[idx];
     memset(slot, 0, sizeof(*slot));
     slot->in_use     = true;
     slot->group      = group;
@@ -1095,7 +1149,11 @@ uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
     slot->data_bytes = byte_len;
     slot->first_blk  = first;
     slot->num_blks   = nblks;
-    slot->data       = os9_mem_ptr(mem, first);
+    slot->blk_off    = off;
+    slot->data       = os9_mem_ptr(mem, first) + off;
+    if (idx >= mgr->top) {
+        mgr->top = (uint16_t)(idx + 1u);
+    }
     if (out_buf != NULL) {
         *out_buf = slot;
     }
@@ -1104,11 +1162,11 @@ uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
 
 void os9_gp_kill(os9_gp_mgr_t *mgr, os9_mem_t *mem, uint8_t group, uint8_t buf_id) {
     if (mgr == NULL) return;
-    for (unsigned i = 0; i < OS9_MAX_GP_BUFS; i++) {
+    for (unsigned i = 0; i < mgr->top; i++) {
         if (!mgr->bufs[i].in_use) continue;
         if (group == 0u || (mgr->bufs[i].group == group &&
                             (buf_id == 0u || mgr->bufs[i].buf_id == buf_id))) {
-            gp_free_entry(&mgr->bufs[i], mem);
+            gp_free_entry(mgr, &mgr->bufs[i], mem);
         }
     }
 }
