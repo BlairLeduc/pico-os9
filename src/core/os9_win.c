@@ -664,7 +664,16 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         }
         os9_gp_buf_t *b = NULL;
         uint8_t err = os9_gp_def(&w->mgr->gp, w->mgr->mem, grp, bid, len, &b);
-        if (err != OS9_E_OK) return err;
+        if (err != OS9_E_OK) {
+            /* Still consume & discard payload bytes so the escape stream stays in sync. */
+            if (len > 0u) {
+                w->gpload_buf = NULL;
+                w->gpload_pos = 0u;
+                w->gpload_rem = len;
+                w->esc_state  = WESC_GPLOAD_DAT;
+            }
+            return err;
+        }
         b->sty    = sty;
         b->bpp    = info->bpp;
         b->width  = xsz;
