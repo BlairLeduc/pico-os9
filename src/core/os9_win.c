@@ -500,16 +500,25 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
 
     os9_win_overlay_t *ov = &w->overlays[w->overlay_depth];
     memset(ov, 0, sizeof(*ov));
-    ov->active = true;
-    ov->saved  = (save_sw != 0u);
-    ov->cw_x   = w->cw_x;
-    ov->cw_y   = w->cw_y;
-    ov->cw_w   = w->cw_w;
-    ov->cw_h   = w->cw_h;
-    ov->cx     = w->is_gfx ? w->gfx_cx : (uint8_t)(w->text.cx - w->text.cw_x);
-    ov->cy     = w->is_gfx ? w->gfx_cy : (uint8_t)(w->text.cy - w->text.cw_y);
-    ov->fg     = w->fg_idx;
-    ov->bg     = w->bg_idx;
+    ov->active       = true;
+    ov->saved        = (save_sw != 0u);
+    ov->ov_x         = cpx;
+    ov->ov_y         = cpy;
+    ov->cw_x         = w->cw_x;
+    ov->cw_y         = w->cw_y;
+    ov->cw_w         = w->cw_w;
+    ov->cw_h         = w->cw_h;
+    ov->cx           = w->is_gfx ? w->gfx_cx : (uint8_t)(w->text.cx - w->text.cw_x);
+    ov->cy           = w->is_gfx ? w->gfx_cy : (uint8_t)(w->text.cy - w->text.cw_y);
+    ov->fg           = w->fg_idx;
+    ov->bg           = w->bg_idx;
+    ov->mv_wtype     = w->mv_wtype;
+    ov->mv_outer_x   = w->mv_outer_x;
+    ov->mv_outer_y   = w->mv_outer_y;
+    ov->mv_outer_w   = w->mv_outer_w;
+    ov->mv_outer_h   = w->mv_outer_h;
+    ov->mv_desc_addr = w->mv_desc_addr;
+    ov->mv_nmenus    = w->mv_nmenus;
 
     if (ov->saved && w->is_gfx && w->gfx.allocated) {
         /* Save underlying graphics rectangle in internal overlay group 0xFE. */
@@ -525,6 +534,11 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     }
 
     w->overlay_depth++;
+    w->mv_wtype     = OS9_WT_NBOX;
+    w->mv_outer_w   = 0u;
+    w->mv_outer_h   = 0u;
+    w->mv_desc_addr = 0u;
+    w->mv_nmenus    = 0u;
     w->fg_idx = fcol;
     w->bg_idx = bcol;
     w->fg_rgb565 = w->pal256[fcol];
@@ -558,17 +572,26 @@ static uint8_t exec_owend(os9_win_t *w) {
         const os9_sty_info_t *info = os9_sty_lookup(w->sty);
         uint8_t cw = info ? info->cell_w : 8u;
         uint8_t ch = info ? info->cell_h : 8u;
-        uint16_t rx = (uint16_t)(w->cw_x * cw);
-        uint16_t ry = (uint16_t)(w->cw_y * ch);
-        /* Expand clip temporarily to restore saved pixels. */
-        (void)apply_cwarea(w, ov->cw_x, ov->cw_y, ov->cw_w, ov->cw_h);
+        uint16_t rx = (uint16_t)(ov->ov_x * cw);
+        uint16_t ry = (uint16_t)(ov->ov_y * ch);
+        /* Expand clip to full surface so the entire saved overlay restores cleanly. */
+        w->gfx.clip_x0 = 0u;
+        w->gfx.clip_y0 = 0u;
+        w->gfx.clip_x1 = w->gfx.width;
+        w->gfx.clip_y1 = w->gfx.height;
         (void)os9_gp_putblk(&w->mgr->gp, &w->gfx,
                             ov->save_grp, ov->save_buf,
                             (int32_t)rx, (int32_t)ry, OS9_LSET_NONE);
         os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
-    } else {
-        (void)apply_cwarea(w, ov->cw_x, ov->cw_y, ov->cw_w, ov->cw_h);
     }
+    w->mv_wtype     = ov->mv_wtype;
+    w->mv_outer_x   = ov->mv_outer_x;
+    w->mv_outer_y   = ov->mv_outer_y;
+    w->mv_outer_w   = ov->mv_outer_w;
+    w->mv_outer_h   = ov->mv_outer_h;
+    w->mv_desc_addr = ov->mv_desc_addr;
+    w->mv_nmenus    = ov->mv_nmenus;
+    (void)apply_cwarea(w, ov->cw_x, ov->cw_y, ov->cw_w, ov->cw_h);
 
     w->fg_idx = ov->fg;
     w->bg_idx = ov->bg;

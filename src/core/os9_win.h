@@ -22,13 +22,18 @@ struct os9_win_mgr;
 
 /* Overlay stack entry (OWSet $1B $22 / OWEnd $1B $23). */
 typedef struct {
-    bool    active;
-    bool    saved;
-    uint8_t cw_x, cw_y, cw_w, cw_h;
-    uint8_t cx, cy;
-    uint8_t fg, bg;
-    uint8_t save_grp;
-    uint8_t save_buf;
+    bool     active;
+    bool     saved;
+    uint8_t  ov_x, ov_y;
+    uint8_t  cw_x, cw_y, cw_w, cw_h;
+    uint8_t  cx, cy;
+    uint8_t  fg, bg;
+    uint8_t  save_grp;
+    uint8_t  save_buf;
+    uint8_t  mv_wtype;
+    uint8_t  mv_outer_x, mv_outer_y, mv_outer_w, mv_outer_h;
+    uint16_t mv_desc_addr;
+    uint8_t  mv_nmenus;
 } os9_win_overlay_t;
 
 /* Direct-mapped CoCo 3 application screen (SS.AScrn/DScrn/FScrn/PScrn/ScInf). */
