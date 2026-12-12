@@ -4,6 +4,24 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The original Rogue stuck at "(Press spacebar)"
+
+2026-12-12, fix checked on the host only; **not yet checked on the PicoCalc**.
+
+Found on the board, through the debug probe: 30 spaces were waiting in the
+console's queue, and between two reads of the running board's memory Rogue's
+cycle count rose while its instruction count did not. It was in `SYNC`, which
+it runs after each poll of the keyboard. The VM asserts no interrupt, so the
+first one never ended. `SYNC` and `CWAI` now last until the next tick or
+signal, and use no CPU (`design.md` §8 #20); `test_os9_kernel` fails without it.
+
+On the host the game now goes on to the dungeon. EOU's Rogue calls `F$Sleep`
+instead, and never had the fault.
+
+**Not a fault of ours:** Rogue keeps 23 lines of map and does not check for a
+window of more than 25 rows, so the native 32-row consoles garble it after the
+inventory. It needs an 80x25 window.
+
 ## Koronis Rift stopped with error 228 on leaving the ship
 
 2026-12-12, on the host and on the PicoCalc, where the game now goes on to the

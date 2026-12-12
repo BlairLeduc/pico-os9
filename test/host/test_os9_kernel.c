@@ -78,6 +78,63 @@ static bool run_until_idle(os9_kernel_t *k, unsigned max_rounds,
     return os9_kernel_active_procs(k) == 0u;
 }
 
+/* SYNC and CWAI wait for an interrupt, and the one a program can count on is
+ * the clock's: the original Rogue polls the keyboard, then SYNCs. Each must
+ * take a tick, use no CPU while it waits, and leave the registers alone. */
+static int test_interrupt_waits(os9_vm_cpu_mode_t mode) {
+    static const uint8_t code[] = {
+        0x8Eu, 0x12u, 0x34u,    /* 0100 ldx  #$1234 */
+        0x13u,                  /* 0103 sync        */
+        0x0Cu, 0x20u,           /* 0104 inc  <$20   */
+        0x3Cu, 0xAFu,           /* 0106 cwai #$AF   */
+        0x0Cu, 0x21u,           /* 0108 inc  <$21   */
+        0x20u, 0xF7u,           /* 010A bra  $0103  */
+    };
+    static const uint8_t zero[2] = { 0u, 0u };
+    os9_kernel_init(&s_kernel, s_ram, 64u, mode);
+    if (!load_resident_module(&s_kernel, "mod_worker6809.os9")) {
+        return 1;
+    }
+    uint8_t     err = 0u;
+    uint8_t     pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "K", 1u, &err);
+    os9_proc_t *p   = os9_kernel_find_proc(&s_kernel, pid);
+    CHECK(p != NULL && os9_vm_copy_to_guest(&p->vm, 0x0100u, code, sizeof(code)) &&
+          os9_vm_copy_to_guest(&p->vm, 0x0020u, zero, sizeof(zero)),
+          "mode %d: could not set up the waiting process", (int)mode);
+    p->vm.cpu.pc = 0x0100u;
+    p->vm.cpu.dp = 0u;
+    uint16_t sp  = p->vm.cpu.s;
+
+    for (unsigned t = 0u; t < 10u; t++) {
+        unsigned steps = 0u;
+        while (steps < 50u && os9_kernel_step(&s_kernel, 2000u)) {
+            steps++;
+        }
+        CHECK(steps < 50u, "mode %d: the CPU never went idle in the wait", (int)mode);
+        os9_kernel_tick(&s_kernel);
+    }
+    uint8_t n[2] = { 0u, 0u };
+    CHECK(os9_vm_copy_from_guest(&p->vm, 0x0020u, n, sizeof(n)) &&
+          n[0] == 5u && n[1] == 4u,
+          "mode %d: 10 ticks should end 5 SYNCs and 4 CWAIs, got %u and %u (one due)",
+          (int)mode, n[0], n[1]);
+
+    /* A signal is an interrupt too: it ends the tenth wait, then a SYNC. */
+    (void)os9_kernel_step(&s_kernel, 2000u);
+    CHECK(p->state == OS9_PROC_SLEEP, "mode %d: expected a SYNC", (int)mode);
+    CHECK(os9_kernel_send_signal(&s_kernel, pid, OS9_S_WAKE) == OS9_E_OK, "S$Wake");
+    (void)os9_kernel_step(&s_kernel, 2000u);
+    CHECK(os9_vm_copy_from_guest(&p->vm, 0x0020u, n, sizeof(n)) &&
+          n[0] == 6u && n[1] == 5u,
+          "mode %d: S$Wake did not end the SYNC: %u and %u", (int)mode, n[0], n[1]);
+    os9_kernel_tick(&s_kernel);
+    (void)os9_kernel_step(&s_kernel, 2000u);
+    CHECK(p->vm.cpu.x == 0x1234u && p->vm.cpu.s == sp,
+          "mode %d: a wait changed X=$%04X or S=$%04X (was $%04X)",
+          (int)mode, p->vm.cpu.x, p->vm.cpu.s, sp);
+    return 0;
+}
+
 int main(void) {
     os9_kernel_init(&s_kernel, s_ram, 64u, OS9_VM_CPU_6809);
 
@@ -210,6 +267,12 @@ int main(void) {
           "year rollover failed: %u-%u-%u %u:%u:%u",
           s_kernel.time.year, s_kernel.time.month, s_kernel.time.day,
           s_kernel.time.hour, s_kernel.time.min, s_kernel.time.sec);
+
+    /* 8. SYNC and CWAI wait for the next tick, in both CPU modes. */
+    if (test_interrupt_waits(OS9_VM_CPU_6809) != 0 ||
+        test_interrupt_waits(OS9_VM_CPU_6309_NAT) != 0) {
+        return 1;
+    }
 
     TEST_DONE();
 }
