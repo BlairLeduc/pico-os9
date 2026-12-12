@@ -12,10 +12,12 @@ the test itself needs no XRoar; only a new or changed case does. A new case
 also goes in test/host/test_gfx_oracle.c's table.
 
 The 6309 disk is the reference: 3.3.0's 6809 GrfDrv rejects arcs with
-negative coordinates. GrfDrv has two more faults that pico-os9 does not copy,
-so cases keep clear of them:
+negative coordinates. GrfDrv has three more faults that pico-os9 does not copy,
+so cases keep clear of them, and of a negative radius, which it draws as noise:
   - the arc's clip test (L1ADF) compares the low 16 bits of its products as
     signed, so an arc whose products pass 32,767 comes out in pieces;
+  - a pattern runs upside down along a sloping line (L1760: `addr d,x` sets the
+    sign that is meant to be the line's direction; the 6809 has it right);
   - PutBlk under AND, OR or XOR, at the pixel-in-byte the block was got from
     (L0DD5), does not mask its first byte, and so draws left of the block.
 
@@ -222,7 +224,7 @@ def cases():
         c.w(bytes([2, 0x10, 0x22]), b'lowx', bytes([2, 0x22, 0x10]), b'lowy', xy(COLS[sty] - 1, 11), b'Z')
         c.dump()
 
-    # Known gaps when recorded; the test's table says which are still open.
+    # Lines: every slope, both ways, scaled, in a working area and over themselves.
     c = new('lines', 6)
     c.w(NOSCALE)
     for x in range(0, 320, 40):
@@ -230,14 +232,128 @@ def cases():
     for y in range(0, 192, 32):
         c.w(at(160, 96), line(0, y), at(160, 96), line(319, y))
     c.dump()
-    c = new('patterns', 6)
-    c.w(NOSCALE, esc(0x2E, 0xCC, 3), at(10, 10), bar(150, 90), at(160, 10), box(300, 90))
-    c.w(fg(3), at(200, 20), bar(280, 60), at(5, 5), FFILL)
+    for name, sty in (('lines5', 5), ('lines8', 8)):
+        c = new(name, sty, fore=1, back=0)
+        for i in range(12):
+            c.w(at(50 * i, 0), line(639 - 50 * i, 191), at(639, 16 * i), line(0, 191 - 15 * i))
+        c.dump()
+        c.w(cwarea(10, 5, 20, 10), bg(2), CLS, fg(3), esc(0x2F, 3), at(320, 96))
+        for x, y in ((639, 191), (0, 191), (0, 0), (639, 0), (320, 0), (639, 96), (321, 191), (0, 97)):
+            c.w(line(x, y))
+        c.w(at(40, 20), box(600, 170), box(40, 60), esc(0x46, w16(100, 90)), esc(0x47, w16(-30, 20)))
+        c.w(esc(0x45, w16(200, 7)), esc(0x47, w16(7, -70)), esc(0x41, w16(10, 5)), esc(0x49, w16(0, 0)))
+        c.dump()
+
+    # A pattern lies under everything drawn, at a fixed place in the window.
+    for name, sty, grp in (('patterns', 6, 0xCC), ('patterns5', 5, 0xCB), ('patterns7', 7, 0xCC),
+                           ('patterns8', 8, 0xCD), ('patterns-cw', 6, 0xCD)):
+        c = new(name, sty, fore=1, back=0)
+        c.w(cwarea(5, 3, 21, 17), bg(1), CLS, fg(2)) if name == 'patterns-cw' else None
+        for i in range(8):
+            c.w(esc(0x2E, grp, 1 + i % 7), fg(1 + i % 3))
+            c.w(at(5 + 79 * i, 3), bar(77 + 79 * i, 40), at(7 + 79 * i, 45), box(71 + 79 * i, 60))
+        c.w(fg(3), at(100, 100), fcircle(60), circle(90), at(250, 100), ellipse(60, 33))
+        c.w(arc(75, 45, 0, -45, 0, 45), esc(0x42, w16(5, 180)), esc(0x42, w16(6, 180)), at(320, 63))
+        # A slope, but not where GrfDrv's upside-down pattern would show.
+        c.w(at(100, 100), line(301, 188), at(320, 63)) if name != 'patterns-cw' else None
+        for i in range(4):
+            c.w(esc(0x2F, i), bar(400 + 70 * i, 100), esc(0x41, w16(50, 11)))
+        c.dump()
+        # Put with a pattern takes one byte of it. The block starts and ends on bytes.
+        c.w(esc(0x2F, 0), esc(0x2E, 0, 0), esc(0x2C, 7, 1, w16(0, 0, 32, 16)), esc(0x2E, grp, 2))
+        for i in range(4):
+            c.w(esc(0x2F, i), esc(0x2D, 7, 1, w16(320 + 64 * i, 130 + 9 * i)))
+        c.w(esc(0x2F, 0), esc(0x2A, 7, 0))
+        c.dump()
+    # The disk's patterns repeat every 8 pixels. This one does not, in 32.
+    for name, sty, bits in (('patterns-own5', 5, 1), ('patterns-own6', 6, 2), ('patterns-own8', 8, 4)):
+        data = bytes((i * i * 37 + i * 91 + 5) >> 2 & 0xFF for i in range(32 * bits))
+        c = new(name, sty, fore=1, back=0)
+        c.w(esc(0x2B, 9, 1, sty, w16(32, 8, len(data))), data, NOSCALE)
+        c.w(cwarea(5, 3, 30, 19), bg(2), CLS, fg(3), esc(0x2E, 9, 1), at(100, 70), FFILL, at(3, 3), bar(90, 41))
+        c.w(at(95, 2), box(140, 50), at(150, 3), line(150, 60), at(155, 7), line(230, 7))
+        c.w(at(60, 90), fcircle(50), circle(57), esc(0x2E, 0, 0))
+        c.w(esc(0x2C, 7, 1, w16(8, 8, 24, 16)), esc(0x2E, 9, 1))
+        for i in range(5):
+            c.w(esc(0x2D, 7, 1, w16(112 + 8 * i, 60 + 18 * i)))
+        for i in range(4):
+            c.w(esc(0x2F, i), at(160 + 15 * i, 20), bar(172 + 15 * i, 130))
+        c.w(esc(0x2F, 0), esc(0x2A, 7, 0), esc(0x2A, 9, 0))
+        c.dump()
+    # Not pattern 7, whose fill 3.3.0 never finishes.
+    c = new('ffill-pat', 6, fore=3, back=0)
+    c.w(NOSCALE)
+    for i in range(8):
+        x, y = 80 * (i % 4), 96 * (i // 4)
+        c.w(esc(0x2E, 0, 0), fg(3), at(x + 2, y + 2), box(x + 76, y + 90), at(x + 37, y + 50), circle(22))
+        c.w(at(x + 37, y + 5), line(x + 20 + i, y + 70), esc(0x2E, 0xCC, 1 + i % 6), fg(1 + i % 2))
+        c.w(at(x + 35 + i, y + 52), FFILL, at(x + 4 + i, y + 4), FFILL)
     c.dump()
-    c = new('offscreen', 6)
-    for b in (line(50, 250), box(700, 50), bar(700, 50), esc(0x42, w16(640, 10)), esc(0x42, w16(-1, 10))):
-        c.w(at(10, 20), b)
+    c = new('ffill-logic', 6, fore=3, back=0)
+    c.w(NOSCALE)
+    for i in range(8):
+        x, y = 80 * (i % 4), 96 * (i // 4)
+        c.w(esc(0x2E, 0, 0), esc(0x2F, 0), fg(2), at(x + 2, y + 2), bar(x + 76, y + 90), fg(3))
+        c.w(at(x + 37, y + 50), circle(22), at(x + 37, y + 5), line(x + 20 + i, y + 70))
+        c.w(esc(0x2E, 0xCC, 3) if i > 3 else b'', esc(0x2F, i % 4), fg(1), at(x + 5, y + 4), FFILL)
     c.dump()
+
+    # A comb owes a span for each gap between its teeth, then too many of them.
+    c = new('ffill-comb', 5, fore=1, back=0)
+    for n, y in ((130, 5), (150, 100)):
+        c.w(NOSCALE, fg(1), at(5, y), box(630, y + 80), at(10, y + 20), line(10 + 4 * n, y + 20))
+        for i in range(n):
+            c.w(at(10 + 4 * i, y + 20), line(10 + 4 * i, y + 80))
+        c.w(at(10 + 4 * n, y + 20), line(10 + 4 * n, y + 80))
+        for i in range(n):
+            c.w(fg(0), esc(0x42, w16(12 + 4 * i, y + 20)))
+        c.w(fg(1), at(300, y + 5), FFILL)
+    c.dump()
+
+    # A coordinate off the window is an error, and nothing is drawn.
+    off = (line(50, 250), box(700, 50), bar(700, 50), esc(0x42, w16(640, 10)), esc(0x42, w16(-1, 10)),
+           esc(0x42, w16(639, 191)), esc(0x42, w16(639, 192)), esc(0x42, w16(639, 200)), line(-5, 5),
+           esc(0x45, w16(-11, 0)), esc(0x45, w16(-10, -20)), esc(0x46, w16(12, 300)), line(30, 30),
+           at(10, 20), esc(0x47, w16(700, 0)), line(60, 60), esc(0x47, w16(-700, 5)), line(60, 70),
+           at(-1, 50), line(50, 60), circle(5), FFILL, arc(10, 10, 0, 0, 5, 5), bar(60, 80), at(300, 96),
+           circle(639), circle(640), circle(-9), ellipse(700, 5), ellipse(5, 199), ellipse(5, 300),
+           arc(40, 30, 0, 700, 0, 0), arc(40, 30, 0, 0, 640, 0),
+           arc(40, 30, -300, 0, 300, 0), arc(40, 30, -640, 0, 300, 0), at(640, 0), circle(50), FFILL,
+           esc(0x2C, 7, 1, w16(630, 5, 16, 8)), esc(0x2C, 7, 2, w16(640, 5, 16, 8)),
+           esc(0x2C, 7, 3, w16(8, 8, 641, 8)), esc(0x2C, 7, 3, w16(8, 8, 0, 8)), esc(0x2C, 7, 3, w16(8, 8, 8, 0)),
+           esc(0x2C, 7, 4, w16(8, 16, 33, 17)), esc(0x2D, 7, 4, w16(500, 100)),
+           esc(0x2D, 7, 4, w16(640, 100)), esc(0x2D, 7, 4, w16(500, 192)), esc(0x2D, 7, 4, w16(-1, 5)),
+           esc(0x2D, 7, 4, w16(600, 185)), esc(0x2D, 7, 9, w16(700, 5)))
+    for name, sty in (('offscreen', 6), ('offscreen-raw', 7), ('offscreen-cw', 8)):
+        c = new(name, sty, fore=1, back=0)
+        c.w(NOSCALE) if name == 'offscreen-raw' else None
+        c.w(cwarea(5, 3, 21, 17), bg(2), CLS) if name == 'offscreen-cw' else None
+        c.w(at(10, 20))
+        for b in off:
+            c.w(b)
+        c.w(esc(0x2A, 7, 0))
+        c.dump()
+    c = new('textdraw', 2, fore=2, back=0)
+    c.w(b'a text window')
+    for b in (at(10, 20), line(50, 60), box(60, 70), bar(60, 70), esc(0x42, w16(5, 5)), circle(5), FFILL,
+              line(700, 20), bar(5, 300), esc(0x42, w16(700, 5)), at(700, 5), line(5, 5), ellipse(5, 5),
+              arc(5, 5, 0, 0, 5, 5), esc(0x46, w16(5, 5)), esc(0x41, w16(5, 5))):
+        c.w(b)
+    c.dump()
+
+    # Blocks got and put with scaling, when sizes scale too.
+    for name, sty in (('gpscale', 6), ('gpscale-cw', 7)):
+        c = new(name, sty, fore=1, back=0)
+        c.w(cwarea(5, 3, 41, 17), bg(2), CLS) if name == 'gpscale-cw' else None
+        c.w(b'some words to pick up ' * 12)
+        for i in range(6):
+            c.w(esc(0x2C, 7, 1 + i, w16(8 + 33 * i, 3 + 5 * i, 40 + 11 * i, 9 + 7 * i)))
+        for i in range(6):
+            c.w(esc(0x2D, 7, 1 + i, w16(10 + 101 * i, 90 + 3 * i)))
+        c.w(esc(0x2A, 7, 0))
+        c.dump()
+
+    # Known gaps when recorded; the test's table says which are still open.
     c = new('shared', 6, rows=12)
     c.w(b'window A')
     c.open(1)
@@ -378,7 +494,7 @@ def run(cpu, todo):
     subprocess.run(['xroar', '-c', os.devnull, '-machine', 'coco3' if cpu == 6809 else 'coco3h',
                     '-ram', '512', '-ui', 'null', '-ao', 'null', '-no-ratelimit',
                     '-machine-cart', 'rsdos', '-rompath', roms, '-load-fd0', d0, '-load-fd1', d1,
-                    '-type', 'DOS\\r', '-timeout', '600'],
+                    '-type', 'DOS\\r', '-timeout', '3000'],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     return read_file(open(d1, 'rb').read(), 'out') or b''
 

@@ -52,6 +52,27 @@ void os9_gfx_init_pal256(uint16_t pal256[256]);
 /* Initialize a 16-entry RGB565 palette from CoCo 3 6-bit RGB bytes. */
 void os9_gfx_pal16_from_coco3(uint16_t pal16[16], const uint8_t coco[16]);
 
+/* ---- Get/Put Buffer Manager (os9_mem OS9_BLK_VID_RAM backed) ----------
+ *
+ * Buffers of up to 8 KB share blocks, as grfdrv.asm's do (L08E1, L0975): 144
+ * bytes of icon must not cost 8 KB. A larger one has its blocks to itself. */
+
+typedef struct {
+    bool     in_use;
+    uint8_t  group;
+    uint8_t  buf_id;
+    uint8_t  sty;
+    uint8_t  bpp;
+    uint16_t width;
+    uint16_t height;
+    uint16_t stride;
+    uint32_t data_bytes;      /* allocated payload capacity in bytes       */
+    uint16_t first_blk;       /* first contiguous block in os9_mem         */
+    uint16_t num_blks;
+    uint16_t blk_off;         /* data's offset in first_blk                */
+    uint8_t *data;
+} os9_gp_buf_t;
+
 /* ---- Graphics Surface (backed by os9_mem OS9_BLK_VID_RAM) ------------- */
 
 typedef struct {
@@ -91,24 +112,36 @@ void os9_gfx_surface_mark_all_dirty(os9_gfx_surface_t *s);
 
 /* Single-pixel read/write (coordinates are surface-absolute). */
 uint16_t os9_gfx_get_pixel(const os9_gfx_surface_t *s, int32_t x, int32_t y);
+
+/* What the primitives draw with: FColor, LSet and PSet. `pat` is NULL for none. */
+typedef struct {
+    uint16_t            color;
+    uint8_t             logic;
+    const os9_gp_buf_t *pat;
+} os9_gfx_pen_t;
+
+/* A pen of one colour, with no logic and no pattern. */
+#define OS9_GFX_PLAIN(c) (&(const os9_gfx_pen_t){ .color = (c) })
+
 void     os9_gfx_put_pixel(os9_gfx_surface_t *s, int32_t x, int32_t y,
-                           uint16_t color, uint8_t logic);
+                           const os9_gfx_pen_t *pen);
 
 /* 2D Primitives (surface-absolute coordinates, clipped to clip_*). */
 void os9_gfx_line(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                  int32_t x1, int32_t y1, uint16_t color, uint8_t logic);
+                  int32_t x1, int32_t y1, const os9_gfx_pen_t *pen);
 void os9_gfx_box(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                 int32_t x1, int32_t y1, uint16_t color, uint8_t logic);
+                 int32_t x1, int32_t y1, const os9_gfx_pen_t *pen);
 void os9_gfx_bar(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                 int32_t x1, int32_t y1, uint16_t color, uint8_t logic);
+                 int32_t x1, int32_t y1, const os9_gfx_pen_t *pen);
 void os9_gfx_ellipse(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
-                     int32_t rx, int32_t ry, uint16_t color, uint8_t logic,
-                     bool filled);
+                     int32_t rx, int32_t ry, const os9_gfx_pen_t *pen, bool filled);
 void os9_gfx_arc(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
                  int32_t rx, int32_t ry,
                  int32_t xo1, int32_t yo1, int32_t xo2, int32_t yo2,
-                 uint16_t color, uint8_t logic);
-void os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy, uint16_t color);
+                 const os9_gfx_pen_t *pen);
+/* OS9_E_STKOVF if the area was too intricate to finish. */
+uint8_t os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy,
+                      const os9_gfx_pen_t *pen);
 
 /* Scroll the clip region from line `y0` down by `dy` pixels, or up if `dy` is
  * negative, filling the lines that leaves with `bg`. */
@@ -145,27 +178,6 @@ void os9_gfx_render_ascrn_scanline(uint8_t ascrn_type,
                                    uint16_t panel_y,
                                    uint16_t out[OS9_PANEL_W]);
 
-/* ---- Get/Put Buffer Manager (os9_mem OS9_BLK_VID_RAM backed) ----------
- *
- * Buffers of up to 8 KB share blocks, as grfdrv.asm's do (L08E1, L0975): 144
- * bytes of icon must not cost 8 KB. A larger one has its blocks to itself. */
-
-typedef struct {
-    bool     in_use;
-    uint8_t  group;
-    uint8_t  buf_id;
-    uint8_t  sty;
-    uint8_t  bpp;
-    uint16_t width;
-    uint16_t height;
-    uint16_t stride;
-    uint32_t data_bytes;      /* allocated payload capacity in bytes       */
-    uint16_t first_blk;       /* first contiguous block in os9_mem         */
-    uint16_t num_blks;
-    uint16_t blk_off;         /* data's offset in first_blk                */
-    uint8_t *data;
-} os9_gp_buf_t;
-
 typedef struct {
     os9_gp_buf_t bufs[OS9_MAX_GP_BUFS];
     uint16_t     top;         /* no entry at or above this is in use       */
@@ -186,9 +198,6 @@ uint8_t os9_gp_getblk(os9_gp_mgr_t *mgr, os9_mem_t *mem,
                       int32_t x, int32_t y, uint16_t w, uint16_t h);
 uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
                       uint8_t group, uint8_t buf_id,
-                      int32_t x, int32_t y, uint8_t logic);
-void os9_gfx_bar_pat(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                     int32_t x1, int32_t y1, const os9_gp_buf_t *pat,
-                     uint16_t fallback_color, uint8_t logic);
+                      int32_t x, int32_t y, const os9_gp_buf_t *pat, uint8_t logic);
 
 #endif /* PICO_OS9_GFX_H */

@@ -27,6 +27,15 @@ static void win_send(os9_win_t *w, const uint8_t *bytes, size_t len) {
     }
 }
 
+/* The first error, as a write that stops there would return it. */
+static uint8_t send_err(os9_win_t *w, const uint8_t *bytes, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t err = os9_win_put_byte(w, NULL, bytes[i]);
+        if (err != OS9_E_OK) return err;
+    }
+    return OS9_E_OK;
+}
+
 static uint32_t fnv1a_panel(os9_win_mgr_t *mgr, const os9_win_status_info_t *st) {
     uint32_t h = 2166136261u;
     uint16_t line[OS9_PANEL_W];
@@ -1161,6 +1170,49 @@ static int test_overlays_and_lines(void) {
     win_send(w, (const uint8_t[]){ 0x0C, 0x1B, 0x40, 0, 160, 0, 160, 0x1B, 0x50, 0, 60 }, 11u);
     CHECK(os9_gfx_get_pixel(&w->gfx, 220, 160) == 200u && os9_gfx_get_pixel(&w->gfx, 160, 220) == 200u,
           "a native circle is as high as it is wide");
+
+    /* Coordinates off a native window are refused as NitrOS-9 refuses them, and
+     * what reaches its edges is not. */
+    CHECK(send_err(w, (const uint8_t[]){ 0x1B, 0x40, 0, 10, 0, 10, 0x1B, 0x44, 1, 64, 0, 10 }, 12u) ==
+          OS9_E_ICOORD, "x = 320 is off a 320-wide window");
+    CHECK(os9_gfx_get_pixel(&w->gfx, 11, 10) == 0u, "and draws nothing");
+    CHECK(send_err(w, (const uint8_t[]){ 0x1B, 0x44, 1, 63, 1, 63 }, 6u) == OS9_E_OK &&
+          os9_gfx_get_pixel(&w->gfx, 319, 319) == 200u, "(319, 319) is its last pixel");
+    CHECK(send_err(w, (const uint8_t[]){ 0x1B, 0x40, 0, 160, 0, 160, 0x1B, 0x51, 0, 100, 1, 44 }, 12u) ==
+          OS9_E_OK, "a radius may be as big as the panel");
+
+    /* A pattern of one bit a pixel is the colour or nothing at 8 bits a pixel. */
+    const uint8_t pat[] = {
+        0x1B, 0x2B, 9, 1, OS9_STY_GFX_640_2, 0, 32, 0, 8, 0, 32,
+        0xF0, 0, 0, 0, 0xF0, 0, 0, 0, 0xF0, 0, 0, 0, 0xF0, 0, 0, 0,
+        0xF0, 0, 0, 0, 0xF0, 0, 0, 0, 0xF0, 0, 0, 0, 0xF0, 0, 0, 0,
+        0x0C, 0x1B, 0x2E, 9, 1, 0x1B, 0x40, 0, 0, 0, 0, 0x1B, 0x4A, 0, 99, 0, 99,
+    };
+    CHECK(send_err(w, pat, sizeof(pat)) == OS9_E_OK, "a pattern on a native window");
+    CHECK(os9_gfx_get_pixel(&w->gfx, 3, 9) == 200u && os9_gfx_get_pixel(&w->gfx, 4, 9) == 0u &&
+          os9_gfx_get_pixel(&w->gfx, 35, 9) == 200u, "tiles in the colour asked for");
+
+    /* A fill whose pattern leaves the seed colour behind it still ends. GrfDrv
+     * 3.3.0 goes round for ever on some, which would stop every process here. */
+    const uint8_t dw6[] = { 0x1B, 0x24, 0x1B, 0x20, OS9_STY_GFX_320_4, 0, 0, 40, 24, 1, 0, 0,
+                            0x1B, 0x35, 0, 0x1B, 0x32, 3, 0x1B, 0x40, 0, 161, 0, 96,
+                            0x1B, 0x50, 0, 60, 0x1B, 0x50, 0, 30, 0x1B, 0x44, 0, 90, 0, 9,
+                            0x1B, 0x40, 0, 4, 0, 4, 0x1B, 0x32, 1 };
+    for (unsigned seed = 1u; seed < 40u; seed++) {
+        uint8_t  gp[11 + 64] = { 0x1B, 0x2B, 9, 1, OS9_STY_GFX_320_4, 0, 32, 0, 8, 0, 64 };
+        uint32_t r = seed * 2654435761u;
+        for (unsigned i = 0; i < 64u; i++) {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            gp[11u + i] = (uint8_t)((seed & 1u) ? r : r & (r >> 8) & (r >> 16));
+        }
+        win_send(w, dw6, sizeof(dw6));
+        win_send(w, gp, sizeof(gp));
+        uint8_t err = send_err(w, (const uint8_t[]){ 0x1B, 0x2E, 9, 1, 0x1B, 0x2F, (uint8_t)(seed & 3u),
+                                                     0x1B, 0x4F }, 9u);
+        CHECK(err == OS9_E_OK || err == OS9_E_STKOVF, "fill %u gave %u", seed, err);
+    }
     return 0;
 }
 

@@ -266,13 +266,16 @@ static inline uint16_t color_mask_for_bpp(uint8_t bpp) {
     }
 }
 
-static inline uint16_t apply_logic(uint16_t dst, uint16_t src, uint8_t logic, uint16_t mask) {
+/* grfdrv.asm L1FA3-L1FAE, bit by bit: `src` is drawn where `pat` is set. Without
+ * a pattern `pat` is all ones. */
+static inline uint16_t apply_logic(uint16_t dst, uint16_t src, uint16_t pat, uint8_t logic) {
+    src &= pat;
     switch (logic & 0x03u) {
-    case OS9_LSET_AND: return (uint16_t)((dst & src) & mask);
-    case OS9_LSET_OR:  return (uint16_t)((dst | src) & mask);
-    case OS9_LSET_XOR: return (uint16_t)((dst ^ src) & mask);
+    case OS9_LSET_AND: return (uint16_t)(dst & (src | (uint16_t)~pat));
+    case OS9_LSET_OR:  return (uint16_t)(dst | src);
+    case OS9_LSET_XOR: return (uint16_t)(dst ^ src);
     case OS9_LSET_NONE:
-    default:           return (uint16_t)(src & mask);
+    default:           return (uint16_t)((dst & (uint16_t)~pat) | src);
     }
 }
 
@@ -346,25 +349,65 @@ uint16_t os9_gfx_get_pixel(const os9_gfx_surface_t *s, int32_t x, int32_t y) {
     return get_pixel_unchecked(s, (uint16_t)x, (uint16_t)y);
 }
 
-void os9_gfx_put_pixel(os9_gfx_surface_t *s, int32_t x, int32_t y,
-                       uint16_t color, uint8_t logic) {
-    if (s == NULL || !s->allocated || s->pixels == NULL) return;
-    if (x < (int32_t)s->clip_x0 || x >= (int32_t)s->clip_x1 ||
-        y < (int32_t)s->clip_y0 || y >= (int32_t)s->clip_y1) {
-        return;
-    }
+static uint16_t gp_read_pixel(const os9_gp_buf_t *b, uint16_t x, uint16_t y);
+
+static bool pattern_ok(const os9_gp_buf_t *p) {
+    return p != NULL && p->in_use && p->data != NULL && p->data_bytes != 0u &&
+           p->width != 0u && p->height != 0u && p->bpp != 0u && p->stride != 0u &&
+           (uint32_t)p->stride * p->height <= p->data_bytes &&
+           (uint32_t)p->width * p->bpp <= (uint32_t)p->stride * 8u;
+}
+
+/* The pattern's bits for the pixel at (x, y) of the window. GrfDrv takes any
+ * buffer's data for 32 x 8 pixels of the screen's own type, whatever it was
+ * loaded as (grfdrv.asm L1F60-L1F95). The native modes tile it at its own size,
+ * and widen its pixels to theirs. */
+static uint16_t pattern_bits(const os9_gfx_surface_t *s, const os9_gp_buf_t *p,
+                             int32_t x, int32_t y) {
     uint16_t mask = color_mask_for_bpp(s->bpp);
-    uint16_t val  = color & mask;
-    if (logic != OS9_LSET_NONE) {
-        uint16_t cur = get_pixel_unchecked(s, (uint16_t)x, (uint16_t)y);
-        val = apply_logic(cur, val, logic, mask);
+    if (s->bpp > 4u) {
+        uint16_t own = color_mask_for_bpp(p->bpp);
+        uint16_t v   = gp_read_pixel(p, (uint16_t)((uint32_t)x % p->width),
+                                     (uint16_t)((uint32_t)y % p->height));
+        return (own < mask) ? (uint16_t)(v * (mask / own)) : (uint16_t)(v & mask);
     }
-    set_pixel_unchecked(s, (uint16_t)x, (uint16_t)y, val);
+    uint32_t bit = ((uint32_t)x & 31u) * s->bpp;
+    uint32_t off = ((uint32_t)y & 7u) * 4u * s->bpp + (bit >> 3);
+    uint8_t  v   = p->data[off % p->data_bytes];
+    return (uint16_t)((v >> (8u - s->bpp - (bit & 7u))) & mask);
+}
+
+static bool in_clip(const os9_gfx_surface_t *s, int32_t x, int32_t y) {
+    return x >= (int32_t)s->clip_x0 && x < (int32_t)s->clip_x1 &&
+           y >= (int32_t)s->clip_y0 && y < (int32_t)s->clip_y1;
+}
+
+static inline void plot_unchecked(os9_gfx_surface_t *s, int32_t x, int32_t y,
+                                  uint16_t color, uint16_t pat, uint8_t logic) {
+    uint16_t cur = get_pixel_unchecked(s, (uint16_t)x, (uint16_t)y);
+    set_pixel_unchecked(s, (uint16_t)x, (uint16_t)y, apply_logic(cur, color, pat, logic));
+}
+
+/* A pattern's origin is the window's, not the screen's. */
+static inline uint16_t pen_bits(const os9_gfx_surface_t *s, const os9_gfx_pen_t *pen,
+                                int32_t x, int32_t y) {
+    return pattern_ok(pen->pat)
+        ? pattern_bits(s, pen->pat, x - (int32_t)s->clip_x0, y - (int32_t)s->clip_y0)
+        : color_mask_for_bpp(s->bpp);
+}
+
+void os9_gfx_put_pixel(os9_gfx_surface_t *s, int32_t x, int32_t y, const os9_gfx_pen_t *pen) {
+    if (s == NULL || !s->allocated || s->pixels == NULL || !in_clip(s, x, y)) return;
+    if (pen->pat == NULL && pen->logic == OS9_LSET_NONE) {
+        set_pixel_unchecked(s, (uint16_t)x, (uint16_t)y, pen->color);
+    } else {
+        plot_unchecked(s, x, y, pen->color, pen_bits(s, pen, x, y), pen->logic);
+    }
     mark_surface_y(s, y);
 }
 
 static void hline_clipped(os9_gfx_surface_t *s, int32_t x0, int32_t x1, int32_t y,
-                          uint16_t color, uint8_t logic) {
+                          const os9_gfx_pen_t *pen) {
     if (y < (int32_t)s->clip_y0 || y >= (int32_t)s->clip_y1) return;
     if (x0 > x1) {
         int32_t t = x0;
@@ -375,13 +418,15 @@ static void hline_clipped(os9_gfx_surface_t *s, int32_t x0, int32_t x1, int32_t 
     if (x0 < (int32_t)s->clip_x0) x0 = (int32_t)s->clip_x0;
     if (x1 >= (int32_t)s->clip_x1) x1 = (int32_t)s->clip_x1 - 1;
 
-    uint16_t mask = color_mask_for_bpp(s->bpp);
-    uint16_t cval = color & mask;
+    uint16_t mask  = color_mask_for_bpp(s->bpp);
+    uint16_t cval  = pen->color & mask;
+    bool     pat   = pattern_ok(pen->pat);
+    bool     plain = !pat && pen->logic == OS9_LSET_NONE;
 
-    if (logic == OS9_LSET_NONE && s->bpp == 8u) {
+    if (plain && s->bpp == 8u) {
         uint8_t *row = s->pixels + (size_t)y * s->stride;
         memset(row + x0, (uint8_t)cval, (size_t)(x1 - x0 + 1));
-    } else if (logic == OS9_LSET_NONE && s->bpp == 16u) {
+    } else if (plain && s->bpp == 16u) {
         uint8_t *row = s->pixels + (size_t)y * s->stride;
         uint8_t  hi  = (uint8_t)(cval >> 8);
         uint8_t  lo  = (uint8_t)(cval & 0xFFu);
@@ -389,15 +434,15 @@ static void hline_clipped(os9_gfx_surface_t *s, int32_t x0, int32_t x1, int32_t 
             row[(size_t)x * 2u]      = hi;
             row[(size_t)x * 2u + 1u] = lo;
         }
-    } else if (logic == OS9_LSET_NONE) {
+    } else if (plain) {
         for (int32_t x = x0; x <= x1; x++) {
             set_pixel_unchecked(s, (uint16_t)x, (uint16_t)y, cval);
         }
     } else {
+        int32_t px = -(int32_t)s->clip_x0, py = y - (int32_t)s->clip_y0;
         for (int32_t x = x0; x <= x1; x++) {
-            uint16_t cur = get_pixel_unchecked(s, (uint16_t)x, (uint16_t)y);
-            set_pixel_unchecked(s, (uint16_t)x, (uint16_t)y,
-                                apply_logic(cur, cval, logic, mask));
+            plot_unchecked(s, x, y, cval,
+                           pat ? pattern_bits(s, pen->pat, x + px, py) : mask, pen->logic);
         }
     }
     mark_surface_y(s, y);
@@ -432,70 +477,76 @@ void os9_gfx_surface_clear(os9_gfx_surface_t *s, uint16_t color, bool clip_only)
     }
 
     for (uint16_t y = s->clip_y0; y < s->clip_y1; y++) {
-        hline_clipped(s, (int32_t)s->clip_x0, (int32_t)s->clip_x1 - 1,
-                      (int32_t)y, color, OS9_LSET_NONE);
+        hline_clipped(s, (int32_t)s->clip_x0, (int32_t)s->clip_x1 - 1, (int32_t)y,
+                      OS9_GFX_PLAIN(color));
     }
 }
 
 /* ---- 2D Graphics Primitives ------------------------------------------- */
 
+static void vline(os9_gfx_surface_t *s, int32_t x, int32_t y0, int32_t y1,
+                  const os9_gfx_pen_t *pen) {
+    for (int32_t y = y0; y <= y1; y++) {
+        os9_gfx_put_pixel(s, x, y, pen);
+    }
+}
+
+/* GrfDrv's L1724 as released in NitrOS-9 3.3.0 (its later source starts the
+ * error halfway and keeps the ends as given): from the left end, each step along
+ * one axis only, so a slope is a staircase with no diagonal gaps. */
 void os9_gfx_line(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                  int32_t x1, int32_t y1, uint16_t color, uint8_t logic) {
+                  int32_t x1, int32_t y1, const os9_gfx_pen_t *pen) {
     if (s == NULL || !s->allocated) return;
     if (y0 == y1) {
-        hline_clipped(s, x0, x1, y0, color, logic);
+        hline_clipped(s, x0, x1, y0, pen);
         return;
     }
     if (x0 == x1) {
-        if (y0 > y1) {
-            int32_t t = y0; y0 = y1; y1 = t;
-        }
-        for (int32_t y = y0; y <= y1; y++) {
-            os9_gfx_put_pixel(s, x0, y, color, logic);
-        }
+        vline(s, x0, (y0 < y1) ? y0 : y1, (y0 < y1) ? y1 : y0, pen);
         return;
     }
+    if (x0 > x1) {
+        int32_t t = x0; x0 = x1; x1 = t;
+        t = y0; y0 = y1; y1 = t;
+    }
 
-    int32_t dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
-    int32_t dy = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
-    int32_t sx = (x0 < x1) ? 1 : -1;
-    int32_t sy = (y0 < y1) ? 1 : -1;
-    int32_t err = dx - dy;
+    int32_t dx  = x1 - x0;
+    int32_t dy  = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
+    int32_t sy  = (y0 < y1) ? 1 : -1;
+    int32_t err = 0;
 
     for (;;) {
-        os9_gfx_put_pixel(s, x0, y0, color, logic);
+        os9_gfx_put_pixel(s, x0, y0, pen);
         if (x0 == x1 && y0 == y1) break;
-        int32_t e2 = err * 2;
-        if (e2 > -dy) { err -= dy; x0 += sx; }
-        if (e2 <  dx) { err += dx; y0 += sy; }
+        if (err < 0) {
+            err += dx;
+            y0  += sy;
+        } else {
+            err -= dy;
+            x0++;
+        }
     }
 }
 
+/* Four whole sides (grfdrv.asm L1790): under XOR the corners cancel. */
 void os9_gfx_box(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                 int32_t x1, int32_t y1, uint16_t color, uint8_t logic) {
+                 int32_t x1, int32_t y1, const os9_gfx_pen_t *pen) {
     if (s == NULL || !s->allocated) return;
     if (x0 > x1) { int32_t t = x0; x0 = x1; x1 = t; }
     if (y0 > y1) { int32_t t = y0; y0 = y1; y1 = t; }
 
-    hline_clipped(s, x0, x1, y0, color, logic);
-    if (y1 > y0) {
-        hline_clipped(s, x0, x1, y1, color, logic);
-    }
-    for (int32_t y = y0 + 1; y < y1; y++) {
-        os9_gfx_put_pixel(s, x0, y, color, logic);
-        if (x1 > x0) {
-            os9_gfx_put_pixel(s, x1, y, color, logic);
-        }
-    }
+    hline_clipped(s, x0, x1, y0, pen);
+    vline(s, x1, y0, y1, pen);
+    vline(s, x0, y0, y1, pen);
+    hline_clipped(s, x0, x1, y1, pen);
 }
 
 void os9_gfx_bar(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                 int32_t x1, int32_t y1, uint16_t color, uint8_t logic) {
+                 int32_t x1, int32_t y1, const os9_gfx_pen_t *pen) {
     if (s == NULL || !s->allocated) return;
-    if (x0 > x1) { int32_t t = x0; x0 = x1; x1 = t; }
     if (y0 > y1) { int32_t t = y0; y0 = y1; y1 = t; }
     for (int32_t y = y0; y <= y1; y++) {
-        hline_clipped(s, x0, x1, y, color, logic);
+        hline_clipped(s, x0, x1, y, pen);
     }
 }
 
@@ -503,8 +554,7 @@ void os9_gfx_bar(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
 typedef struct {
     os9_gfx_surface_t *s;
     int32_t  cx, cy;
-    uint16_t color;
-    uint8_t  logic;
+    const os9_gfx_pen_t *pen;
     bool     filled;
     bool     clipped;               /* an arc: only one side of its clip line */
     int32_t  xo1, yo1, xo2, yo2;
@@ -523,13 +573,13 @@ static bool arc_point_visible(const ellipse_t *e, int32_t dx, int32_t dy) {
 
 static void ellipse_point(const ellipse_t *e, int32_t dx, int32_t dy) {
     if (e->clipped && !arc_point_visible(e, dx, dy)) return;
-    os9_gfx_put_pixel(e->s, e->cx + dx, e->cy + dy, e->color, e->logic);
+    os9_gfx_put_pixel(e->s, e->cx + dx, e->cy + dy, e->pen);
 }
 
 static void ellipse_quad(const ellipse_t *e, int32_t x, int32_t y) {
     if (e->filled) {
-        hline_clipped(e->s, e->cx - x, e->cx + x, e->cy + y, e->color, e->logic);
-        hline_clipped(e->s, e->cx - x, e->cx + x, e->cy - y, e->color, e->logic);
+        hline_clipped(e->s, e->cx - x, e->cx + x, e->cy + y, e->pen);
+        hline_clipped(e->s, e->cx - x, e->cx + x, e->cy - y, e->pen);
         return;
     }
     ellipse_point(e, x, y);
@@ -549,7 +599,7 @@ static void ellipse_draw(const ellipse_t *e, int32_t rx, int32_t ry) {
     while (a * y > b * x) {
         bool step = d >= 0;
         /* A line inside the next one at the same height shows only under XOR. */
-        if (!e->filled || step || e->logic == OS9_LSET_XOR || a * y <= b * (x + 1)) {
+        if (!e->filled || step || e->pen->logic == OS9_LSET_XOR || a * y <= b * (x + 1)) {
             ellipse_quad(e, x, y);
         }
         if (step) {
@@ -573,94 +623,136 @@ static void ellipse_draw(const ellipse_t *e, int32_t rx, int32_t ry) {
 }
 
 void os9_gfx_ellipse(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
-                     int32_t rx, int32_t ry, uint16_t color, uint8_t logic,
-                     bool filled) {
+                     int32_t rx, int32_t ry, const os9_gfx_pen_t *pen, bool filled) {
     if (s == NULL || !s->allocated) return;
-    ellipse_t e = { .s = s, .cx = cx, .cy = cy, .color = color, .logic = logic,
-                    .filled = filled };
+    ellipse_t e = { .s = s, .cx = cx, .cy = cy, .pen = pen, .filled = filled };
     ellipse_draw(&e, (rx < 0) ? -rx : rx, (ry < 0) ? -ry : ry);
 }
 
 void os9_gfx_arc(os9_gfx_surface_t *s, int32_t cx, int32_t cy,
                  int32_t rx, int32_t ry,
                  int32_t xo1, int32_t yo1, int32_t xo2, int32_t yo2,
-                 uint16_t color, uint8_t logic) {
+                 const os9_gfx_pen_t *pen) {
     if (s == NULL || !s->allocated) return;
-    ellipse_t e = { .s = s, .cx = cx, .cy = cy, .color = color, .logic = logic,
+    ellipse_t e = { .s = s, .cx = cx, .cy = cy, .pen = pen,
                     .clipped = true, .xo1 = xo1, .yo1 = yo1, .xo2 = xo2, .yo2 = yo2 };
     ellipse_draw(&e, (rx < 0) ? -rx : rx, (ry < 0) ? -ry : ry);
 }
 
-/* Iterative scanline flood fill with fixed-size stack (zero recursion/malloc). */
+/* ---- Flood Fill --------------------------------------------------------
+ *
+ * GrfDrv's own (grfdrv.asm L1C4F-L1DEE), step for step. With a pattern, or any
+ * logic but plain, what is painted can still look unpainted, so the order it
+ * goes in and the bytes it skips decide the picture. Such a fill can also go
+ * round a hole for ever, as 3.3.0's do: 32 passes over the first line end it, as
+ * in GrfDrv's later source, or OS9_FFILL_SPANS.
+ */
 typedef struct {
-    int16_t x;
-    int16_t y;
-} ffill_seed_t;
+    int16_t dy : 2;                 /* -1 up, 1 down                        */
+    int16_t y : 14;
+    int16_t x0, x1;                 /* the span to look past                */
+} ffill_span_t;
 
-void os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy, uint16_t color) {
-    if (s == NULL || !s->allocated || s->pixels == NULL) return;
-    if (sx < (int32_t)s->clip_x0 || sx >= (int32_t)s->clip_x1 ||
-        sy < (int32_t)s->clip_y0 || sy >= (int32_t)s->clip_y1) {
-        return;
+typedef struct {
+    os9_gfx_surface_t *s;
+    uint16_t seed;                  /* the colour being replaced            */
+    int32_t  unit;                  /* pixels in a byte                     */
+    int32_t  left, right;           /* the window's first and last column   */
+    unsigned top;
+    unsigned lost;                  /* spans there was no room for          */
+    ffill_span_t stack[OS9_FFILL_STACK + 1u];
+} ffill_t;
+
+static bool ffill_is_seed(const ffill_t *f, int32_t x, int32_t y) {
+    return os9_gfx_get_pixel(f->s, x, y) == f->seed;
+}
+
+/* Is every pixel of x's byte still the seed colour? */
+static bool ffill_byte_is_seed(const ffill_t *f, int32_t x, int32_t y) {
+    if (x < 0 || x >= (int32_t)f->s->width) return false;
+    int32_t first = x & ~(f->unit - 1);
+    for (int32_t i = 0; i < f->unit; i++) {
+        if (!ffill_is_seed(f, first + i, y)) return false;
     }
+    return true;
+}
 
-    uint16_t mask   = color_mask_for_bpp(s->bpp);
-    uint16_t fill_c = color & mask;
-    uint16_t seed_c = get_pixel_unchecked(s, (uint16_t)sx, (uint16_t)sy);
-    if (seed_c == fill_c) {
-        return;
+static int32_t ffill_step_right(const ffill_t *f, int32_t x, int32_t y) { /* X1F08 */
+    return ffill_byte_is_seed(f, x, y) ? (x & ~(f->unit - 1)) + f->unit : x + 1;
+}
+
+static int32_t ffill_step_left(const ffill_t *f, int32_t x, int32_t y) { /* L1F34 */
+    return ffill_byte_is_seed(f, x, y) ? (x & ~(f->unit - 1)) - 1 : x - 1;
+}
+
+static int32_t ffill_go_left(const ffill_t *f, int32_t x, int32_t y) { /* FFILL.1 */
+    while (x >= f->left && ffill_is_seed(f, x, y)) x = ffill_step_left(f, x, y);
+    return (x < f->left) ? f->left : ffill_step_right(f, x, y);
+}
+
+static void ffill_push(ffill_t *f, bool must, int32_t dy, int32_t y, int32_t x0, int32_t x1) {
+    if (f->top >= OS9_FFILL_STACK) {
+        f->lost++;
+        if (!must || f->top > OS9_FFILL_STACK) return;
     }
+    f->stack[f->top++] = (ffill_span_t){ dy, y, (int16_t)x0, (int16_t)x1 };
+}
 
-    ffill_seed_t stack[OS9_FFILL_STACK];
-    unsigned top = 0u;
-    stack[top].x = (int16_t)sx;
-    stack[top].y = (int16_t)sy;
-    top++;
+uint8_t os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy, const os9_gfx_pen_t *pen) {
+    if (s == NULL || !s->allocated || s->pixels == NULL || !in_clip(s, sx, sy)) return OS9_E_OK;
 
-    int32_t cx0 = (int32_t)s->clip_x0;
-    int32_t cx1 = (int32_t)s->clip_x1;
-    int32_t cy0 = (int32_t)s->clip_y0;
-    int32_t cy1 = (int32_t)s->clip_y1;
+    ffill_t f;
+    f.s     = s;
+    f.seed  = get_pixel_unchecked(s, (uint16_t)sx, (uint16_t)sy);
+    f.unit  = (s->bpp < 8u) ? 8 / (int32_t)s->bpp : 1;
+    f.left  = (int32_t)s->clip_x0;
+    f.right = (int32_t)s->clip_x1 - 1;
+    f.top   = 0u;
+    f.lost  = 0u;
+    if (f.seed == (pen->color & color_mask_for_bpp(s->bpp))) return OS9_E_OK;
 
-    while (top > 0u) {
-        top--;
-        int32_t x = stack[top].x;
-        int32_t y = stack[top].y;
+    /* L1CC6: the first line, then the lines above and below it. */
+    int32_t  org0 = ffill_go_left(&f, sx, sy), x = org0;
+    while (x <= f.right && ffill_is_seed(&f, x, sy)) x = ffill_step_right(&f, x, sy);
+    int32_t  org1 = (x > f.right) ? f.right : ffill_step_left(&f, x, sy);
+    unsigned passes = 32u;              /* over the first line (gr002A) */
+    bool     plain  = pen->logic == OS9_LSET_NONE && !pattern_ok(pen->pat);
+    hline_clipped(s, org0, org1, sy, pen);
+    ffill_push(&f, false, -1, sy, org0, org1);
+    ffill_push(&f, false, 1, sy, org0, org1);
 
-        if (get_pixel_unchecked(s, (uint16_t)x, (uint16_t)y) != seed_c) {
-            continue;
-        }
+    for (unsigned spans = 0u; f.top > 0u; ) { /* L1C93 */
+        ffill_span_t p    = f.stack[--f.top];
+        int32_t      y    = p.y + p.dy, end = p.x1;
+        if (y < (int32_t)s->clip_y0 || y >= (int32_t)s->clip_y1) continue;
 
-        int32_t lx = x;
-        while (lx > cx0 && get_pixel_unchecked(s, (uint16_t)(lx - 1), (uint16_t)y) == seed_c) {
-            lx--;
-        }
-        int32_t rx = x;
-        while (rx + 1 < cx1 && get_pixel_unchecked(s, (uint16_t)(rx + 1), (uint16_t)y) == seed_c) {
-            rx++;
-        }
+        int32_t from = p.x0 - 2;        /* gr009B */
+        x = ffill_go_left(&f, p.x0, y);
+        /* L1D58: the first seed pixel under the span. */
+        while (x <= end && !ffill_is_seed(&f, x, y)) x = ffill_step_right(&f, x, y);
+        if (x > end) continue;
+        if (x <= from) ffill_push(&f, false, -p.dy, y, x, from);
 
-        hline_clipped(s, lx, rx, y, fill_c, OS9_LSET_NONE);
-
-        for (int32_t dir = -1; dir <= 1; dir += 2) {
-            int32_t ny = y + dir;
-            if (ny < cy0 || ny >= cy1) continue;
-            bool in_span = false;
-            for (int32_t px = lx; px <= rx; px++) {
-                bool match = (get_pixel_unchecked(s, (uint16_t)px, (uint16_t)ny) == seed_c);
-                if (match && !in_span) {
-                    if (top < OS9_FFILL_STACK) {
-                        stack[top].x = (int16_t)px;
-                        stack[top].y = (int16_t)ny;
-                        top++;
-                    }
-                    in_span = true;
-                } else if (!match) {
-                    in_span = false;
-                }
+        bool more = false;
+        do {                        /* L1D87, and again from L1DAA */
+            from = x;
+            while (x <= f.right && ffill_is_seed(&f, x, y)) x = ffill_step_right(&f, x, y);
+            x = (x > f.right) ? f.right : ffill_step_left(&f, x, y);
+            if (!plain && ++spans > OS9_FFILL_SPANS) return OS9_E_STKOVF;
+            if (y == sy && x >= org0 && from <= org1 && --passes == 0u) {
+                return (f.lost != 0u) ? OS9_E_STKOVF : OS9_E_OK;
             }
-        }
+            hline_clipped(s, from, x, y, pen);
+            ffill_push(&f, false, p.dy, y, from, x);
+            do {
+                x    = ffill_step_right(&f, x, y);
+                more = x <= f.right && x <= end;
+            } while (more && !ffill_is_seed(&f, x, y));
+        } while (more);
+        x--;                        /* L1DCB */
+        if (end + 2 <= x) ffill_push(&f, true, -p.dy, y, end + 2, x);
     }
+    return (f.lost != 0u) ? OS9_E_STKOVF : OS9_E_OK;
 }
 
 static void copy_clip_row(os9_gfx_surface_t *s, uint16_t dst_y, uint16_t src_y) {
@@ -689,7 +781,7 @@ void os9_gfx_scroll_clip(os9_gfx_surface_t *s, uint16_t y0, int16_t dy, uint16_t
     }
     for (uint16_t y = fill; y < (uint16_t)(fill + n); y++) {
         hline_clipped(s, (int32_t)s->clip_x0, (int32_t)s->clip_x1 - 1,
-                      (int32_t)y, bg, OS9_LSET_NONE);
+                      (int32_t)y, OS9_GFX_PLAIN(bg));
     }
     mark_surface_yrange(s, (int32_t)y0, (int32_t)y1 - 1);
 }
@@ -720,9 +812,9 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
         uint8_t mask = (uint8_t)(1u << (gw - 1u));
         for (unsigned rx = 0; rx < gw; rx++) {
             if (bits & mask) {
-                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, fg, OS9_LSET_NONE);
+                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, OS9_GFX_PLAIN(fg));
             } else if (opaque) {
-                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, bg, OS9_LSET_NONE);
+                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, OS9_GFX_PLAIN(bg));
             }
             mask >>= 1;
         }
@@ -744,9 +836,9 @@ void os9_gfx_draw_glyph(os9_gfx_surface_t *s, int32_t px, int32_t py,
         }
         for (uint8_t rx = 0u; rx < width; rx++) {
             if (bits & (uint8_t)(0x80u >> rx)) {
-                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, fg, OS9_LSET_NONE);
+                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, OS9_GFX_PLAIN(fg));
             } else if (opaque) {
-                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, bg, OS9_LSET_NONE);
+                os9_gfx_put_pixel(s, px + (int32_t)rx, py + (int32_t)ry, OS9_GFX_PLAIN(bg));
             }
         }
     }
@@ -1204,7 +1296,7 @@ uint8_t os9_gp_getblk(os9_gp_mgr_t *mgr, os9_mem_t *mem,
 
 uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
                       uint8_t group, uint8_t buf_id,
-                      int32_t x, int32_t y, uint8_t logic) {
+                      int32_t x, int32_t y, const os9_gp_buf_t *pat, uint8_t logic) {
     if (s == NULL || !s->allocated) return OS9_E_WUNDEF;
     os9_gp_buf_t *b = os9_gp_find(mgr, group, buf_id);
     if (b == NULL || b->data == NULL || b->width == 0u || b->height == 0u ||
@@ -1217,53 +1309,25 @@ uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
         return OS9_E_BADBUF;
     }
 
+    /* A pattern is not followed across the block: GrfDrv looks up the byte for
+     * its corner, and uses that all over (grfdrv.asm L0DD7, L0EE1). */
+    uint16_t mask = color_mask_for_bpp(s->bpp);
+    uint16_t bits[8];
+    int32_t  unit = (s->bpp < 8u) ? 8 / (int32_t)s->bpp : 1;
+    int32_t  px = (x - (int32_t)s->clip_x0) & ~(unit - 1), py = y - (int32_t)s->clip_y0;
+    for (int32_t i = 0; i < unit; i++) {
+        bits[i] = pattern_ok(pat) ? pattern_bits(s, pat, px + i, py) : mask;
+    }
+
     for (uint16_t ry = 0; ry < b->height; ry++) {
+        int32_t dy = y + (int32_t)ry;
         for (uint16_t rx = 0; rx < b->width; rx++) {
-            uint16_t v = gp_read_pixel(b, rx, ry);
-            os9_gfx_put_pixel(s, x + (int32_t)rx, y + (int32_t)ry, v, logic);
+            int32_t dx = x + (int32_t)rx;
+            if (!in_clip(s, dx, dy)) continue;
+            plot_unchecked(s, dx, dy, gp_read_pixel(b, rx, ry) & mask,
+                           bits[(dx - (int32_t)s->clip_x0) & (unit - 1)], logic);
         }
+        if (dy >= 0) mark_surface_y(s, dy);
     }
     return OS9_E_OK;
-}
-
-void os9_gfx_bar_pat(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
-                     int32_t x1, int32_t y1, const os9_gp_buf_t *pat,
-                     uint16_t fallback_color, uint8_t logic) {
-    if (pat == NULL || !pat->in_use || pat->data == NULL ||
-        pat->width == 0u || pat->height == 0u || pat->bpp == 0u || pat->stride == 0u ||
-        (uint32_t)pat->stride * (uint32_t)pat->height > pat->data_bytes ||
-        (uint32_t)pat->width * (uint32_t)pat->bpp > (uint32_t)pat->stride * 8u) {
-        os9_gfx_bar(s, x0, y0, x1, y1, fallback_color, logic);
-        return;
-    }
-    if (s == NULL || !s->allocated) return;
-    if (x0 > x1) { int32_t t = x0; x0 = x1; x1 = t; }
-    if (y0 > y1) { int32_t t = y0; y0 = y1; y1 = t; }
-    if (x1 < (int32_t)s->clip_x0 || x0 >= (int32_t)s->clip_x1 ||
-        y1 < (int32_t)s->clip_y0 || y0 >= (int32_t)s->clip_y1) {
-        return;
-    }
-    if (x0 < (int32_t)s->clip_x0) x0 = (int32_t)s->clip_x0;
-    if (x1 >= (int32_t)s->clip_x1) x1 = (int32_t)s->clip_x1 - 1;
-    if (y0 < (int32_t)s->clip_y0) y0 = (int32_t)s->clip_y0;
-    if (y1 >= (int32_t)s->clip_y1) y1 = (int32_t)s->clip_y1 - 1;
-
-    uint16_t pw = pat->width;
-    uint16_t ph = pat->height;
-    for (int32_t y = y0; y <= y1; y++) {
-        uint16_t py = (uint16_t)((uint32_t)y % ph);
-        for (int32_t x = x0; x <= x1; x++) {
-            uint16_t px = (uint16_t)((uint32_t)x % pw);
-            uint16_t pv = gp_read_pixel(pat, px, py);
-            /* GrfDrv PSet semantics (grfdrv.asm L1F60-L1FA9): pattern masks fg;
-             * with normal logic (LSet 0), zero pattern pixels leave dst unchanged. */
-            if (logic == OS9_LSET_NONE) {
-                if (pv != 0u) {
-                    os9_gfx_put_pixel(s, x, y, (uint16_t)(fallback_color & pv), OS9_LSET_NONE);
-                }
-            } else {
-                os9_gfx_put_pixel(s, x, y, (uint16_t)(fallback_color & pv), logic);
-            }
-        }
-    }
 }
