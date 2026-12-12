@@ -20,20 +20,40 @@
 
 struct os9_win_mgr;
 
+/* Multi-Vue menu bar entry (MN.* summary). */
+typedef struct {
+    uint8_t  id;
+    uint8_t  start_col;
+    uint8_t  end_col;
+    uint8_t  xsiz;
+    uint8_t  nitems;
+    uint8_t  enabled;
+    uint16_t items_ptr;
+} os9_mv_menu_t;
+
 /* Overlay stack entry (OWSet $1B $22 / OWEnd $1B $23). */
 typedef struct {
-    bool     active;
-    bool     saved;
-    uint8_t  ov_x, ov_y;
-    uint8_t  cw_x, cw_y, cw_w, cw_h;
-    uint8_t  cx, cy;
-    uint8_t  fg, bg;
-    uint8_t  save_grp;
-    uint8_t  save_buf;
-    uint8_t  mv_wtype;
-    uint8_t  mv_outer_x, mv_outer_y, mv_outer_w, mv_outer_h;
-    uint16_t mv_desc_addr;
-    uint8_t  mv_nmenus;
+    bool          active;
+    bool          saved;
+    uint8_t       ov_x, ov_y;
+    uint8_t       win_x, win_y, win_w, win_h;
+    uint8_t       cw_x, cw_y, cw_w, cw_h;
+    uint8_t       cx, cy;
+    uint8_t       fg, bg;
+    uint8_t       font_grp, font_buf;
+    uint8_t       pat_grp, pat_buf;
+    uint8_t       logic;
+    bool          scale_on, tchar_opaque, bold, prop;
+    int32_t       dp_x, dp_y;
+    uint8_t       save_grp;
+    uint8_t       save_buf;
+    uint8_t       mv_wtype;
+    uint8_t       mv_owner_pid;
+    uint8_t       mv_outer_x, mv_outer_y, mv_outer_w, mv_outer_h;
+    uint8_t       mv_sbar_h, mv_sbar_v;
+    uint16_t      mv_desc_addr;
+    uint8_t       mv_nmenus;
+    os9_mv_menu_t mv_menus[OS9_MV_MAX_MENUS];
 } os9_win_overlay_t;
 
 /* Direct-mapped CoCo 3 application screen (SS.AScrn/DScrn/FScrn/PScrn/ScInf). */
@@ -89,6 +109,10 @@ typedef struct {
     /* Text working area & full window geometry (in character cells). */
     uint8_t             full_cols;
     uint8_t             full_rows;
+    uint8_t             win_x;        /* DWSet/OWSet outer rect col          */
+    uint8_t             win_y;        /* DWSet/OWSet outer rect row          */
+    uint8_t             win_w;        /* DWSet/OWSet outer rect cols         */
+    uint8_t             win_h;        /* DWSet/OWSet outer rect rows         */
     uint8_t             cw_x;
     uint8_t             cw_y;
     uint8_t             cw_w;
@@ -144,15 +168,7 @@ typedef struct {
     uint8_t             mv_sbar_h;      /* horizontal scroll thumb pos     */
     uint8_t             mv_sbar_v;      /* vertical scroll thumb pos       */
     uint8_t             mv_nmenus;      /* 0..OS9_MV_MAX_MENUS             */
-    struct {
-        uint8_t  id;
-        uint8_t  start_col;
-        uint8_t  end_col;
-        uint8_t  xsiz;
-        uint8_t  nitems;
-        uint8_t  enabled;
-        uint16_t items_ptr;
-    } mv_menus[OS9_MV_MAX_MENUS];
+    os9_mv_menu_t       mv_menus[OS9_MV_MAX_MENUS];
 
     /* Optional raw byte tee (e.g. host CLI stdout mirror for /term). */
     void              (*raw_tx)(void *ctx, uint8_t ch);
@@ -194,6 +210,7 @@ typedef struct {
 /* Active Multi-Vue pull-down menu dropdown (blocking SS.MnSel $87). */
 typedef struct {
     bool     active;
+    bool     saved_bg;
     uint8_t  win_id;
     uint8_t  wait_pid;
     uint8_t  menu_id;
@@ -294,7 +311,11 @@ void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid);
 void os9_win_on_proc_chain(os9_win_mgr_t *mgr, uint8_t pid);
 
 /* Feed a key to an active Multi-Vue pull-down menu; returns true if consumed. */
-bool os9_win_mv_dd_key(os9_win_mgr_t *mgr, uint8_t ch);
+bool os9_win_mv_dd_key(os9_win_mgr_t *mgr, const os9_scf_dev_t *dev, uint8_t ch);
+
+/* Cancel an active Multi-Vue dropdown wait for `pid` (e.g. on signal).
+ * Returns true if `pid` was waiting on the dropdown. */
+bool os9_win_mv_dd_cancel_pid(os9_win_mgr_t *mgr, uint8_t pid, uint8_t err_code);
 
 /* Keyboard-driven OS-9 mouse helpers (M8 Multi-Vue / SS.Mouse / SS.MsSig). */
 void os9_win_mouse_set_enabled(os9_win_mgr_t *mgr, bool enabled);

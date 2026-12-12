@@ -1551,8 +1551,15 @@ static void hook_on_chain_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
 
 static void hook_on_exit_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
     os9_io_t *io = (os9_io_t *)ctx;
+    os9_scf_dev_t *unpause_dev = NULL;
     int slot = proc_slot_index(k, p);
     if (slot >= 0) {
+        if (io->waits[slot].active && io->waits[slot].is_write) {
+            os9_path_t *wpd = get_sys_path(io, io->waits[slot].sys_path);
+            if (wpd != NULL && wpd->dt_type == OS9_DT_SCF && wpd->u.scf.dev != NULL) {
+                unpause_dev = wpd->u.scf.dev;
+            }
+        }
         io->waits[slot].active = false;
     }
     for (unsigned i = 0; i < OS9_PROC_PATHS; i++) {
@@ -1566,11 +1573,19 @@ static void hook_on_exit_io(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
     if (io->win_mgr != NULL) {
         os9_win_on_proc_exit(io->win_mgr, p->pid);
     }
+    if (unpause_dev != NULL && unpause_dev->paused) {
+        unpause_dev->paused        = false;
+        unpause_dev->pause_consume = false;
+        os9_io_scf_pump_tx(io, k, unpause_dev);
+    }
 }
 
 static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
                               void *ctx) {
     os9_io_t *io = (os9_io_t *)ctx;
+    if (io->win_mgr != NULL && os9_win_mv_dd_cancel_pid(io->win_mgr, p->pid, sig)) {
+        return;
+    }
     int slot = proc_slot_index(k, p);
     if (slot < 0) {
         return;
@@ -1579,9 +1594,15 @@ static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
     if (!w->active) {
         return;
     }
+    os9_scf_dev_t *unpause_dev = NULL;
     os9_path_t *pd = get_sys_path(io, w->sys_path);
     if (pd != NULL && pd->dt_type == OS9_DT_SCF && pd->u.scf.dev != NULL) {
         os9_scf_dev_t *dev = pd->u.scf.dev;
+        if (w->is_write && dev->paused) {
+            dev->paused        = false;
+            dev->pause_consume = false;
+            unpause_dev        = dev;
+        }
         if (w->line_mode && (sig == OS9_S_ABORT || sig == OS9_S_INTRPT) &&
             pd->u.scf.opts[OS9_SCF_EKO] != 0u && dev->tx_byte != NULL) {
             dev->tx_byte(dev->tx_ctx, OS9_C_CR);
@@ -1594,6 +1615,9 @@ static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
     }
     w->active = false;
     os9_sys_err(p, sig);
+    if (unpause_dev != NULL) {
+        os9_io_scf_pump_tx(io, k, unpause_dev);
+    }
 }
 
 static void hook_on_perr(os9_kernel_t *k, os9_proc_t *p,
@@ -1941,7 +1965,7 @@ bool os9_io_file_exists(os9_io_t *io, const char *abs_path) {
 
 void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
                      uint8_t ch) {
-    if (io != NULL && io->win_mgr != NULL && os9_win_mv_dd_key(io->win_mgr, ch)) {
+    if (io != NULL && io->win_mgr != NULL && os9_win_mv_dd_key(io->win_mgr, dev, ch)) {
         return;
     }
     uint8_t sig = 0u;
@@ -1952,6 +1976,8 @@ void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
         if (dev->last_proc_pid != 0u) {
             (void)os9_kernel_send_signal(k, dev->last_proc_pid, sig);
         }
+        /* Pump writers in case another process was paused on this device (M9). */
+        os9_io_scf_pump_tx(io, k, dev);
         return;
     }
 

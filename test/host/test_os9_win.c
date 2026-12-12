@@ -757,18 +757,36 @@ static int test_ascrn_montr_joy_unit(void) {
         wm->mouse.y = 2u;
         CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd");
         CHECK(wm->mv_dd.active && k->procs[0].state == OS9_PROC_WAIT_IO, "dd blocks proc");
-        CHECK(os9_win_mv_dd_key(wm, 0x0Au), "dd Down");
+        /* H3: keys on another device are NOT consumed by w0's dropdown. */
+        CHECK(!os9_win_mv_dd_key(wm, &wm->wins[1].scf, 0x0Du), "dd ignores other dev");
+        CHECK(wm->mv_dd.active, "dd still active after other dev key");
+        CHECK(os9_win_mv_dd_key(wm, &w0->scf, 0x0Au), "dd Down");
         CHECK(wm->mv_dd.sel == 1u, "dd sel=1");
-        CHECK(os9_win_mv_dd_key(wm, 0x0Du), "dd Enter");
+        CHECK(os9_win_mv_dd_key(wm, &w0->scf, 0x0Du), "dd Enter");
         CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd wakes proc");
         CHECK(k->procs[0].vm.cpu.a == 21u && k->procs[0].vm.cpu.b == 2u, "dd chose item 2");
 
         /* 2) Open dropdown, press Esc -> A=0, B=0. */
         k->procs[0].state = OS9_PROC_READY;
         CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd 2");
-        CHECK(os9_win_mv_dd_key(wm, 0x1Bu), "dd Esc");
+        CHECK(os9_win_mv_dd_key(wm, &w0->scf, 0x1Bu), "dd Esc");
         CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd Esc wakes proc");
         CHECK(k->procs[0].vm.cpu.a == 0u && k->procs[0].vm.cpu.b == 0u, "dd Esc cancels");
+
+        /* 2b) H4: Signal cancel during SS.MnSel wakes proc with signal error. */
+        k->procs[0].state = OS9_PROC_READY;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd sig");
+        CHECK(os9_win_mv_dd_cancel_pid(wm, 1u, OS9_S_INTRPT), "dd cancel on sig");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "dd sig wakes proc");
+        CHECK((k->procs[0].vm.cpu.cc & 0x01u) != 0u && k->procs[0].vm.cpu.b == OS9_S_INTRPT,
+              "dd sig returns error code");
+
+        /* 2c) H3: Switching windows cancels open dropdown. */
+        k->procs[0].state = OS9_PROC_READY;
+        CHECK(os9_win_getstt(w0, &k->procs[0], OS9_SS_MNSEL) == OS9_E_OK, "SS.MnSel open dd sw");
+        CHECK(os9_win_select(wm, 1u), "switch to /w1");
+        CHECK(!wm->mv_dd.active && k->procs[0].state == OS9_PROC_READY, "switch cancels dd");
+        CHECK(os9_win_select(wm, 0u), "switch back to /term");
 
         /* 3) Open dropdown, hover over item 0 and click Button A -> A=21, B=1. */
         k->procs[0].state = OS9_PROC_READY;
@@ -824,6 +842,48 @@ static int test_ascrn_montr_joy_unit(void) {
         }
         CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->cw_x == 1u && w0->cw_y == 1u &&
               w0->cw_w == 38u && w0->cw_h == 22u, "OWEnd restores FSWin working area");
+
+        /* M4: Font changed inside OWSet is restored on OWEnd. */
+        CHECK(w0->font_grp == 0xC8u && w0->font_buf == 0x02u, "font C8:02 before OWSet");
+        for (size_t i = 0; i < sizeof(ow_dlg); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_dlg[i]) == OS9_E_OK, "OWSet font test");
+        }
+        const uint8_t font8x8[] = { 0x1Bu, 0x3Au, 0xC8u, 0x01u };
+        for (size_t i = 0; i < sizeof(font8x8); i++) {
+            CHECK(os9_win_put_byte(w0, p1, font8x8[i]) == OS9_E_OK, "Font C8:01 inside OW");
+        }
+        CHECK(w0->font_buf == 0x01u, "font changed inside OW");
+        for (size_t i = 0; i < sizeof(ow_end); i++) {
+            CHECK(os9_win_put_byte(w0, p1, ow_end[i]) == OS9_E_OK, "OWEnd font test");
+        }
+        CHECK(w0->font_grp == 0xC8u && w0->font_buf == 0x02u, "OWEnd restores font");
+
+        /* H2 + H5: GPLoad with 65535x65535 and Len=1 fails cleanly and does not drain. */
+        const uint8_t bad_gp[] = { 0x1Bu, 0x2Bu, 0x55u, 0x01u, 6u,
+                                   0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u, 0x01u };
+        uint8_t gerr = OS9_E_OK;
+        for (size_t i = 0; i < sizeof(bad_gp); i++) {
+            gerr = os9_win_put_byte(w0, p1, bad_gp[i]);
+        }
+        CHECK(gerr == OS9_E_BUFSIZ, "H2: oversized GPLoad rejected");
+        CHECK(w0->esc_state == 0u && w0->gpload_rem == 0u, "H5: no payload drain armed on error");
+
+        /* M3: PSet with nonexistent buffer returns E$BadBuf. */
+        const uint8_t bad_pset[] = { 0x1Bu, 0x2Eu, 0x55u, 0x99u };
+        uint8_t perr = OS9_E_OK;
+        for (size_t i = 0; i < sizeof(bad_pset); i++) {
+            perr = os9_win_put_byte(w0, p1, bad_pset[i]);
+        }
+        CHECK(perr == OS9_E_BADBUF, "M3: PSet unknown buffer rejected");
+
+        /* M7: Failed SS.WnSet (bad WN.SYNC) preserves window state. */
+        wn[23] = 0x00u;
+        CHECK(os9_vm_copy_to_guest(&p1->vm, 0x0500u, wn, sizeof(wn)), "corrupt WN.SYNC");
+        p1->vm.cpu.x = 0x0500u;
+        p1->vm.cpu.y = OS9_WT_FSWIN;
+        CHECK(os9_win_setstt(w0, p1, OS9_SS_WNSET, NULL) == OS9_E_ILLARG, "M7: bad WN.SYNC");
+        CHECK(w0->mv_wtype == OS9_WT_FSWIN && w0->cw_w == 38u && w0->cw_h == 22u,
+              "M7: failed SS.WnSet leaves state intact");
 
         os9_vm_unmap_slot(&p1->vm, 0u);
         os9_mem_release(&mem, wn_blk);

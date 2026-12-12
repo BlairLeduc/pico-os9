@@ -199,5 +199,12 @@ int main(void) {
     os9_io_scf_feed(&io, &k, &term, ' ');
     CHECK(p->state == OS9_PROC_READY && !term.paused, "resumed after ctrl-w");
 
+    /* M8: Raw input (^W followed by 'x') with no blocked writer preserves both bytes. */
+    term.rx_count = term.rx_head = term.rx_tail = 0u;
+    os9_io_scf_feed(&io, &k, &term, OS9_C_PAUS);
+    os9_io_scf_feed(&io, &k, &term, 'x');
+    CHECK(!term.paused && term.rx_count == 2u, "M8: raw ^W + x queued (rx=%u)",
+          (unsigned)term.rx_count);
+
     TEST_DONE();
 }

@@ -156,6 +156,7 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
     }
     if (dev->int_char != 0u && ch == dev->int_char) {
         dev->paused           = false;
+        dev->pause_consume    = false;
         dev->edit_in_progress = false;
         dev->edit_len         = 0u;
         if (out_sig != NULL) {
@@ -171,6 +172,7 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
     }
     if (dev->qut_char != 0u && ch == dev->qut_char) {
         dev->paused           = false;
+        dev->pause_consume    = false;
         dev->edit_in_progress = false;
         dev->edit_len         = 0u;
         if (out_sig != NULL) {
@@ -184,13 +186,19 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
         return true;
     }
     if (dev->paused) {
-        /* Any key resumes paused output (PD.PAU / V.PAUS) and is consumed. */
-        dev->paused = false;
-        return true;
+        /* Any key resumes paused output (PD.PAU / V.PAUS). Only consume the
+         * resume key when a writer actually blocked on the pause; raw readers
+         * see both Ctrl-W and the following key (vtio.asm:847-857, M8). */
+        bool consume       = dev->pause_consume;
+        dev->paused        = false;
+        dev->pause_consume = false;
+        if (consume) {
+            return true;
+        }
     }
     if (dev->psc_char != 0u && ch == dev->psc_char) {
         dev->paused = true;
-        return true;
+        /* Queue Ctrl-W into RX just like vtio.asm:847-857 so raw I$Read sees it. */
     }
     if (dev->rx_count >= OS9_SCF_RX_SIZE) {
         return false;
@@ -203,8 +211,9 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig) {
 
 void os9_scf_push_eof(os9_scf_dev_t *dev) {
     if (dev != NULL && dev->active && !dev->is_null) {
-        dev->paused      = false;
-        dev->eof_pending = true;
+        dev->paused        = false;
+        dev->pause_consume = false;
+        dev->eof_pending   = true;
     }
 }
 
@@ -456,6 +465,7 @@ os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
 
     while (*io_done < req) {
         if (line_mode && dev->paused) {
+            dev->pause_consume = true;
             return OS9_SCF_STEP_BLOCK;
         }
         if (dev->tx_ready != NULL && !dev->tx_ready(dev->tx_ctx)) {
@@ -488,8 +498,9 @@ os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
              * emitting the newline that would scroll the top line off-screen. */
             if (p->opts[OS9_SCF_PAU] != 0u && p->opts[OS9_SCF_PAG] > 0u) {
                 if (p->lines_left <= 1u) {
-                    p->lines_left = p->opts[OS9_SCF_PAG];
-                    dev->paused   = true;
+                    p->lines_left      = p->opts[OS9_SCF_PAG];
+                    dev->paused        = true;
+                    dev->pause_consume = true;
                     return OS9_SCF_STEP_BLOCK;
                 }
                 p->lines_left--;

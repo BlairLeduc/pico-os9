@@ -769,6 +769,11 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
     if (s == NULL || !s->allocated || font == NULL) return;
     unsigned gw = font->width;
     unsigned gh = font->height;
+    unsigned eff_h = gh;
+    if (py >= 0 && (int32_t)s->clip_y1 > py && (uint32_t)(py + (int32_t)eff_h) > s->clip_y1) {
+        eff_h = (unsigned)((int32_t)s->clip_y1 - py);
+    }
+    unsigned ul_row = (eff_h >= 10u) ? (gh - 2u) : ((eff_h > 0u) ? (eff_h - 1u) : 0u);
     for (unsigned ry = 0; ry < gh; ry++) {
         uint8_t bits = 0u;
         if (ch < font->count) {
@@ -777,7 +782,7 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
         if (bold) {
             bits |= (uint8_t)(bits >> 1);
         }
-        if (underline && ry == gh - 2u) {
+        if (underline && ry == ul_row) {
             bits = 0xFFu;
         }
         uint8_t mask = (uint8_t)(1u << (gw - 1u));
@@ -1189,7 +1194,13 @@ uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
                       int32_t x, int32_t y, uint8_t logic) {
     if (s == NULL || !s->allocated) return OS9_E_WUNDEF;
     os9_gp_buf_t *b = os9_gp_find(mgr, group, buf_id);
-    if (b == NULL || b->data == NULL || b->width == 0u || b->height == 0u || b->bpp == 0u) {
+    if (b == NULL || b->data == NULL || b->width == 0u || b->height == 0u ||
+        b->bpp == 0u || b->stride == 0u) {
+        return OS9_E_BADBUF;
+    }
+    uint32_t need = (uint32_t)b->stride * (uint32_t)b->height;
+    uint32_t row_bits = (uint32_t)b->width * (uint32_t)b->bpp;
+    if (need > b->data_bytes || row_bits > (uint32_t)b->stride * 8u) {
         return OS9_E_BADBUF;
     }
 
@@ -1206,7 +1217,9 @@ void os9_gfx_bar_pat(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
                      int32_t x1, int32_t y1, const os9_gp_buf_t *pat,
                      uint16_t fallback_color, uint8_t logic) {
     if (pat == NULL || !pat->in_use || pat->data == NULL ||
-        pat->width == 0u || pat->height == 0u || pat->bpp == 0u) {
+        pat->width == 0u || pat->height == 0u || pat->bpp == 0u || pat->stride == 0u ||
+        (uint32_t)pat->stride * (uint32_t)pat->height > pat->data_bytes ||
+        (uint32_t)pat->width * (uint32_t)pat->bpp > (uint32_t)pat->stride * 8u) {
         os9_gfx_bar(s, x0, y0, x1, y1, fallback_color, logic);
         return;
     }
@@ -1228,8 +1241,16 @@ void os9_gfx_bar_pat(os9_gfx_surface_t *s, int32_t x0, int32_t y0,
         uint16_t py = (uint16_t)((uint32_t)y % ph);
         for (int32_t x = x0; x <= x1; x++) {
             uint16_t px = (uint16_t)((uint32_t)x % pw);
-            uint16_t v  = gp_read_pixel(pat, px, py);
-            os9_gfx_put_pixel(s, x, y, v, logic);
+            uint16_t pv = gp_read_pixel(pat, px, py);
+            /* GrfDrv PSet semantics (grfdrv.asm L1F60-L1FA9): pattern masks fg;
+             * with normal logic (LSet 0), zero pattern pixels leave dst unchanged. */
+            if (logic == OS9_LSET_NONE) {
+                if (pv != 0u) {
+                    os9_gfx_put_pixel(s, x, y, (uint16_t)(fallback_color & pv), OS9_LSET_NONE);
+                }
+            } else {
+                os9_gfx_put_pixel(s, x, y, (uint16_t)(fallback_color & pv), logic);
+            }
         }
     }
 }

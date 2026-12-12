@@ -174,6 +174,23 @@ static int16_t be_s16(const uint8_t *p) {
     return (int16_t)os9_be16(p);
 }
 
+/* Map global mouse (acx, acy) into window surface pixel coordinates.
+ * Non-native 320-wide CoCo 3 modes (STy 1/6/8) halve Pt.AcX (cowin.asm L1D24);
+ * native PicoCalc modes (STy 20..22) and 640-wide modes use 1:1 coordinates. */
+static void mouse_to_surf(const os9_win_t *w, uint16_t acx, uint16_t acy,
+                          int32_t *out_mx, int32_t *out_my) {
+    const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+    bool is_native = (info != NULL && info->is_native);
+    bool halve_x = !is_native &&
+                   ((w->is_gfx && w->gfx.width == 320u) ||
+                    (!w->is_gfx && w->full_cols == 40u));
+    *out_mx = halve_x ? (int32_t)(acx >> 1) : (int32_t)acx;
+    *out_my = (int32_t)acy;
+}
+
+static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num,
+                         uint8_t err_code);
+
 /* ---- Window Setup / Reset / DWSet / DWEnd ----------------------------- */
 
 static void sync_win_ascrn_pal(os9_win_t *w) {
@@ -244,6 +261,10 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
     w->logic             = OS9_LSET_NONE;
     w->full_cols         = max_cols;
     w->full_rows         = max_rows;
+    w->win_x             = cpx;
+    w->win_y             = cpy;
+    w->win_w             = szx;
+    w->win_h             = szy;
     w->cw_x              = cpx;
     w->cw_y              = cpy;
     w->cw_w              = szx;
@@ -251,9 +272,17 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
     w->mv_wtype          = OS9_WT_NBOX;
     w->mv_owner_pid      = 0u;
     w->mv_desc_addr      = 0u;
+    w->mv_outer_x        = 0u;
+    w->mv_outer_y        = 0u;
+    w->mv_outer_w        = 0u;
+    w->mv_outer_h        = 0u;
     w->mv_nmenus         = 0u;
     w->mv_sbar_h         = 0u;
     w->mv_sbar_v         = 0u;
+    w->pat_grp           = 0u;
+    w->pat_buf           = 0u;
+    w->font_grp          = 0u;
+    w->font_buf          = 0u;
     w->dp_x              = 0;
     w->dp_y              = 0;
     w->gfx_cx            = 0u;
@@ -500,6 +529,9 @@ static uint8_t exec_dwset(os9_win_t *w, uint8_t sty,
             border = bcol;
         }
     }
+    if (w->mgr->mv_dd.active && w->mgr->mv_dd.win_id == w->win_id) {
+        mv_dd_finish(w->mgr, 0u, 0u, OS9_E_OK);
+    }
     mgr_lock(w->mgr);
     uint8_t err = define_window_locked(w, sty, cpx, cpy, szx, szy,
                                        fcol, bcol, border, true);
@@ -532,6 +564,10 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->saved        = (save_sw != 0u);
     ov->ov_x         = cpx;
     ov->ov_y         = cpy;
+    ov->win_x        = w->win_x;
+    ov->win_y        = w->win_y;
+    ov->win_w        = w->win_w;
+    ov->win_h        = w->win_h;
     ov->cw_x         = w->cw_x;
     ov->cw_y         = w->cw_y;
     ov->cw_w         = w->cw_w;
@@ -540,13 +576,28 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->cy           = w->is_gfx ? w->gfx_cy : (uint8_t)(w->text.cy - w->text.cw_y);
     ov->fg           = w->fg_idx;
     ov->bg           = w->bg_idx;
+    ov->font_grp     = w->font_grp;
+    ov->font_buf     = w->font_buf;
+    ov->pat_grp      = w->pat_grp;
+    ov->pat_buf      = w->pat_buf;
+    ov->logic        = w->logic;
+    ov->scale_on     = w->scale_on;
+    ov->tchar_opaque = w->tchar_opaque;
+    ov->bold         = w->bold;
+    ov->prop         = w->prop;
+    ov->dp_x         = w->dp_x;
+    ov->dp_y         = w->dp_y;
     ov->mv_wtype     = w->mv_wtype;
+    ov->mv_owner_pid = w->mv_owner_pid;
     ov->mv_outer_x   = w->mv_outer_x;
     ov->mv_outer_y   = w->mv_outer_y;
     ov->mv_outer_w   = w->mv_outer_w;
     ov->mv_outer_h   = w->mv_outer_h;
+    ov->mv_sbar_h    = w->mv_sbar_h;
+    ov->mv_sbar_v    = w->mv_sbar_v;
     ov->mv_desc_addr = w->mv_desc_addr;
     ov->mv_nmenus    = w->mv_nmenus;
+    memcpy(ov->mv_menus, w->mv_menus, sizeof(w->mv_menus));
 
     if (ov->saved && w->is_gfx && w->gfx.allocated) {
         /* Save underlying graphics rectangle in internal overlay group 0xFE. */
@@ -555,16 +606,28 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
         uint8_t ch = info ? info->cell_h : 8u;
         ov->save_grp = 0xFEu;
         ov->save_buf = (uint8_t)(w->win_id * OS9_MAX_OVERLAYS + w->overlay_depth + 1u);
-        (void)os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
-                            ov->save_grp, ov->save_buf,
-                            (int32_t)cpx * cw, (int32_t)cpy * ch,
-                            (uint16_t)(szx * cw), (uint16_t)(szy * ch));
+        if (os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
+                          ov->save_grp, ov->save_buf,
+                          (int32_t)cpx * cw, (int32_t)cpy * ch,
+                          (uint16_t)(szx * cw), (uint16_t)(szy * ch)) != OS9_E_OK) {
+            ov->save_grp = 0u;
+            ov->save_buf = 0u;
+        }
     }
 
     w->overlay_depth++;
+    w->win_x        = cpx;
+    w->win_y        = cpy;
+    w->win_w        = szx;
+    w->win_h        = szy;
     w->mv_wtype     = OS9_WT_NBOX;
+    w->mv_owner_pid = 0u;
+    w->mv_outer_x   = 0u;
+    w->mv_outer_y   = 0u;
     w->mv_outer_w   = 0u;
     w->mv_outer_h   = 0u;
+    w->mv_sbar_h    = 0u;
+    w->mv_sbar_v    = 0u;
     w->mv_desc_addr = 0u;
     w->mv_nmenus    = 0u;
     w->fg_idx = fcol;
@@ -612,13 +675,32 @@ static uint8_t exec_owend(os9_win_t *w) {
                             (int32_t)rx, (int32_t)ry, OS9_LSET_NONE);
         os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
     }
+    w->win_x        = ov->win_x;
+    w->win_y        = ov->win_y;
+    w->win_w        = ov->win_w;
+    w->win_h        = ov->win_h;
+    w->font_grp     = ov->font_grp;
+    w->font_buf     = ov->font_buf;
+    w->pat_grp      = ov->pat_grp;
+    w->pat_buf      = ov->pat_buf;
+    w->logic        = ov->logic;
+    w->scale_on     = ov->scale_on;
+    w->tchar_opaque = ov->tchar_opaque;
+    w->bold         = ov->bold;
+    w->prop         = ov->prop;
+    w->dp_x         = ov->dp_x;
+    w->dp_y         = ov->dp_y;
     w->mv_wtype     = ov->mv_wtype;
+    w->mv_owner_pid = ov->mv_owner_pid;
     w->mv_outer_x   = ov->mv_outer_x;
     w->mv_outer_y   = ov->mv_outer_y;
     w->mv_outer_w   = ov->mv_outer_w;
     w->mv_outer_h   = ov->mv_outer_h;
+    w->mv_sbar_h    = ov->mv_sbar_h;
+    w->mv_sbar_v    = ov->mv_sbar_v;
     w->mv_desc_addr = ov->mv_desc_addr;
     w->mv_nmenus    = ov->mv_nmenus;
+    memcpy(w->mv_menus, ov->mv_menus, sizeof(w->mv_menus));
     (void)apply_cwarea(w, ov->cw_x, ov->cw_y, ov->cw_w, ov->cw_h);
 
     w->fg_idx = ov->fg;
@@ -639,6 +721,9 @@ static uint8_t exec_owend(os9_win_t *w) {
 
 static uint8_t exec_dwend(os9_win_t *w) {
     if (!w->defined) return OS9_E_WUNDEF;
+    if (w->mgr->mv_dd.active && w->mgr->mv_dd.win_id == w->win_id) {
+        mv_dd_finish(w->mgr, 0u, 0u, OS9_E_OK);
+    }
     while (w->overlay_depth > 0u) {
         (void)exec_owend(w);
     }
@@ -648,6 +733,10 @@ static uint8_t exec_dwend(os9_win_t *w) {
     w->explicit_dw = false;
     w->is_gfx      = false;
     w->has_unread  = false;
+    w->esc_state   = WESC_IDLE;
+    w->gpload_buf  = NULL;
+    w->gpload_rem  = 0u;
+    w->gpload_pos  = 0u;
     /* /term (window 0) falls back to default text mode if DWEnd'd while active. */
     if (w->win_id == 0u) {
         const os9_sty_info_t *info = os9_sty_lookup(w->mgr->default_sty);
@@ -719,23 +808,22 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         if (xsz == 0u || ysz == 0u) {
             return OS9_E_BUFSIZ;
         }
+        uint32_t stride32 = ((uint32_t)xsz * info->bpp + 7u) / 8u;
+        uint32_t need     = stride32 * (uint32_t)ysz;
+        if (stride32 == 0u || stride32 > 0xFFFFu || need > (uint32_t)len) {
+            return OS9_E_BUFSIZ;
+        }
         os9_gp_buf_t *b = NULL;
         uint8_t err = os9_gp_def(&w->mgr->gp, w->mgr->mem, grp, bid, len, &b);
         if (err != OS9_E_OK) {
-            /* Still consume & discard payload bytes so the escape stream stays in sync. */
-            if (len > 0u) {
-                w->gpload_buf = NULL;
-                w->gpload_pos = 0u;
-                w->gpload_rem = len;
-                w->esc_state  = WESC_GPLOAD_DAT;
-            }
+            /* Match real GrfDrv: abort without arming payload drain (I$Write aborts on error). */
             return err;
         }
         b->sty    = sty;
         b->bpp    = info->bpp;
         b->width  = xsz;
         b->height = ysz;
-        b->stride = (uint16_t)(((uint32_t)xsz * info->bpp + 7u) / 8u);
+        b->stride = (uint16_t)stride32;
         if (len > 0u) {
             w->gpload_buf = b;
             w->gpload_pos = 0u;
@@ -762,6 +850,14 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         return os9_gp_putblk(&w->mgr->gp, &w->gfx, a[0], a[1], x, y, w->logic);
     }
     case 0x2Eu: /* PSet: grp, buf */
+        if (a[0] == 0u && a[1] == 0u) {
+            w->pat_grp = 0u;
+            w->pat_buf = 0u;
+            return OS9_E_OK;
+        }
+        if (os9_gp_find(&w->mgr->gp, a[0], a[1]) == NULL) {
+            return OS9_E_BADBUF;
+        }
         w->pat_grp = a[0];
         w->pat_buf = a[1];
         return OS9_E_OK;
@@ -830,6 +926,12 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x3Au: /* Font: grp, buf */
         w->font_grp = a[0];
         w->font_buf = a[1];
+        if (w->is_gfx) {
+            uint8_t cols = gfx_text_cols(w);
+            if (w->gfx_cx >= cols) {
+                w->gfx_cx = (uint8_t)(cols - 1u);
+            }
+        }
         return OS9_E_OK;
     case 0x3Cu: /* TCharSw */
         w->tchar_opaque = (a[0] != 0u);
@@ -1397,18 +1499,21 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
             uint16_t acy   = (m->y > max_y) ? max_y : m->y;
 
             /* Exact cowin.asm L1CC8 / L1CFA / L1D24:
-             * On 320-wide CoCo 3 graphics modes (STy=6/8), L1D24 halves Pt.AcX
-             * before subtracting Wt.CPX * 8, so Pt.WRX is in 0..319 surface pixels. */
-            bool is_320_gfx = (!is_native && w->is_gfx && w->gfx.width == 320u);
-            uint16_t sx     = is_320_gfx ? (uint16_t)(acx >> 1) : acx;
-            uint16_t col_u  = is_native
-                                  ? (uint16_t)(w->text.font ? w->text.font->width : 6u)
-                                  : (is_320_gfx
-                                         ? 8u
-                                         : ((w->full_cols > 0u) ? (uint16_t)(640u / w->full_cols) : 8u));
-            uint16_t row_u  = is_native
-                                  ? (uint16_t)(w->text.font ? w->text.font->height : 10u)
-                                  : 8u;
+             * Non-native 320-wide modes (STy 1/6/8) halve Pt.AcX before
+             * subtracting Wt.CPX * 8; native modes use 1:1 coordinates. */
+            int32_t  sx_i = 0, sy_i = 0;
+            mouse_to_surf(w, acx, acy, &sx_i, &sy_i);
+            uint16_t sx    = (uint16_t)sx_i;
+            uint16_t col_u = is_native
+                                 ? (w->is_gfx
+                                        ? (uint16_t)(info ? info->cell_w : 8u)
+                                        : (uint16_t)(w->text.font ? w->text.font->width : 6u))
+                                 : 8u;
+            uint16_t row_u = is_native
+                                 ? (w->is_gfx
+                                        ? (uint16_t)(info ? info->cell_h : 8u)
+                                        : (uint16_t)(w->text.font ? w->text.font->height : 10u))
+                                 : 8u;
             uint16_t cw_px_x = (uint16_t)w->cw_x * col_u;
             uint16_t cw_px_y = (uint16_t)w->cw_y * row_u;
             uint16_t cw_px_w = (uint16_t)w->cw_w * col_u;
@@ -1422,10 +1527,14 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
                 wry  = (uint16_t)(acy - cw_px_y);
                 stat = 0u; /* WR.Cntnt */
             } else {
-                uint8_t ox = (w->mv_outer_w > 0u) ? w->mv_outer_x : 0u;
-                uint8_t oy = (w->mv_outer_h > 0u) ? w->mv_outer_y : 0u;
-                uint8_t ow = (w->mv_outer_w > 0u) ? w->mv_outer_w : w->full_cols;
-                uint8_t oh = (w->mv_outer_h > 0u) ? w->mv_outer_h : w->full_rows;
+                uint8_t ox = (w->mv_outer_w > 0u) ? w->mv_outer_x
+                                                  : ((w->win_w > 0u) ? w->win_x : 0u);
+                uint8_t oy = (w->mv_outer_h > 0u) ? w->mv_outer_y
+                                                  : ((w->win_h > 0u) ? w->win_y : 0u);
+                uint8_t ow = (w->mv_outer_w > 0u) ? w->mv_outer_w
+                                                  : ((w->win_w > 0u) ? w->win_w : w->full_cols);
+                uint8_t oh = (w->mv_outer_h > 0u) ? w->mv_outer_h
+                                                  : ((w->win_h > 0u) ? w->win_h : w->full_rows);
                 uint16_t ox0 = (uint16_t)ox * col_u;
                 uint16_t oy0 = (uint16_t)oy * row_u;
                 uint16_t ox1 = (uint16_t)(ox + ow) * col_u;
@@ -2037,8 +2146,11 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
     }
     auto_define_if_needed(w);
     if (!w->is_gfx || !w->gfx.allocated) {
-        w->mv_wtype = wtype;
-        return OS9_E_OK;
+        if (wtype == OS9_WT_NBOX) {
+            w->mv_wtype = OS9_WT_NBOX;
+            return OS9_E_OK;
+        }
+        return OS9_E_IWDEF;
     }
 
     if (wtype == OS9_WT_NBOX) {
@@ -2048,9 +2160,23 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
         if (w->mv_outer_w > 0u && w->mv_outer_h > 0u) {
             (void)apply_cwarea(w, w->mv_outer_x, w->mv_outer_y,
                                w->mv_outer_w, w->mv_outer_h);
+        } else if (w->win_w > 0u && w->win_h > 0u) {
+            (void)apply_cwarea(w, w->win_x, w->win_y, w->win_w, w->win_h);
         }
         os9_gfx_surface_clear(&w->gfx, active_bg_color(w), true);
         return OS9_E_OK;
+    }
+
+    /* Validate WN.* descriptor BEFORE mutating window state or drawing (M7). */
+    uint16_t desc_addr = proc->vm.cpu.x;
+    if (wtype == OS9_WT_FWIN || wtype == OS9_WT_FSWIN) {
+        uint8_t wn[OS9_MV_WN_SIZ];
+        if (!os9_vm_copy_from_guest(&proc->vm, desc_addr, wn, sizeof(wn))) {
+            return OS9_E_READ;
+        }
+        if (os9_be16(&wn[23]) != 0xC0C0u) {
+            return OS9_E_ILLARG;
+        }
     }
 
     /* Record outer frame from current working area (or reuse if already framed). */
@@ -2074,24 +2200,14 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
 
     uint16_t fg = active_fg_color(w);
     uint16_t bg = active_bg_color(w);
-    uint8_t err = OS9_E_OK;
 
     if (wtype == OS9_WT_FWIN || wtype == OS9_WT_FSWIN) {
-        uint16_t desc_addr = proc->vm.cpu.x;
         w->mv_wtype     = wtype;
         w->mv_owner_pid = proc->pid;
         w->mv_desc_addr = desc_addr;
         /* Outer single-line border in contrasting bg color (black on gray Multi-Vue). */
         os9_gfx_box(&w->gfx, fx0, fy0, fx1, fy1, bg, OS9_LSET_NONE);
-        err = mv_draw_menubar(w, proc, desc_addr);
-        if (err != OS9_E_OK) {
-            w->mv_wtype = OS9_WT_NBOX;
-            w->gfx.clip_x0 = saved_x0;
-            w->gfx.clip_y0 = saved_y0;
-            w->gfx.clip_x1 = saved_x1;
-            w->gfx.clip_y1 = saved_y1;
-            return err;
-        }
+        (void)mv_draw_menubar(w, proc, desc_addr);
         if (wtype == OS9_WT_FSWIN) {
             mv_draw_sbars(w, 0u, 0u);
         }
@@ -2173,13 +2289,20 @@ static void mv_dd_redraw(os9_win_mgr_t *mgr) {
     for (uint8_t i = 0u; i < dd->nitems; i++) {
         int32_t iy0 = y0 + 2 + (int32_t)i * dd->ch;
         int32_t iy1 = iy0 + (int32_t)dd->ch - 1;
+        if (iy0 >= (int32_t)w->gfx.height || iy0 >= y1) break;
+        int32_t cx0 = (x0 + 1 < 0) ? 0 : (x0 + 1);
+        int32_t cy0 = (iy0 < 0) ? 0 : iy0;
+        int32_t cx1 = (x1 > (int32_t)w->gfx.width) ? (int32_t)w->gfx.width : x1;
+        int32_t cy1 = (iy1 + 1 > (int32_t)w->gfx.height) ? (int32_t)w->gfx.height : (iy1 + 1);
+        if (cy1 > y1) cy1 = y1;
+        if (cx0 >= cx1 || cy0 >= cy1) continue;
         bool is_sel = (i == dd->sel && dd->enabled[i] != 0u);
         uint16_t ifg = is_sel ? box_bg : box_fg;
         uint16_t ibg = is_sel ? box_fg : box_bg;
-        w->gfx.clip_x0 = (uint16_t)(x0 + 1);
-        w->gfx.clip_y0 = (uint16_t)iy0;
-        w->gfx.clip_x1 = (uint16_t)x1;
-        w->gfx.clip_y1 = (uint16_t)(iy1 + 1);
+        w->gfx.clip_x0 = (uint16_t)cx0;
+        w->gfx.clip_y0 = (uint16_t)cy0;
+        w->gfx.clip_x1 = (uint16_t)cx1;
+        w->gfx.clip_y1 = (uint16_t)cy1;
         if (is_sel) {
             os9_gfx_bar(&w->gfx, x0 + 1, iy0, x1 - 1, iy1, ibg, OS9_LSET_NONE);
         }
@@ -2197,7 +2320,8 @@ static void mv_dd_redraw(os9_win_mgr_t *mgr) {
     mgr->panel_dirty = true;
 }
 
-static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num) {
+static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num,
+                         uint8_t err_code) {
     os9_mv_dropdown_t *dd = &mgr->mv_dd;
     mgr_lock(mgr);
     if (!dd->active) {
@@ -2206,7 +2330,7 @@ static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num) 
     }
 
     os9_win_t *w = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
-    if (w->is_gfx && w->gfx.allocated) {
+    if (dd->saved_bg && w->is_gfx && w->gfx.allocated) {
         uint16_t sx0 = w->gfx.clip_x0, sy0 = w->gfx.clip_y0;
         uint16_t sx1 = w->gfx.clip_x1, sy1 = w->gfx.clip_y1;
         w->gfx.clip_x0 = 0u;
@@ -2215,59 +2339,91 @@ static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num) 
         w->gfx.clip_y1 = w->gfx.height;
         (void)os9_gp_putblk(&mgr->gp, &w->gfx, 0xFDu, 1u,
                             (int32_t)dd->box_x, (int32_t)dd->box_y, OS9_LSET_NONE);
-        os9_gp_kill(&mgr->gp, mgr->mem, 0xFDu, 1u);
         w->gfx.clip_x0 = sx0;
         w->gfx.clip_y0 = sy0;
         w->gfx.clip_x1 = sx1;
         w->gfx.clip_y1 = sy1;
         mgr->panel_dirty = true;
     }
+    if (dd->saved_bg) {
+        os9_gp_kill(&mgr->gp, mgr->mem, 0xFDu, 1u);
+    }
 
     uint8_t wpid = dd->wait_pid;
     dd->active   = false;
+    dd->saved_bg = false;
     dd->wait_pid = 0u;
     mgr_unlock(mgr);
 
     if (mgr->kernel != NULL && wpid != 0u) {
         os9_proc_t *p = os9_kernel_find_proc(mgr->kernel, wpid);
         if (p != NULL && p->state == OS9_PROC_WAIT_IO) {
-            p->vm.cpu.a = menu_id;
-            p->vm.cpu.b = item_num;
-            os9_sys_ok(p);
+            if (err_code != OS9_E_OK) {
+                os9_sys_err(p, err_code);
+            } else {
+                p->vm.cpu.a = menu_id;
+                p->vm.cpu.b = item_num;
+                os9_sys_ok(p);
+            }
             p->state = OS9_PROC_READY;
         }
     }
 }
 
-bool os9_win_mv_dd_key(os9_win_mgr_t *mgr, uint8_t ch) {
+bool os9_win_mv_dd_cancel_pid(os9_win_mgr_t *mgr, uint8_t pid, uint8_t err_code) {
+    if (mgr == NULL || pid == 0u || !mgr->mv_dd.active || mgr->mv_dd.wait_pid != pid) {
+        return false;
+    }
+    mv_dd_finish(mgr, 0u, 0u, err_code);
+    return true;
+}
+
+bool os9_win_mv_dd_key(os9_win_mgr_t *mgr, const os9_scf_dev_t *dev, uint8_t ch) {
     if (mgr == NULL || !mgr->mv_dd.active) return false;
     os9_mv_dropdown_t *dd = &mgr->mv_dd;
+    /* Only intercept keys from the active window that owns this dropdown (H3). */
+    if (dd->win_id != mgr->active_win) return false;
+    if (dev != NULL && dev != &mgr->wins[dd->win_id % OS9_MAX_WINDOWS].scf) return false;
 
     if (ch == 0x1Bu || ch == OS9_C_INTR || ch == OS9_C_QUIT) {
-        mv_dd_finish(mgr, 0u, 0u);
+        mv_dd_finish(mgr, 0u, 0u, OS9_E_OK);
         return true;
     }
     if (ch == OS9_C_CR || ch == ' ') {
         if (dd->sel < dd->nitems && dd->enabled[dd->sel] != 0u) {
-            mv_dd_finish(mgr, dd->menu_id, (uint8_t)(dd->sel + 1u));
+            mv_dd_finish(mgr, dd->menu_id, (uint8_t)(dd->sel + 1u), OS9_E_OK);
         } else {
-            mv_dd_finish(mgr, 0u, 0u);
+            mv_dd_finish(mgr, 0u, 0u, OS9_E_OK);
         }
         return true;
     }
-    if (ch == 0x0Cu || ch == 'k' || ch == 'K') { /* Up */
+    if (ch == 0x0Cu || ch == 'k' || ch == 'K') { /* Up (skip disabled items, L5) */
         if (dd->nitems > 0u) {
             mgr_lock(mgr);
-            dd->sel = (dd->sel == 0u) ? (uint8_t)(dd->nitems - 1u) : (uint8_t)(dd->sel - 1u);
+            uint8_t cand = dd->sel;
+            for (uint8_t step = 0u; step < dd->nitems; step++) {
+                cand = (cand == 0u) ? (uint8_t)(dd->nitems - 1u) : (uint8_t)(cand - 1u);
+                if (dd->enabled[cand] != 0u) {
+                    dd->sel = cand;
+                    break;
+                }
+            }
             mv_dd_redraw(mgr);
             mgr_unlock(mgr);
         }
         return true;
     }
-    if (ch == 0x0Au || ch == 'j' || ch == 'J') { /* Down */
+    if (ch == 0x0Au || ch == 'j' || ch == 'J') { /* Down (skip disabled items, L5) */
         if (dd->nitems > 0u) {
             mgr_lock(mgr);
-            dd->sel = (uint8_t)((dd->sel + 1u) % dd->nitems);
+            uint8_t cand = dd->sel;
+            for (uint8_t step = 0u; step < dd->nitems; step++) {
+                cand = (uint8_t)((cand + 1u) % dd->nitems);
+                if (dd->enabled[cand] != 0u) {
+                    dd->sel = cand;
+                    break;
+                }
+            }
             mv_dd_redraw(mgr);
             mgr_unlock(mgr);
         }
@@ -2289,10 +2445,9 @@ static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc) {
     uint8_t cw, ch;
     mv_get_frame_px(w, &fx0, &fy0, &fx1, &fy1, &cw, &ch);
 
-    /* Map mouse (0..639, 0..191) into surface pixel coordinates. */
     const os9_mouse_state_t *m = &w->mgr->mouse;
-    int32_t mx = (w->gfx.width == 320u) ? (int32_t)(m->x >> 1) : (int32_t)m->x;
-    int32_t my = (int32_t)m->y;
+    int32_t mx = 0, my = 0;
+    mouse_to_surf(w, m->x, m->y, &mx, &my);
 
     if (mx < fx0 || mx > fx1 || my < fy0 || my > fy1) {
         return OS9_E_OK;
@@ -2318,9 +2473,12 @@ static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc) {
                     proc->vm.cpu.b = (nits > 0u) ? 1u : 0u;
                     return OS9_E_OK;
                 }
-                /* Open interactive pull-down menu and block caller until choice/cancel. */
-                os9_mv_dropdown_t *dd = &w->mgr->mv_dd;
-                memset(dd, 0, sizeof(*dd));
+                /* Cancel any stale dropdown before building a new one (M1). */
+                if (w->mgr->mv_dd.active) {
+                    mv_dd_finish(w->mgr, 0u, 0u, OS9_E_OK);
+                }
+                os9_mv_dropdown_t tmp;
+                memset(&tmp, 0, sizeof(tmp));
                 uint8_t max_chars = (w->mv_menus[i].xsiz >= 4u && w->mv_menus[i].xsiz <= 16u)
                                         ? w->mv_menus[i].xsiz : 10u;
                 uint8_t first_en = 0u;
@@ -2334,45 +2492,62 @@ static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc) {
                     }
                     size_t tl = mv_trim_len(mi, 15u);
                     if (tl > 15u) tl = 15u;
-                    memcpy(dd->items[j], mi, tl);
-                    dd->items[j][tl] = '\0';
-                    dd->enabled[j] = mi[15];
+                    memcpy(tmp.items[j], mi, tl);
+                    tmp.items[j][tl] = '\0';
+                    tmp.enabled[j] = mi[15];
                     if (tl > max_chars) max_chars = (uint8_t)tl;
-                    if (!found_en && dd->enabled[j] != 0u) {
+                    if (!found_en && tmp.enabled[j] != 0u) {
                         first_en = j;
                         found_en = true;
+                    }
+                }
+                /* Clamp item count to rows that fit within the surface (H1, cowin.asm L17C3). */
+                uint16_t by = (uint16_t)(fy0 + ch);
+                uint8_t max_rows = (w->gfx.height > by + 6u && ch > 0u)
+                                       ? (uint8_t)((w->gfx.height - by - 6u) / ch)
+                                       : 0u;
+                if (nits > max_rows) {
+                    nits = max_rows;
+                    if (first_en >= nits) {
+                        first_en = 0u;
                     }
                 }
                 if (nits == 0u) {
                     return OS9_E_OK;
                 }
                 uint16_t bw = (uint16_t)((uint16_t)max_chars * cw + 6u);
+                if (bw + 2u > w->gfx.width) {
+                    bw = (w->gfx.width > 2u) ? (uint16_t)(w->gfx.width - 2u) : 0u;
+                }
+                if (bw < 6u) {
+                    return OS9_E_OK;
+                }
                 uint16_t bh = (uint16_t)((uint16_t)nits * ch + 4u);
                 uint16_t bx = (uint16_t)((uint16_t)w->mv_menus[i].start_col * cw);
-                uint16_t by = (uint16_t)(fy0 + ch);
                 if (bx + bw + 2u > w->gfx.width) {
                     bx = (w->gfx.width > bw + 2u) ? (uint16_t)(w->gfx.width - bw - 2u) : 0u;
                 }
-                if (by + bh + 2u > w->gfx.height) {
-                    bh = (w->gfx.height > by + 2u) ? (uint16_t)(w->gfx.height - by - 2u) : ch;
-                }
-                dd->active   = true;
-                dd->win_id   = w->win_id;
-                dd->wait_pid = proc->pid;
-                dd->menu_id  = w->mv_menus[i].id;
-                dd->nitems   = nits;
-                dd->sel      = first_en;
-                dd->box_x    = bx;
-                dd->box_y    = by;
-                dd->box_w    = bw;
-                dd->box_h    = bh;
-                dd->cw       = cw;
-                dd->ch       = ch;
+                tmp.active   = true;
+                tmp.win_id   = w->win_id;
+                tmp.wait_pid = proc->pid;
+                tmp.menu_id  = w->mv_menus[i].id;
+                tmp.nitems   = nits;
+                tmp.sel      = first_en;
+                tmp.box_x    = bx;
+                tmp.box_y    = by;
+                tmp.box_w    = bw;
+                tmp.box_h    = bh;
+                tmp.cw       = cw;
+                tmp.ch       = ch;
+
+                /* Save pixels outside spinlock (Core 0 is sole writer, reduces Core 1 stall). */
+                uint8_t gerr = os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
+                                             0xFDu, 1u, (int32_t)bx, (int32_t)by,
+                                             (uint16_t)(bw + 2u), (uint16_t)(bh + 2u));
+                tmp.saved_bg = (gerr == OS9_E_OK);
 
                 mgr_lock(w->mgr);
-                (void)os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
-                                    0xFDu, 1u, (int32_t)bx, (int32_t)by,
-                                    (uint16_t)(bw + 2u), (uint16_t)(bh + 2u));
+                w->mgr->mv_dd = tmp;
                 mv_dd_redraw(w->mgr);
                 mgr_unlock(w->mgr);
                 proc->state = OS9_PROC_WAIT_IO;
@@ -2666,6 +2841,9 @@ bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
         auto_define_if_needed(target);
     }
     bool changed = (mgr->active_win != win_id);
+    if (changed && mgr->mv_dd.active) {
+        mv_dd_finish(mgr, 0u, 0u, OS9_E_OK);
+    }
     mgr->active_win   = win_id;
     target->has_unread = false;
     mgr->panel_dirty  = true;
@@ -2764,6 +2942,9 @@ void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode) {
     if (info == NULL) return;
     uint8_t rows = effective_text_rows(w->mgr, sty, info->rows);
 
+    if (w->mgr->mv_dd.active && w->mgr->mv_dd.win_id == w->win_id) {
+        mv_dd_finish(w->mgr, 0u, 0u, OS9_E_OK);
+    }
     mgr_lock(w->mgr);
     if (w->is_gfx) {
         os9_gfx_surface_free(&w->gfx, w->mgr->mem);
@@ -2773,6 +2954,10 @@ void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode) {
     w->sty       = sty;
     w->full_cols = info->cols;
     w->full_rows = rows;
+    w->win_x     = 0u;
+    w->win_y     = 0u;
+    w->win_w     = info->cols;
+    w->win_h     = rows;
     w->cw_x      = 0u;
     w->cw_y      = 0u;
     w->cw_w      = info->cols;
@@ -2803,13 +2988,19 @@ void os9_win_on_open(os9_win_t *w) {
 void os9_win_on_close(os9_win_t *w) {
     if (w != NULL && w->open_refs > 0u) {
         w->open_refs--;
+        if (w->open_refs == 0u) {
+            w->esc_state  = WESC_IDLE;
+            w->gpload_buf = NULL;
+            w->gpload_rem = 0u;
+            w->gpload_pos = 0u;
+        }
     }
 }
 
 void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
     if (mgr == NULL || pid == 0u) return;
     if (mgr->mv_dd.active && mgr->mv_dd.wait_pid == pid) {
-        mv_dd_finish(mgr, 0u, 0u);
+        mv_dd_finish(mgr, 0u, 0u, OS9_E_OK);
     }
     uint16_t free_first[OS9_MAX_WINDOWS * OS9_MAX_ASCRNS];
     uint8_t  free_cnt[OS9_MAX_WINDOWS * OS9_MAX_ASCRNS];
@@ -2861,7 +3052,7 @@ void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid) {
 void os9_win_on_proc_chain(os9_win_mgr_t *mgr, uint8_t pid) {
     if (mgr == NULL || pid == 0u) return;
     if (mgr->mv_dd.active && mgr->mv_dd.wait_pid == pid) {
-        mv_dd_finish(mgr, 0u, 0u);
+        mv_dd_finish(mgr, 0u, 0u, OS9_E_OK);
     }
     mgr_lock(mgr);
     bool changed = false;
@@ -2962,11 +3153,11 @@ void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy) {
         mgr->mouse.x    = (uint16_t)nx;
         mgr->mouse.y    = (uint16_t)ny;
         mgr->panel_dirty = true;
-        if (mgr->mv_dd.active && mgr->mv_dd.ch > 0u) {
+        if (mgr->mv_dd.active && mgr->mv_dd.win_id == mgr->active_win && mgr->mv_dd.ch > 0u) {
             os9_mv_dropdown_t *dd = &mgr->mv_dd;
             const os9_win_t *dw = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
-            int32_t mx = (dw->gfx.width == 320u) ? (nx >> 1) : nx;
-            int32_t my = ny;
+            int32_t mx = 0, my = 0;
+            mouse_to_surf(dw, (uint16_t)nx, (uint16_t)ny, &mx, &my);
             int32_t iy0 = (int32_t)dd->box_y + 2;
             int32_t iy1 = iy0 + (int32_t)dd->nitems * dd->ch;
             if (mx >= (int32_t)dd->box_x && mx < (int32_t)(dd->box_x + dd->box_w) &&
@@ -3020,14 +3211,14 @@ void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down) {
         }
     }
 
-    if (pressed_edge && mgr->mv_dd.active) {
+    if (pressed_edge && mgr->mv_dd.active && mgr->mv_dd.win_id == mgr->active_win) {
         uint8_t chosen_menu = 0u;
         uint8_t chosen_item = 0u;
         if (btn_idx == 0u && mgr->mv_dd.ch > 0u) {
             const os9_mv_dropdown_t *dd = &mgr->mv_dd;
             const os9_win_t *dw = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
-            int32_t mx = (dw->gfx.width == 320u) ? (int32_t)(m->x >> 1) : (int32_t)m->x;
-            int32_t my = (int32_t)m->y;
+            int32_t mx = 0, my = 0;
+            mouse_to_surf(dw, m->x, m->y, &mx, &my);
             int32_t iy0 = (int32_t)dd->box_y + 2;
             int32_t iy1 = iy0 + (int32_t)dd->nitems * dd->ch;
             if (mx >= (int32_t)dd->box_x && mx < (int32_t)(dd->box_x + dd->box_w) &&
@@ -3040,7 +3231,7 @@ void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down) {
             }
         }
         mgr_unlock(mgr);
-        mv_dd_finish(mgr, chosen_menu, chosen_item);
+        mv_dd_finish(mgr, chosen_menu, chosen_item, OS9_E_OK);
         return;
     }
 
