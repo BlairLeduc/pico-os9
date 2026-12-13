@@ -6,8 +6,9 @@ file keeps the record (`EL §14.3`).
 
 ## Windows that share a screen
 
-2026-12-12, on the host only; **not yet checked on the PicoCalc**. Closes
-another of the gaps in "The window driver compared with real NitrOS-9" below.
+2026-12-12 on the host, and 2026-12-13 on the PicoCalc (Plus 2 W, `dev-w`).
+Closes another of the gaps in "The window driver compared with real NitrOS-9"
+below.
 55 cases now match NitrOS-9 3.3.0 byte for byte, and 1 gap is left: text
 windows do not keep the blink attribute.
 
@@ -27,6 +28,16 @@ windows do not keep the blink attribute.
 On EOU 1.0.1 a text screen was split in three by `wcreate`, with a shell in
 two of the parts. `gshell`'s desktop and menu are the same as before, pixel
 for pixel. 26 planted bugs each failed a test.
+
+On the PicoCalc it booted in 1,065 ms, and in 1,044 ms after a reboot from the
+keyboard. The owner worked through a split text screen with shells in its
+parts, then `gshell`, Koronis Rift and Rogue, and reported that all of it
+passes. The first hour's log, much of it idle, has no fault and no lost key,
+log line or audio refill. The oracle's cases themselves were checked on the host only.
+
+**Not a fault of ours:** Koronis Rift looked stuck at "stay here". It was
+paused: the space bar pauses it without saying so, and its menus take the fire
+button (`Alt+Enter`).
 
 ## Lines, patterns, fills and coordinates off the window
 
