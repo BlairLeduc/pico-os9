@@ -207,6 +207,7 @@ static int replay(const char *name, bool say) {
     static os9_kernel_t  k;
     static os9_win_mgr_t wm;
     static os9_proc_t    proc;
+    static os9_win_t    *selected;
     static uint8_t       rec[65536], want[SCREEN_MAX], got[SCREEN_MAX];
 
     char path[512];
@@ -229,7 +230,8 @@ static int replay(const char *name, bool say) {
     memset(&proc, 0, sizeof(proc));
     if (load_buffers(os9_win_get(&wm, 7u)) != 0) return -1;
 
-    os9_win_t *w = os9_win_get(&wm, 1u), *selected = w;
+    os9_win_t *w     = os9_win_get(&wm, 1u);
+    selected         = w;
     wm.selected_win  = selected_win;
     wm.selected_ctx  = &selected;
     int        bad   = 0;
