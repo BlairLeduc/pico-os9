@@ -4,6 +4,37 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The graphics pointer
+
+2026-12-13, on the host; not yet checked on the PicoCalc. Closes another of the
+gaps in "The window driver compared with real NitrOS-9" below.
+60 cases now match NitrOS-9 3.3.0 byte for byte, and 1 gap is left: text
+windows do not keep the blink attribute.
+
+- `GCSet` gives a window a pointer, from any Get/Put buffer, and `PutGC` moves
+  it. They used to be accepted and do nothing. It shows on all the CoCo 3
+  graphics types, and on our own.
+- It belongs to the window displayed and goes anywhere on that window's screen.
+  Selecting another window changes the picture, not the place. An overlay
+  starts with the pointer of the window under it.
+- With auto-follow (`SS.Mouse`) it goes where the mouse does, and is an arrow
+  outside the working area. `gshell` uses this, so its pointer is now
+  NitrOS-9's, in the colours NitrOS-9 gives it.
+- Mouse mode's own arrow is still there on text windows, direct screens, and
+  graphics windows whose program has never called `GCSet`.
+- Moving the pointer draws again only the lines it leaves and goes to, where
+  the arrow took the whole panel.
+
+`gshell` on EOU 1.0.1 was driven over its desktop, menu bar and a pull-down.
+25 planted bugs each failed a test.
+
+**Differs on purpose:** the pointer is put on as a line goes to the panel, not
+in the window's memory. On a 640-pixel screen, where two pixels share one of the
+panel's, it is drawn at full strength and so looks a little heavier.
+
+**Not done:** a click outside the window does not select the window under it, as
+CoWin does with auto-follow on a shared screen.
+
 ## Windows that share a screen
 
 2026-12-12 on the host, and 2026-12-13 on the PicoCalc (Plus 2 W, `dev-w`).
@@ -138,8 +169,9 @@ command can reach, did not.
 - Coordinates off the window should be error 189 and draw nothing.
 - Diagonal lines take a different path, and are thinner.
 - Text windows do not keep the blink attribute.
-- The graphics pointer a program selects (`GCSet`, `PutGC`) is not drawn, nor
-  is a text cursor in graphics windows.
+- The graphics pointer a program selects (`GCSet`, `PutGC`) is not drawn (it
+  is now; see "The graphics pointer" above), nor is a text cursor in graphics
+  windows.
 - `F$MapBlk` and `F$ClrBlk` are missing, and `SS.ScInf` is wrong for text
   windows.
 - Overlays nest 4 deep; GrfDrv took 7.

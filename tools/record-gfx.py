@@ -12,14 +12,16 @@ the test itself needs no XRoar; only a new or changed case does. A new case
 also goes in test/host/test_gfx_oracle.c's table.
 
 The 6309 disk is the reference: 3.3.0's 6809 GrfDrv rejects arcs with
-negative coordinates. GrfDrv has three more faults that pico-os9 does not copy,
+negative coordinates. GrfDrv has four more faults that pico-os9 does not copy,
 so cases keep clear of them, and of a negative radius, which it draws as noise:
   - the arc's clip test (L1ADF) compares the low 16 bits of its products as
     signed, so an arc whose products pass 32,767 comes out in pieces;
   - a pattern runs upside down along a sloping line (L1760: `addr d,x` sets the
     sign that is meant to be the line's direction; the 6809 has it right);
   - PutBlk under AND, OR or XOR, at the pixel-in-byte the block was got from
-    (L0DD5), does not mask its first byte, and so draws left of the block.
+    (L0DD5), does not mask its first byte, and so draws left of the block;
+  - DWSet on the screen displayed, while its pointer is shown, leaves the picture
+    behind (L15FE takes the type asked for, $FF, to be a text screen's).
 
 Needs xroar and lwasm on PATH, the disks (tools/setup.sh), and the CoCo 3 and
 disk ROMs, which are not this project's to distribute, in $XROAR_ROMS or
@@ -59,6 +61,8 @@ def bg(c): return esc(0x33, c)
 def cwarea(x, y, w, h): return esc(0x25, x, y, w, h)
 def dwset(*v): return esc(0x20, *v)
 def xy(x, y): return bytes([2, 0x20 + x, 0x20 + y])
+def gcset(g, b): return esc(0x39, g, b)            # the graphics pointer's picture
+def putgc(x, y): return esc(0x4E, w16(x, y))
 
 
 FFILL = b'\x1b\x4f'
@@ -429,6 +433,78 @@ def cases():
         c.w(dwset(0xFF, 4, 0, 20, 7, 3, 2), b'\x05\x20back')
         c.dump()
         c.shut(1)
+
+    # The graphics pointer: buffers of group 202 ($CA), which SYS/stdptrs loads.
+    for name, sty in (('pointer5', 5), ('pointer6', 6), ('pointer7', 7), ('pointer8', 8)):
+        c = new(name, sty, fore=1, back=0)
+        wide = STRIDE[sty] * 8 // (1, 2, 2, 4)[sty - 5]
+        c.w(fg(1), at(80, 30), bar(300, 90), fg(3 if sty > 5 else 1), at(200, 60), bar(400, 120))
+        c.w(putgc(60, 25))                      # with no picture there is nothing to see
+        c.dump()
+        c.w(gcset(0xCA, 1))
+        c.dump()
+        c.w(putgc(99, 37))
+        c.w(b'text on it', at(150, 20), line(260, 60))
+        c.dump()
+        c.w(gcset(0xCA, 99), gcset(1, 1))       # no such buffers: it stays
+        c.w(gcset(0xCA, 5))
+        c.dump()
+        c.w(putgc(wide - 7, 170))               # half off the right side
+        c.dump()
+        # Drawn and scrolled under, and got: the pointer is not on the screen then.
+        c.w(putgc(43, 21), xy(0, 2), DEL, b'under the pointer', xy(0, 23), b'\r\n\n')
+        c.w(esc(0x2C, 0x55, 1, w16(80, 16, 40, 30)), esc(0x2D, 0x55, 1, w16(300, 150)))
+        c.dump()
+        # A picture of the screen's own type; with every colour in it.
+        c.w(fg(1), at(0, 0), bar(30, 10), fg(2), at(8, 2), bar(22, 8))
+        c.w(esc(0x2C, 0x55, 2, w16(1, 1, 21, 9)), gcset(0x55, 2), putgc(121, 64))
+        c.dump()
+        # Not the working area's, nor scaled, nor changed by LSet or PSet.
+        c.w(cwarea(5, 5, 20, 10), b'\x1b\x35\x01', esc(0x2F, 2), esc(0x2E, 0xCD, 2), putgc(202, 100))
+        c.dump()
+        c.w(gcset(0, 0))
+        c.dump()
+        c.w(esc(0x2A, 0x55, 0))
+    # The window that is selected has the pointer, over any of its screen.
+    c = new('pointer-win', 6, fore=2, back=0, rows=12)
+    c.open(1)
+    c.w(dwset(0xFF, 0, 12, 40, 12, 1, 3), b'\x05\x20other')
+    c.use(0)
+    c.w(gcset(0xCA, 1), putgc(40, 30))
+    c.use(1)
+    c.w(gcset(0xCA, 2), putgc(90, 70))          # not selected: no pointer, and no move
+    c.dump()
+    c.use(0)
+    c.w(putgc(130, 110))                        # over the other window
+    c.dump()
+    c.use(1)
+    c.w(b'\r\nin it')
+    c.w(esc(0x21))
+    c.dump()
+    c.w(putgc(200, 40))
+    c.w(gcset(0, 0))
+    c.dump()
+    c.use(0)
+    c.w(esc(0x21))
+    c.dump()
+    # An overlay starts with the pointer of the window under it.
+    c.w(esc(0x22, 1, 4, 2, 20, 6, 1, 3), b'overlay')
+    c.dump()
+    c.w(gcset(0xCA, 4))
+    c.dump()
+    c.w(esc(0x23))
+    c.dump()
+    # A new window has none, then one where the last was.
+    c.w(gcset(0, 0))
+    c.use(1)
+    c.w(esc(0x24), dwset(0xFF, 0, 12, 40, 12, 1, 3), b'\x05\x20new', esc(0x21))
+    c.dump()
+    c.w(gcset(0xCA, 3))
+    c.dump()
+    c.w(gcset(0, 0))
+    c.use(0)
+    c.w(esc(0x21))
+    c.shut(1)
 
     # A known gap when recorded; the test's table says if it is still open.
     c = new('tblink', 2, fore=2, back=0)

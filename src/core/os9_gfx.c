@@ -180,6 +180,10 @@ static inline void mark_surface_yrange(os9_gfx_surface_t *s, int32_t y0, int32_t
     }
 }
 
+void os9_gfx_surface_mark_rows(os9_gfx_surface_t *s, int32_t y0, int32_t y1) {
+    mark_surface_yrange(s, y0, y1);
+}
+
 void os9_gfx_surface_mark_all_dirty(os9_gfx_surface_t *s) {
     s->dirty_bands = 0x000FFFFFu; /* all 20 x 16px bands */
 }
@@ -946,6 +950,43 @@ void os9_gfx_render_scanline(const os9_gfx_surface_t *s,
     }
 }
 
+uint16_t os9_gfx_pointer_bits(const os9_gfx_pointer_t *ptr, const os9_gfx_surface_t *s,
+                              int32_t x, int32_t y) {
+    int32_t px = x - ptr->x, py = y - ptr->y;
+    if (px < 0 || py < 0 || px >= (int32_t)ptr->pic.width || py >= (int32_t)ptr->pic.height) {
+        return 0u;
+    }
+    uint16_t v = gp_read_pixel(&ptr->pic, (uint16_t)px, (uint16_t)py);
+    if (s->bpp == 16u && ptr->pic.bpp != 16u) return (v != 0u) ? 0xFFFFu : 0u; /* ours */
+    return v & color_mask_for_bpp(s->bpp);
+}
+
+void os9_gfx_render_pointer(const os9_gfx_surface_t *s, const os9_gfx_pointer_t *ptr,
+                            const uint16_t pal16[16], const uint16_t pal256[256],
+                            uint16_t panel_y, uint16_t out[OS9_PANEL_W]) {
+    int32_t y = (int32_t)panel_y - (int32_t)s->y_offset;
+    if (y < 0 || y >= (int32_t)s->height ||
+        y < ptr->y || y >= ptr->y + (int32_t)ptr->pic.height) {
+        return;
+    }
+    const int32_t step = (s->width > OS9_PANEL_W) ? (int32_t)(s->width / OS9_PANEL_W) : 1;
+    int32_t x0 = (ptr->x > 0) ? ptr->x / step : 0;
+    int32_t x1 = (ptr->x + (int32_t)ptr->pic.width - 1) / step;
+    if (x1 >= (int32_t)OS9_PANEL_W) x1 = (int32_t)OS9_PANEL_W - 1;
+    for (int32_t px = x0; px <= x1; px++) {
+        /* Where a panel pixel is two of the screen's, either turns over both, or
+         * half of a pointer's lines would be half as strong. */
+        uint16_t bits = 0u, rgb[2];
+        for (int32_t i = 0; i < step; i++) bits |= os9_gfx_pointer_bits(ptr, s, px * step + i, y);
+        if (bits == 0u) continue;
+        for (int32_t i = 0; i < step && i < 2; i++) {
+            uint16_t v = os9_gfx_get_pixel(s, px * step + i, y) ^ bits;
+            rgb[i] = (s->bpp == 16u) ? v : (s->bpp == 8u) ? pal256[v] : pal16[v];
+        }
+        out[px] = (step == 1) ? rgb[0] : avg_rgb565(rgb[0], rgb[1]);
+    }
+}
+
 void os9_gfx_render_ascrn_scanline(uint8_t ascrn_type,
                                    const uint8_t *pixels,
                                    const uint16_t pal16[16],
@@ -1194,6 +1235,12 @@ void os9_gp_kill_all(os9_gp_mgr_t *mgr, os9_mem_t *mem) {
     os9_gp_kill(mgr, mem, 0u, 0u);
 }
 
+bool os9_gp_has_picture(const os9_gp_buf_t *b) {
+    return b->data != NULL && b->width != 0u && b->height != 0u && b->bpp != 0u &&
+           (uint32_t)b->stride * b->height <= b->data_bytes &&
+           (uint32_t)b->width * b->bpp <= (uint32_t)b->stride * 8u;
+}
+
 static uint16_t gp_read_pixel(const os9_gp_buf_t *b, uint16_t x, uint16_t y) {
     const uint8_t *row = b->data + (size_t)y * b->stride;
     switch (b->bpp) {
@@ -1299,15 +1346,7 @@ uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
                       int32_t x, int32_t y, const os9_gp_buf_t *pat, uint8_t logic) {
     if (s == NULL || !s->allocated) return OS9_E_WUNDEF;
     os9_gp_buf_t *b = os9_gp_find(mgr, group, buf_id);
-    if (b == NULL || b->data == NULL || b->width == 0u || b->height == 0u ||
-        b->bpp == 0u || b->stride == 0u) {
-        return OS9_E_BADBUF;
-    }
-    uint32_t need = (uint32_t)b->stride * (uint32_t)b->height;
-    uint32_t row_bits = (uint32_t)b->width * (uint32_t)b->bpp;
-    if (need > b->data_bytes || row_bits > (uint32_t)b->stride * 8u) {
-        return OS9_E_BADBUF;
-    }
+    if (b == NULL || !os9_gp_has_picture(b)) return OS9_E_BADBUF;
 
     /* A pattern is not followed across the block: GrfDrv looks up the byte for
      * its corner, and uses that all over (grfdrv.asm L0DD7, L0EE1). */

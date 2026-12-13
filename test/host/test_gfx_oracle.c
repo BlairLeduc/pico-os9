@@ -61,6 +61,11 @@ static const struct {
     { "split80", NULL },
     { "split-first", NULL },
     { "split-first80", NULL },
+    { "pointer5", NULL },
+    { "pointer6", NULL },
+    { "pointer7", NULL },
+    { "pointer8", NULL },
+    { "pointer-win", NULL },
     { "tblink", "text windows do not keep the blink attribute" },
 };
 
@@ -119,13 +124,23 @@ static int load_buffers(os9_win_t *w) {
 
 /* ---- Replay ------------------------------------------------------------ */
 
-/* The window's screen as a CoCo 3 holds it: packed pixels, or a character and
+/* The window's screen as a CoCo 3 holds it: packed pixels with the pointer in
+ * them, which pico-os9 puts on only as it displays them, or a character and
  * a GIME attribute (blink, underline, 3 bits each of colour) for each cell. */
 static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
     if (w->is_gfx) {
         size_t have = (size_t)w->gfx.stride * w->gfx.height;
         if (size > have) return 0u;
         memcpy(out, w->gfx.pixels, size);
+        os9_gfx_pointer_t ptr;
+        if (w->scr == os9_win_active(w->mgr)->scr && os9_win_pointer(w->mgr, &ptr)) {
+            for (size_t bit = 0; bit < size * 8u; bit += w->gfx.bpp) {
+                size_t   px = bit / w->gfx.bpp;
+                unsigned v  = os9_gfx_pointer_bits(&ptr, &w->gfx, (int32_t)(px % w->gfx.width),
+                                                   (int32_t)(px / w->gfx.width));
+                out[bit >> 3] ^= (uint8_t)(v << (8u - w->gfx.bpp - (bit & 7u)));
+            }
+        }
         return size;
     }
     size_t n = 0u;
