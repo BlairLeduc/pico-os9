@@ -109,6 +109,7 @@ void os9_gfx_surface_set_clip(os9_gfx_surface_t *s,
                               uint16_t x1, uint16_t y1);
 void os9_gfx_surface_clear(os9_gfx_surface_t *s, uint16_t color, bool clip_only);
 void os9_gfx_surface_mark_all_dirty(os9_gfx_surface_t *s);
+void os9_gfx_surface_mark_rows(os9_gfx_surface_t *s, int32_t y0, int32_t y1);
 
 /* Single-pixel read/write (coordinates are surface-absolute). */
 uint16_t os9_gfx_get_pixel(const os9_gfx_surface_t *s, int32_t x, int32_t y);
@@ -160,6 +161,23 @@ void os9_gfx_draw_glyph(os9_gfx_surface_t *s, int32_t px, int32_t py,
                         uint16_t fg, uint16_t bg,
                         bool opaque, bool bold, bool underline);
 
+/* A graphics pointer: a Get/Put buffer, its top left at (x, y) of the surface
+ * whatever the working area. It is never in the surface, only in what is shown of
+ * it. The buffer is a copy, as its owner may go on changing on the other core. */
+typedef struct {
+    os9_gp_buf_t pic;
+    int32_t      x, y;
+} os9_gfx_pointer_t;
+
+/* The bits the pointer turns over of the surface's pixel at (x, y): 0 off it. */
+uint16_t os9_gfx_pointer_bits(const os9_gfx_pointer_t *ptr, const os9_gfx_surface_t *s,
+                              int32_t x, int32_t y);
+
+/* Put the pointer on a scanline that os9_gfx_render_scanline() has rendered. */
+void os9_gfx_render_pointer(const os9_gfx_surface_t *s, const os9_gfx_pointer_t *ptr,
+                            const uint16_t pal16[16], const uint16_t pal256[256],
+                            uint16_t panel_y, uint16_t out[OS9_PANEL_W]);
+
 /* Render one 320-pixel RGB565 panel scanline `panel_y` (0..OS9_PANEL_H-1). */
 void os9_gfx_render_scanline(const os9_gfx_surface_t *s,
                              const uint16_t pal16[16],
@@ -183,6 +201,8 @@ typedef struct {
     uint16_t     top;         /* no entry at or above this is in use       */
 } os9_gp_mgr_t;
 
+/* Can the buffer's pixels be read: has it all that its size says? */
+bool          os9_gp_has_picture(const os9_gp_buf_t *b);
 void          os9_gp_init(os9_gp_mgr_t *mgr);
 os9_gp_buf_t *os9_gp_find(os9_gp_mgr_t *mgr, uint8_t group, uint8_t buf_id);
 uint8_t       os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,

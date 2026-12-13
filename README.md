@@ -23,7 +23,7 @@ Instead of emulating a TRS-80 Color Computer 3's GIME/PIA hardware, `pico-os9` i
 - **Multi-window display & 2D graphics:**
   - 8 concurrent windows (`/term` + `/w1`–`/w7`) with a toggleable 10 px status bar.
   - 4 native PicoCalc 320×320 text modes: **64×32** (default, 5×10), **53×32** (6×10), **40×32** (8×10), **80×32** (4×10).
-  - CoCo 3 `WindInt`/`GrfDrv` graphics (`STy 1–8`) and PicoCalc native 320×320 graphics (`STy 16–22`) with `GFX2` support, Get/Put buffers, and keyboard-driven `SS.Mouse` / `SS.MsSig` pointer sprite.
+  - CoCo 3 `WindInt`/`GrfDrv` graphics (`STy 1–8`) and PicoCalc native 320×320 graphics (`STy 16–22`) with `GFX2` support, Get/Put buffers, and the graphics pointer (`GCSet`, `PutGC`), and a keyboard-driven mouse (`SS.Mouse` / `SS.MsSig`).
 - **Peripherals & built-in tools:**
   - Stereo PWM5 DMA audio (`36.6 kHz`, 11/12-bit) for `$07` BEL and `SS.Tone`.
   - PicoCalc USB-C CH340C serial port as OS-9 **`/t1`** (`115200 8N1` default, `SS.ComSt` baud/framing, optional auto-shell).

@@ -299,6 +299,75 @@ static int32_t mouse_max_y(const os9_win_t *w) {
 static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num,
                          uint8_t err_code);
 
+/* ---- The graphics pointer ($1B $39 GCSet, $1B $4E PutGC) --------------- */
+
+#define OS9_GRP_PTR 0xCAu /* the pointers SYS/stdptrs loads... */
+#define OS9_PTR_ARR 1u    /* ...and its arrow                  */
+
+static bool ascrn_shown(const os9_win_t *w) {
+    return w->ascrn_active > 0u && w->ascrn_active <= OS9_MAX_ASCRNS &&
+           w->ascrns[w->ascrn_active - 1u].in_use;
+}
+
+bool os9_win_pointer(const os9_win_mgr_t *mgr, os9_gfx_pointer_t *out) {
+    const os9_win_t *w = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
+    if (!w->defined || !w->is_gfx || ascrn_shown(w)) return false;
+    const os9_gp_buf_t *b = os9_gp_find((os9_gp_mgr_t *)&mgr->gp, w->gc_grp, w->gc_buf);
+    if (b == NULL) return false;
+    out->pic = *b;
+    out->x   = mgr->gc_x;
+    out->y   = mgr->gc_y;
+    return os9_gp_has_picture(&out->pic);
+}
+
+/* Does mouse mode show the mouse on `w` itself? Not where the program has a
+ * pointer of its own, or has hidden it: there the window does as NitrOS-9's. */
+static bool has_mouse_arrow(const os9_win_t *w) {
+    if (!w->mgr->mouse.enabled && !w->ms_auto_follow) return false;
+    return !w->is_gfx || ascrn_shown(w) || (!w->gc_set && w->gc_grp == 0u);
+}
+
+/* The lines the pointer is on need drawing again: call before and after a change. */
+static void redraw_pointer(os9_win_mgr_t *mgr) {
+    os9_gfx_pointer_t p;
+    if (os9_win_pointer(mgr, &p)) {
+        os9_gfx_surface_mark_rows(&mgr->wins[mgr->active_win % OS9_MAX_WINDOWS].gfx,
+                                  p.y, p.y + (int32_t)p.pic.height - 1);
+    }
+}
+
+static void show_pointer(os9_win_t *w, uint8_t grp, uint8_t buf) {
+    redraw_pointer(w->mgr);
+    w->gc_grp = grp;
+    w->gc_buf = buf;
+    redraw_pointer(w->mgr);
+}
+
+static void move_pointer(os9_win_mgr_t *mgr, uint16_t x, uint16_t y) {
+    redraw_pointer(mgr);
+    mgr->gc_x = x;
+    mgr->gc_y = y;
+    redraw_pointer(mgr);
+}
+
+/* The pointer goes where the mouse is, if the window displayed has asked for that
+ * (SS.Mouse), and is an arrow outside its working area (cowin.asm L1B4D). */
+static void follow_mouse(os9_win_mgr_t *mgr) {
+    os9_win_t *w = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
+    if (!w->ms_auto_follow || !w->defined || !w->is_gfx || ascrn_shown(w)) return;
+    int32_t x, y;
+    mouse_to_surf(w, mgr->mouse.x, mgr->mouse.y, &x, &y);
+    move_pointer(mgr, (uint16_t)x, (uint16_t)y);
+    if (x < (int32_t)w->gfx.clip_x0 || x >= (int32_t)w->gfx.clip_x1 ||
+        y < (int32_t)w->gfx.clip_y0 || y >= (int32_t)w->gfx.clip_y1) {
+        if (os9_gp_find(&mgr->gp, OS9_GRP_PTR, OS9_PTR_ARR) != NULL) {
+            show_pointer(w, OS9_GRP_PTR, OS9_PTR_ARR);
+        }
+    } else if (w->gc_own_grp != 0u) {
+        show_pointer(w, w->gc_own_grp, w->gc_own_buf);
+    } /* with none of its own, a window keeps the arrow (L1BD8) */
+}
+
 /* ---- Window Setup / Reset / DWSet / DWEnd ----------------------------- */
 
 static void sync_win_ascrn_pal(os9_win_t *w) {
@@ -464,6 +533,11 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
     w->pat_buf           = 0u;
     w->font_grp          = 0u;
     w->font_buf          = 0u;
+    w->gc_grp            = 0u;
+    w->gc_buf            = 0u;
+    w->gc_own_grp        = 0u;
+    w->gc_own_buf        = 0u;
+    w->gc_set            = false;
     w->dp_x              = 0;
     w->dp_y              = 0;
     w->gfx_px            = 0u;
@@ -895,6 +969,8 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->font_buf     = w->font_buf;
     ov->pat_grp      = w->pat_grp;
     ov->pat_buf      = w->pat_buf;
+    ov->gc_grp       = w->gc_grp;
+    ov->gc_buf       = w->gc_buf;
     ov->logic        = w->logic;
     ov->scale_on     = w->scale_on;
     ov->tchar_opaque = w->tchar_opaque;
@@ -1020,6 +1096,7 @@ static uint8_t exec_owend(os9_win_t *w) {
     w->font_buf     = ov->font_buf;
     w->pat_grp      = ov->pat_grp;
     w->pat_buf      = ov->pat_buf;
+    show_pointer(w, ov->gc_grp, ov->gc_buf);
     w->logic        = ov->logic;
     w->scale_on     = ov->scale_on;
     w->tchar_opaque = ov->tchar_opaque;
@@ -1311,10 +1388,17 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x36u: /* DWProtSw */
         w->dw_prot = (a[0] != 0u);
         return OS9_E_OK;
-    case 0x39u: /* GCSet */
-        w->gc_grp = a[0];
-        w->gc_buf = a[1];
+    case 0x39u: { /* GCSet: grp, buf; group 0 hides it */
+        if (a[0] != 0u && os9_gp_find(&w->mgr->gp, a[0], a[1]) == NULL) {
+            return OS9_E_OK; /* it stays as it was: CoWin loses the error (L060C) */
+        }
+        if (has_mouse_arrow(w)) w->mgr->panel_dirty = true; /* it goes */
+        show_pointer(w, a[0], (a[0] != 0u) ? a[1] : 0u);
+        w->gc_own_grp = w->gc_grp;
+        w->gc_own_buf = w->gc_buf;
+        w->gc_set     = true;
         return OS9_E_OK;
+    }
     case 0x3Au: /* Font: grp, buf */
     {
         uint8_t old_w = gfx_font_width(w);
@@ -1356,8 +1440,10 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x4Bu: /* RBar */
         return draw_to(w, cmd, be_s16(&a[0]), be_s16(&a[2]));
     case 0x4Eu: /* PutGC */
-        w->gc_x = be_s16(&a[0]);
-        w->gc_y = be_s16(&a[2]);
+        /* Only the window displayed moves it (grfdrv.asm L151B). */
+        if (w->win_id == w->mgr->active_win) {
+            move_pointer(w->mgr, os9_be16(&a[0]), os9_be16(&a[2]));
+        }
         return OS9_E_OK;
     case 0x4Fu: /* FFill */
     case 0x50u: /* Circle */
@@ -2976,6 +3062,7 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
         w->ms_auto_follow = (af != 0u);
         if (w->win_id == w->mgr->active_win) {
             if (to != 0xFFu) w->mgr->mouse.to_tm = to;
+            follow_mouse(w->mgr);
             w->mgr->panel_dirty = true;
         }
         return OS9_E_OK;
@@ -3176,6 +3263,7 @@ bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
         if (target->ms_timeout != 0u) {
             mgr->mouse.to_tm = target->ms_timeout;
         }
+        follow_mouse(mgr);
     }
 
     if (changed && mgr->kernel != NULL && target->win_sig_pid != 0u) {
@@ -3494,7 +3582,9 @@ void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy) {
     if ((uint16_t)nx != mgr->mouse.x || (uint16_t)ny != mgr->mouse.y) {
         mgr->mouse.x    = (uint16_t)nx;
         mgr->mouse.y    = (uint16_t)ny;
-        mgr->panel_dirty = true;
+        bool arrow = has_mouse_arrow(aw);
+        follow_mouse(mgr);
+        if (arrow || has_mouse_arrow(aw)) mgr->panel_dirty = true;
         if (mgr->mv_dd.active && mgr->mv_dd.win_id == mgr->active_win && mgr->mv_dd.ch > 0u) {
             os9_mv_dropdown_t *dd = &mgr->mv_dd;
             const os9_win_t *dw = &mgr->wins[dd->win_id % OS9_MAX_WINDOWS];
@@ -3795,8 +3885,12 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
             os9_cfb_render_scanline(&w->text, row, yin, out);
         }
     }
+    os9_gfx_pointer_t ptr;
+    if (os9_win_pointer(mgr, &ptr)) {
+        os9_gfx_render_pointer(&w->gfx, &ptr, w->scr->text.palette, w->scr->pal256, panel_y, out);
+    }
     /* Composite crisp 8x10 arrow pointer sprite when mouse mode is active. */
-    if (mgr->mouse.enabled || w->ms_auto_follow) {
+    if (has_mouse_arrow(w)) {
         static const uint8_t s_ptr_border[10] = {
             0x80u, 0xC0u, 0xA0u, 0x90u, 0x88u, 0x84u, 0x8Eu, 0xB8u, 0x14u, 0x0Cu
         };

@@ -1328,7 +1328,152 @@ static int test_shared_screens(void) {
     return 0;
 }
 
+/* The graphics pointer on the panel, and following the mouse: what the screen memory
+ * that test_gfx_oracle compares cannot show. */
+static int test_pointer(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static const uint8_t k_hide[] = { 0x1B, 0x39, 0, 0 };
+    uint16_t          line[OS9_PANEL_W];
+    bool              is_text, full, status;
+    os9_gfx_pointer_t ptr;
+
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    os9_win_t  *w = os9_win_get(&wm, 1u), *o = os9_win_get(&wm, 2u);
+    os9_proc_t *p = &k.procs[1];
+
+    /* Two pictures, of 8 x 2 and 4 x 4 pixels of 1 bit: an arrow, and its own. */
+    static const uint8_t k_pics[] = {
+        0x1B, 0x2B, 0xCA, 1, 5, 0, 8, 0, 2, 0, 2, 0xA0, 0xFF,
+        0x1B, 0x2B, 0xCA, 2, 5, 0, 4, 0, 4, 0, 4, 0xF0, 0x90, 0x90, 0xF0,
+    };
+    win_send(w, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 }, 12u);
+    win_send(w, k_pics, sizeof(k_pics));
+    const uint16_t *pal = w->scr->text.palette;
+    const uint16_t  y0  = w->gfx.y_offset;
+
+    /* Only the bands it leaves and goes to are drawn again. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 1 }, 4u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x4E, 0, 100, 0, 79 }, 6u);
+    uint32_t mask = os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    uint32_t want = (1u << (y0 >> 4)) | (1u << ((y0 + 79u) >> 4)) | (1u << ((y0 + 80u) >> 4));
+    CHECK(!full && mask == want, "PutGC redraws bands 0x%05X, not 0x%05X", (unsigned)mask, (unsigned)want);
+
+    /* It turns colour 1 to 0 on the panel, and leaves the window's pixels alone. */
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 79u), line);
+    CHECK(line[100] == pal[0] && line[101] == pal[1] && line[102] == pal[0] && line[103] == pal[1] &&
+          line[99] == pal[1], "its first line");
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 80u), line);
+    CHECK(line[107] == pal[0] && line[108] == pal[1], "its last line");
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 81u), line);
+    CHECK(line[100] == pal[1], "and no more");
+    CHECK(os9_gfx_get_pixel(&w->gfx, 100, 79) == 1u, "the window is as it was");
+
+    /* Half off the right and the bottom, and off altogether. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x4E, 1, 60, 0, 191 }, 6u);
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 191u), line);
+    CHECK(line[316] == pal[0] && line[318] == pal[0] && line[319] == pal[1], "at the corner");
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 192u), line);
+    CHECK(line[316] == w->scr->border_rgb565, "not on the border");
+    win_send(w, (const uint8_t[]){ 0x1B, 0x4E, 0xFF, 0xFF, 0xFF, 0xFF }, 6u);
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 191u), line);
+    CHECK(line[0] == pal[1] && line[319] == pal[1], "off the screen");
+
+    /* A direct screen covers it. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x4E, 0, 100, 0, 20 }, 6u);
+    w->ascrns[0].in_use = true;
+    w->ascrn_active     = 1u;
+    CHECK(!os9_win_pointer(&wm, &ptr), "none on a direct screen");
+    w->ascrns[0].in_use = false;
+    w->ascrn_active     = 0u;
+
+    /* A change of picture is drawn, and so is none. */
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 2 }, 4u);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) != 0u, "GCSet draws");
+    win_send(w, k_hide, 4u);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) != 0u, "and hides");
+
+    /* With no picture left there is no pointer. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 2, 0x1B, 0x2A, 0xCA, 2 }, 8u);
+    CHECK(!os9_win_pointer(&wm, &ptr), "KillBuf took its picture");
+    win_send(w, k_pics, sizeof(k_pics));
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.pic.height == 4u, "and a new one shows");
+
+    /* Auto-follow: its own picture in the working area, an arrow outside. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x25, 1, 1, 38, 22 }, 6u);
+    p->vm.cpu.x = 0xFFFFu;
+    p->vm.cpu.y = 1u;
+    CHECK(os9_win_setstt(w, p, OS9_SS_MOUSE, &k) == OS9_E_OK, "auto-follow on");
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.x == wm.mouse.x / 2 && ptr.y == wm.mouse.y &&
+          ptr.pic.buf_id == 2u, "it goes to the mouse at once");
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    os9_win_mouse_move(&wm, 20, -8);
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.x == 90 && ptr.y == 88, "and with it");
+    mask = os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(mask != 0u && !full, "without drawing the whole panel");
+    os9_win_mouse_move(&wm, 0, -81);
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.y == 7 && ptr.pic.buf_id == 1u, "an arrow above");
+    os9_win_mouse_move(&wm, 0, 1);
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.y == 8 && ptr.pic.buf_id == 2u, "its own again");
+    win_send(w, k_hide, 4u);
+    os9_win_mouse_move(&wm, 0, 8);
+    CHECK(!os9_win_pointer(&wm, &ptr), "a hidden one stays hidden");
+    os9_win_mouse_move(&wm, 0, -15);
+    os9_win_mouse_move(&wm, 0, 30);
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.pic.buf_id == 1u, "until an arrow, which stays");
+
+    /* Mouse mode's own arrow is for windows that have no say in it. */
+    win_send(w, k_hide, 4u);
+    wm.mouse.enabled = true;
+    uint16_t my = (uint16_t)(y0 + wm.mouse.y + 2u), mx = (uint16_t)(wm.mouse.x / 2u + 1u);
+    os9_win_render_panel_scanline(&wm, NULL, my, line);
+    CHECK(line[mx] == pal[1], "nor does mouse mode show it");
+    win_send(o, (const uint8_t[]){ 0x1B, 0x20, 7, 0, 0, 80, 24, 0, 1, 3, 0x1B, 0x21 }, 12u);
+    os9_win_render_panel_scanline(&wm, NULL, my, line);
+    CHECK(line[mx] == 0xFFFFu && line[mx - 1u] == 0u, "a window that never asked has one");
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    win_send(o, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 100, 0, 20 }, 10u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(full, "its place is drawn again when the program's takes over");
+    pal = o->scr->text.palette;
+    os9_win_render_panel_scanline(&wm, NULL, my, line);
+    CHECK(line[mx] == pal[1], "one pointer at a time");
+
+    /* Two screen pixels to one of the panel's: either turns it over, 10 10 00 00. */
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 20u), line);
+    CHECK(line[49] == pal[1] && line[50] == pal[0] && line[51] == pal[0] && line[52] == pal[1],
+          "at full strength on a 640 screen");
+
+    /* Back to a window that follows the mouse: so does its pointer, from there. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 2 }, 4u);
+    (void)os9_win_select(&wm, 1u);
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.x == wm.mouse.x / 2 && ptr.y == wm.mouse.y, "selected");
+
+    /* A window defined again starts with none, and no say. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 }, 14u);
+    CHECK(!os9_win_pointer(&wm, &ptr), "DWSet leaves no pointer");
+    os9_win_mouse_move(&wm, 2, 0);
+    CHECK(!os9_win_pointer(&wm, &ptr), "nor the one it had, to follow the mouse with");
+    my = (uint16_t)(y0 + wm.mouse.y + 2u);
+    mx = (uint16_t)(wm.mouse.x / 2u + 1u);
+    os9_win_render_panel_scanline(&wm, NULL, my, line);
+    CHECK(line[mx] == 0xFFFFu, "so mouse mode shows its own");
+
+    /* On our own direct-colour screen a pointer inverts. */
+    win_send(o, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 22, 0, 0, 40, 32, 1, 0, 0, 0x1B, 0x21,
+                                   0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 100, 0, 20 }, 24u);
+    wm.mouse.enabled = false;
+    os9_win_render_panel_scanline(&wm, NULL, 20u, line);
+    CHECK(o->sty == 22u && line[100] == (uint16_t)~line[99] && line[101] == line[99], "RGB565");
+    return 0;
+}
+
 int main(void) {
+    if (test_pointer() != 0) return 1;
     if (test_shared_screens() != 0) return 1;
     if (test_graphics_and_windows_unit() != 0) return 1;
     if (test_overlays_and_lines() != 0) return 1;

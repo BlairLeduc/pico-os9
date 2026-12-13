@@ -44,6 +44,7 @@ typedef struct {
     uint8_t       fg, bg;
     uint8_t       font_grp, font_buf;
     uint8_t       pat_grp, pat_buf;
+    uint8_t       gc_grp, gc_buf;
     uint8_t       logic;
     bool          scale_on, tchar_opaque, bold, prop, reverse, underline;
     int32_t       dp_x, dp_y;
@@ -105,13 +106,18 @@ typedef struct {
     uint16_t            fg_rgb565;    /* direct color for STy 22             */
     uint16_t            bg_rgb565;
 
-    /* Graphics cursor / draw pointer (working-area relative, unscaled). */
+    /* Draw pointer (working-area relative, unscaled). */
     int32_t             dp_x;
     int32_t             dp_y;
-    int32_t             gc_x;
-    int32_t             gc_y;
-    uint8_t             gc_grp;
+
+    /* The graphics pointer's picture: the one shown (Wt.GBlk), and the one GCSet
+     * asked for (Gt.GBlk), which auto-follow puts back after the arrow. */
+    uint8_t             gc_grp;       /* 0 for none                          */
     uint8_t             gc_buf;
+    uint8_t             gc_own_grp;
+    uint8_t             gc_own_buf;
+    bool                gc_set;       /* a program has said, if only to hide it */
+
     uint8_t             pat_grp;
     uint8_t             pat_buf;
     uint8_t             font_grp;
@@ -253,6 +259,11 @@ typedef struct os9_win_mgr {
 
     os9_mouse_state_t   mouse;           /* M8 keyboard-driven mouse state      */
 
+    /* Where the graphics pointer is, in pixels of whichever screen is displayed:
+     * selecting another window does not move it (grfdrv.asm <$3D, <$3F). */
+    uint16_t            gc_x;
+    uint16_t            gc_y;
+
     /* Optional explicit joystick override (host tests / external gamepad). */
     bool                joy_override;
     uint8_t             joy_x;           /* 0..63 (31=center, 0=left, 63=right) */
@@ -342,6 +353,10 @@ bool os9_win_mouse_is_enabled(const os9_win_mgr_t *mgr);
 void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy);
 void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down);
 void os9_win_mouse_tick(os9_win_mgr_t *mgr);
+
+/* The graphics pointer (GCSet, PutGC) as the display has it, or false if there is
+ * none. It belongs to the window displayed, and goes anywhere on its screen. */
+bool os9_win_pointer(const os9_win_mgr_t *mgr, os9_gfx_pointer_t *out);
 
 /* Explicit joystick override for SS.Joy ($13) (disable to use keyboard/mouse). */
 void os9_win_set_joy_override(os9_win_mgr_t *mgr, bool enabled,
