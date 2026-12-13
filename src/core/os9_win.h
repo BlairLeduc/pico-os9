@@ -16,6 +16,7 @@
 #include "os9_defs.h"
 #include "os9_gfx.h"
 #include "os9_kernel.h"
+#include "os9_keymap.h"
 #include "os9_mem.h"
 
 struct os9_win_mgr;
@@ -116,7 +117,6 @@ typedef struct {
     uint8_t             gc_buf;
     uint8_t             gc_own_grp;
     uint8_t             gc_own_buf;
-    bool                gc_set;       /* a program has said, if only to hide it */
 
     uint8_t             pat_grp;
     uint8_t             pat_buf;
@@ -174,6 +174,7 @@ typedef struct {
     uint8_t             ms_sample_rate;
     uint8_t             ms_timeout;
     bool                ms_auto_follow;
+    bool                kbd_mouse;      /* V.ULCase KeyMse: arrows move it     */
 
     /* Multi-Vue WindInt framed window & menu bar state (cowin.asm). */
     uint8_t             mv_wtype;       /* OS9_WT_NBOX..OS9_WT_PBOX        */
@@ -193,7 +194,6 @@ typedef struct {
 
 /* Emulated keyboard mouse state (cocovtio.d Pt.* 32-byte packet, M8). */
 typedef struct {
-    bool     enabled;        /* keyboard mouse mode (Alt+Arrows + Alt+Enter) */
     uint8_t  actv;           /* Pt.Actv: 0=off, 1=right, 2=left (default 1)  */
     uint8_t  res;            /* Pt.Res:  0=lo-res, 1=hi-res (default 1)      */
     uint8_t  to_tm;          /* Pt.ToTm: button timeout init (default 120)   */
@@ -348,8 +348,12 @@ bool os9_win_mv_dd_key(os9_win_mgr_t *mgr, const os9_scf_dev_t *dev, uint8_t ch)
 bool os9_win_mv_dd_cancel_pid(os9_win_mgr_t *mgr, uint8_t pid, uint8_t err_code);
 
 /* Keyboard-driven OS-9 mouse helpers (M8 Multi-Vue / SS.Mouse / SS.MsSig). */
+/* The keyboard mouse is on in some windows and not others (V.ULCase); these are
+ * about the one displayed. A new window is as that one was. */
 void os9_win_mouse_set_enabled(os9_win_mgr_t *mgr, bool enabled);
 bool os9_win_mouse_is_enabled(const os9_win_mgr_t *mgr);
+/* Do an OS9_HOTKEY_MOUSE_*, its step in `step`; false for any other hotkey. */
+bool os9_win_mouse_hotkey(os9_win_mgr_t *mgr, os9_hotkey_t hk, uint8_t step);
 void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy);
 void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down);
 void os9_win_mouse_tick(os9_win_mgr_t *mgr);

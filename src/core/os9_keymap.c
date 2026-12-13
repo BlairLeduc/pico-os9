@@ -12,6 +12,7 @@ void os9_keymap_clear_transient(os9_keymap_t *km) {
     if (km == NULL) return;
     km->ms_btn_a_held = false;
     km->ms_btn_b_held = false;
+    km->ms_toggle_held = false;
     km->kysns &= (uint8_t)(OS9_KYSNS_SHIFT | OS9_KYSNS_CTRL | OS9_KYSNS_ALT);
 }
 
@@ -35,6 +36,11 @@ static os9_key_result_t res_char(uint8_t ch) {
 
 static os9_key_result_t res_hotkey(os9_hotkey_t hk) {
     os9_key_result_t r = { OS9_KEY_HOTKEY, 0u, hk };
+    return r;
+}
+
+static os9_key_result_t res_move(os9_hotkey_t hk, uint8_t step) {
+    os9_key_result_t r = { OS9_KEY_HOTKEY, step, hk };
     return r;
 }
 
@@ -82,7 +88,7 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
 
     case OS9_PCKEY_CTRL:
         if (down)         km->ctrl = true;
-        else if (release) km->ctrl = false;
+        else if (release) km->ctrl = km->ms_toggle_held = false;
         sync_mod_bits(km);
         return res_none();
 
@@ -94,15 +100,6 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         } else if (release) {
             km->alt = false;
             sync_mod_bits(km);
-            /* M4: release any latched mouse button if Alt is released first. */
-            if (km->ms_btn_a_held) {
-                km->ms_btn_a_held = false;
-                return res_hotkey(OS9_HOTKEY_MOUSE_BTN_A_UP);
-            }
-            if (km->ms_btn_b_held) {
-                km->ms_btn_b_held = false;
-                return res_hotkey(OS9_HOTKEY_MOUSE_BTN_B_UP);
-            }
         }
         return res_none();
 
@@ -131,13 +128,17 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         else if (release) km->kysns &= (uint8_t)~sense_bit;
     }
 
-    /* M4: deliver mouse button releases even if Alt was released first. */
+    /* A button comes up whatever has changed since it went down: the window, the
+     * mode, or Shift, with which the MCU sends F1 as F6 and F2 as F7. */
+    bool is_f1 = (code == OS9_PCKEY_F1 || code == OS9_PCKEY_F6);
+    bool is_f2 = (code == OS9_PCKEY_F2 || code == OS9_PCKEY_F7);
     if (release) {
-        if (code == OS9_PCKEY_ENTER && km->ms_btn_a_held) {
+        if (code == OS9_PCKEY_TAB || code == OS9_PCKEY_HOME) km->ms_toggle_held = false;
+        if (is_f1 && km->ms_btn_a_held) {
             km->ms_btn_a_held = false;
             return res_hotkey(OS9_HOTKEY_MOUSE_BTN_A_UP);
         }
-        if (code == OS9_PCKEY_BS && km->ms_btn_b_held) {
+        if (is_f2 && km->ms_btn_b_held) {
             km->ms_btn_b_held = false;
             return res_hotkey(OS9_HOTKEY_MOUSE_BTN_B_UP);
         }
@@ -176,36 +177,45 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         case 'm': case 'M':
             return down ? res_hotkey(OS9_HOTKEY_MENU) : res_none();
         case OS9_PCKEY_UP:
-            return res_hotkey(mouse_mode ? OS9_HOTKEY_MOUSE_UP : OS9_HOTKEY_BKL_UP);
+            return res_hotkey(OS9_HOTKEY_BKL_UP);
         case OS9_PCKEY_DOWN:
-            return res_hotkey(mouse_mode ? OS9_HOTKEY_MOUSE_DOWN : OS9_HOTKEY_BKL_DOWN);
-        case OS9_PCKEY_LEFT:
-            if (mouse_mode) return res_hotkey(OS9_HOTKEY_MOUSE_LEFT);
-            break;
-        case OS9_PCKEY_RIGHT:
-            if (mouse_mode) return res_hotkey(OS9_HOTKEY_MOUSE_RIGHT);
-            break;
-        case OS9_PCKEY_ENTER:
-            if (mouse_mode) {
-                if (down) {
-                    km->ms_btn_a_held = true;
-                    return res_hotkey(OS9_HOTKEY_MOUSE_BTN_A_DN);
-                }
-                return res_none();
-            }
-            break;
-        case OS9_PCKEY_BS:
-            /* M5: Alt+BS is Button B (Alt+Space is consumed by PicoCalc MCU, HW §6.3). */
-            if (mouse_mode) {
-                if (down) {
-                    km->ms_btn_b_held = true;
-                    return res_hotkey(OS9_HOTKEY_MOUSE_BTN_B_DN);
-                }
-                return res_none();
-            }
-            break;
+            return res_hotkey(OS9_HOTKEY_BKL_DOWN);
         default:
             break;
+        }
+    }
+
+    if (km->ctrl && !km->alt && code == OS9_PCKEY_TAB) {
+        if (hold || km->ms_toggle_held) return res_none();
+        km->ms_toggle_held = true;
+        return res_hotkey(OS9_HOTKEY_MOUSE_TOGGLE);
+    }
+
+    /* OS-9's keyboard mouse. Shift and an arrow come as keys of their own, and
+     * Shift+Left and Shift+Right not at all: Shift+Tab and Shift+Del are those
+     * two here, as they are below. */
+    if (mouse_mode && !km->alt) {
+        uint8_t step = km->ctrl ? OS9_MOUSE_EDGE : OS9_MOUSE_STEP;
+        switch (code) {
+        case OS9_PCKEY_UP:    return res_move(OS9_HOTKEY_MOUSE_UP, step);
+        case OS9_PCKEY_DOWN:  return res_move(OS9_HOTKEY_MOUSE_DOWN, step);
+        case OS9_PCKEY_LEFT:  return res_move(OS9_HOTKEY_MOUSE_LEFT, step);
+        case OS9_PCKEY_RIGHT: return res_move(OS9_HOTKEY_MOUSE_RIGHT, step);
+        case OS9_PCKEY_PGUP:  return res_move(OS9_HOTKEY_MOUSE_UP, OS9_MOUSE_FINE);
+        case OS9_PCKEY_PGDN:  return res_move(OS9_HOTKEY_MOUSE_DOWN, OS9_MOUSE_FINE);
+        case OS9_PCKEY_HOME:  return res_move(OS9_HOTKEY_MOUSE_LEFT, OS9_MOUSE_FINE);
+        case OS9_PCKEY_END:   return res_move(OS9_HOTKEY_MOUSE_RIGHT, OS9_MOUSE_FINE);
+        default: break;
+        }
+        if (is_f1) {
+            if (km->ms_btn_a_held) return res_none();
+            km->ms_btn_a_held = true;
+            return res_hotkey(OS9_HOTKEY_MOUSE_BTN_A_DN);
+        }
+        if (is_f2) {
+            if (km->ms_btn_b_held) return res_none();
+            km->ms_btn_b_held = true;
+            return res_hotkey(OS9_HOTKEY_MOUSE_BTN_B_DN);
         }
     }
 

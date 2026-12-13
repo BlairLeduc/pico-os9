@@ -1,10 +1,9 @@
 * pcalc.asm — PicoCalc resident OS-9 Level 2 `pcalc` utility (M8).
 *
 * Usage:
-*   pcalc                     show display mode, bar, mouse, backlight, battery, RAM
+*   pcalc                     show display mode, bar, backlight, battery, RAM
 *   pcalc mode 40|53|64|80    switch active window native text mode
 *   pcalc bar on|off          toggle 10 px PicoCalc status bar
-*   pcalc mouse on|off        toggle keyboard-driven SS.Mouse pointer mode
 *   pcalc bkl <16..240>       set LCD backlight brightness
 *   pcalc kbkl <0..240>       set keyboard backlight brightness
 *   pcalc cpu 6809|6309       set default CPU mode
