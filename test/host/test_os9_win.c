@@ -56,7 +56,7 @@ static bool text_contains(const os9_console_fb_t *fb, const char *needle) {
     for (uint8_t r = 0; r < fb->rows; r++) {
         if (nlen > fb->cols) continue;
         for (uint8_t c = 0; c <= (uint8_t)(fb->cols - nlen); c++) {
-            if (memcmp(&fb->ch[r][c], needle, nlen) == 0) {
+            if (memcmp(&fb->scr->ch[r][c], needle, nlen) == 0) {
                 return true;
             }
         }
@@ -500,6 +500,18 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
 
     /* Verify dynamic /w allocates next free window (/w6, since /w1../w5 are active). */
     CHECK(os9_win_alloc_dynamic(wm) == 6u, "dynamic /w should pick /w6");
+
+    /* Screen type 0 is the screen of the window the process has selected, here
+     * its standard input, and not the one displayed. */
+    feed_cmd(io, k, &wm->wins[0].scf, "wcreate /w6 -s=2 0 0 80 12 2 0 0\r");
+    feed_cmd(io, k, &wm->wins[0].scf, "shell i=/w6&\r");
+    pump_until_idle(k, io, &wm->wins[6].scf, 6000u);
+    feed_cmd(io, k, &wm->wins[6].scf, "wcreate /w7 -s=0 0 12 80 12 0 2\r");
+    CHECK(wm->active_win == 0u && wm->wins[7].defined && wm->wins[7].scr == wm->wins[6].scr &&
+          wm->wins[7].sty == OS9_STY_TXT_80, "wcreate /w7 -s=0 is not on /w6's screen");
+    feed_cmd(io, k, &wm->wins[6].scf, "echo LOWER_HALF >/w7\r");
+    CHECK(memcmp(wm->wins[6].scr->text.ch[12], "LOWER_HALF", 10u) == 0, "/w7 starts on row 12");
+    feed_cmd(io, k, &wm->wins[6].scf, "ex\r");
 
     /* Cleanly exit all 3 shells. */
     feed_cmd(io, k, &wm->wins[4].scf, "ex\r");
@@ -1106,24 +1118,24 @@ static int test_overlays_and_lines(void) {
     for (unsigned i = 0; i < 53u * 32u - 1u; i++) {
         win_send(w, (const uint8_t[]){ (uint8_t)('a' + i % 23u) }, 1u);
     }
-    static os9_console_fb_t before;
-    before = w->text;
+    static os9_cfb_screen_t before;
+    before = w->scr->text;
 
     /* A text overlay over the last rows comes back whole, underline and all. */
     win_send(w, ow_open, sizeof(ow_open));
     win_send(w, (const uint8_t *)"\x1F\x22over\x1F\x23", 8u);
-    CHECK(w->text.ch[20][10] == 'o' && w->text.ch[25][10] == ' ', "the overlay is drawn");
+    CHECK(w->scr->text.ch[20][10] == 'o' && w->scr->text.ch[25][10] == ' ', "the overlay is drawn");
     win_send(w, ow_close, sizeof(ow_close));
-    CHECK(memcmp(w->text.ch, before.ch, sizeof(before.ch)) == 0 &&
-          memcmp(w->text.attr, before.attr, sizeof(before.attr)) == 0 &&
-          memcmp(w->text.ul, before.ul, sizeof(before.ul)) == 0, "OWEnd restores text");
+    CHECK(memcmp(w->scr->text.ch, before.ch, sizeof(before.ch)) == 0 &&
+          memcmp(w->scr->text.attr, before.attr, sizeof(before.attr)) == 0 &&
+          memcmp(w->scr->text.ul, before.ul, sizeof(before.ul)) == 0, "OWEnd restores text");
     CHECK(k.mem.free_blocks == free0, "OWEnd frees what it saved");
 
     /* The status bar takes row 31 from under an open one. */
     win_send(w, ow_open, sizeof(ow_open));
     os9_win_set_status_bar(&wm, true);
     win_send(w, ow_close, sizeof(ow_close));
-    CHECK(memcmp(w->text.ch, before.ch, 31u * sizeof(before.ch[0])) == 0,
+    CHECK(memcmp(w->scr->text.ch, before.ch, 31u * sizeof(before.ch[0])) == 0,
           "OWEnd restores the rows there are");
     CHECK(w->win_h == 31u && w->cw_w == 53u && w->cw_h == 31u, "and the window is all of them");
     os9_win_set_status_bar(&wm, false);
@@ -1150,7 +1162,7 @@ static int test_overlays_and_lines(void) {
         CHECK(err == OS9_E_NORAM, "OWSet with no memory gave %u", err);
         CHECK(t->overlay_depth == 0u && t->win_w == (i == 0u ? 53u : 40u), "and opened one");
     }
-    CHECK(memcmp(w->text.ch, before.ch, 31u * sizeof(before.ch[0])) == 0, "and cleared it");
+    CHECK(memcmp(w->scr->text.ch, before.ch, 31u * sizeof(before.ch[0])) == 0, "and cleared it");
 
     /* Native modes: 10-line rows, and a circle is round. */
     os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
@@ -1216,7 +1228,108 @@ static int test_overlays_and_lines(void) {
     return 0;
 }
 
+/* Windows that share a screen: what test_gfx_oracle's recordings cannot show. */
+static int test_shared_screens(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static const uint8_t k_end[] = { 0x1B, 0x24 }, k_select[] = { 0x1B, 0x21 };
+    uint16_t line[OS9_PANEL_W];
+    bool     is_text, full, status;
+
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    uint16_t   free0 = k.mem.free_blocks;
+    os9_win_t *t = os9_win_get(&wm, 0u), *a = os9_win_get(&wm, 1u), *b = os9_win_get(&wm, 2u);
+
+    /* A screen's pixels are got once, and freed with its last window. */
+    win_send(a, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 12, 2, 1, 3, 0x1B, 0x21 }, 12u);
+    uint16_t free1 = k.mem.free_blocks;
+    win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 12, 40, 12, 0, 2 }, 9u);
+    CHECK(free1 < free0 && k.mem.free_blocks == free1 && b->scr == a->scr, "one screen for both");
+
+    /* What either draws is on the panel, and is no news from the background. */
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    win_send(b, (const uint8_t[]){ 0x1B, 0x40, 0, 0, 0, 0, 0x1B, 0x4A, 2, 127, 0, 191 }, 12u);
+    uint32_t mask = os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(!is_text && !full && mask == 0xFC00u, "/w2's bands are dirty (0x%05X)", (unsigned)mask);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) == 0u, "and only once");
+    CHECK(!b->has_unread, "what is on show is not unread");
+    uint16_t y = (uint16_t)(a->gfx.y_offset + 96u);
+    os9_win_render_panel_scanline(&wm, NULL, y, line);
+    CHECK(line[0] == a->scr->text.palette[0], "/w2's bar is under /w1");
+
+    /* The palette is the screen's. */
+    win_send(b, (const uint8_t[]){ 0x1B, 0x31, 0, 0x24 }, 4u);
+    os9_win_render_panel_scanline(&wm, NULL, y, line);
+    CHECK(line[0] == os9_coco3_pal_to_rgb565(0x24u, 1u) && a->scr->coco_pal[0] == 0x24u,
+          "a palette set from /w2 is /w1's");
+
+    /* A window on another screen is in the background, until either is selected. */
+    win_send(t, k_select, 2u);
+    win_send(a, (const uint8_t *)"x", 1u);
+    win_send(b, (const uint8_t *)"x", 1u);
+    CHECK(a->has_unread && b->has_unread, "both are unread");
+    win_send(b, k_select, 2u);
+    CHECK(wm.active_win == 2u && !a->has_unread && !b->has_unread, "and one Select shows both");
+
+    /* The screen stays on show when the window selected on it goes. */
+    win_send(b, k_end, 2u);
+    CHECK(wm.active_win == 1u && k.mem.free_blocks == free1, "/w1 is left on the screen");
+    CHECK(b->scr != a->scr && b->scr->refs == 1u && a->scr->refs == 1u, "and alone there");
+    win_send(a, k_end, 2u);
+    CHECK(k.mem.free_blocks == free0, "the last window frees it");
+    CHECK(send_err(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 0, 9, 9, 0, 1 }, 9u) == OS9_E_WUNDEF,
+          "no screen is displayed");
+
+    /* Every window on one screen, gone in any order, and again. */
+    for (unsigned round = 0; round < 16u; round++) {
+        win_send(a, (const uint8_t[]){ 0x1B, 0x20, 8, 0, 0, 40, 3, 2, 1, 3, 0x1B, 0x21 }, 12u);
+        for (uint8_t i = 2u; i < OS9_MAX_WINDOWS; i++) {
+            win_send(os9_win_get(&wm, i), (const uint8_t[]){
+                0x1B, 0x20, 0xFF, 0, (uint8_t)(3u * (i - 1u)), 40, 3, 0, i }, 9u);
+        }
+        CHECK(a->scr->refs == OS9_MAX_WINDOWS - 1u, "seven windows on a screen");
+        for (unsigned i = 0; i < OS9_MAX_WINDOWS - 1u; i++) {
+            win_send(os9_win_get(&wm, (uint8_t)(1u + (i * 3u + round) % 7u)), k_end, 2u);
+        }
+        CHECK(k.mem.free_blocks == free0, "round %u leaks", round);
+    }
+
+    /* Text: a new window keeps what is on the screen beside it, however many
+     * columns it was before, and hides nothing under the status bar. */
+    win_send(a, (const uint8_t[]){ 0x1B, 0x20, OS9_STY_PC_80X32, 0, 0, 80, 16, 15, 0, 0,
+                                   0x1B, 0x21 }, 12u);
+    for (unsigned i = 0; i < 80u * 15u; i++) win_send(a, (const uint8_t *)"t", 1u);
+    win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 16, 80, 16, 15, 1 }, 9u);
+    CHECK(a->scr->text.ch[14][79] == 't' && a->scr->text.ch[14][60] == 't', "/w1's text is kept");
+    os9_win_set_native_text_mode(b, OS9_CFB_40X32);
+    CHECK(b->sty == OS9_STY_PC_80X32 && b->win_y == 16u, "a shared screen's font stays");
+    for (unsigned i = 0; i < 15u; i++) win_send(b, (const uint8_t *)"line\r\n", 6u);
+    win_send(b, (const uint8_t *)"last", 4u);
+    os9_win_set_status_bar(&wm, true);
+    CHECK(memcmp(b->scr->text.ch[30], "last", 4u) == 0 && b->text.cy == 30u && b->win_h == 15u,
+          "the prompt moves up from under the bar");
+    CHECK(a->scr->text.ch[0][0] == 't' && a->scr->text.ch[14][0] == 't' &&
+          a->win_h == 16u && a->cw_h == 16u, "and the window above does not");
+    win_send(b, k_end, 2u);
+    win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 16, 80, 16, 15, 1 }, 9u);
+    CHECK(b->win_h == 15u, "the half below the bar has a row less");
+    os9_win_set_status_bar(&wm, false);
+
+    /* /term goes back to a screen of its own. */
+    win_send(t, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x36, 0 }, 5u);
+    win_send(b, k_end, 2u);
+    win_send(t, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 16, 80, 8, 15, 1 }, 9u);
+    CHECK(t->scr == a->scr, "/term shares /w1's");
+    win_send(t, k_end, 2u);
+    CHECK(t->defined && t->scr != a->scr && t->scr->refs == 1u && t->win_w == 53u &&
+          a->scr->text.ch[0][0] == 't', "and then does not");
+    return 0;
+}
+
 int main(void) {
+    if (test_shared_screens() != 0) return 1;
     if (test_graphics_and_windows_unit() != 0) return 1;
     if (test_overlays_and_lines() != 0) return 1;
     if (test_ascrn_montr_joy_unit() != 0) return 1;

@@ -24,7 +24,19 @@ typedef enum {
     OS9_CFB_80X32 = 3, /* 4x10 font, 80x32 (STy 19)                   */
 } os9_cfb_mode_t;
 
+/* What a screen of text holds, which windows on the same one share. */
 typedef struct {
+    uint32_t dirty_rows;    /* bit r set => character row r needs redraw */
+    uint16_t palette[16];
+    uint8_t  border;        /* border palette index 0..15 */
+    uint8_t  ch[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS];
+    uint8_t  attr[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS]; /* low nibble fg, high bg */
+    uint8_t  ul[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* underline bits */
+} os9_cfb_screen_t;
+
+/* One window's view of a screen: its working area, cursor and colours. */
+typedef struct {
+    os9_cfb_screen_t *scr;
     const os9_font_t *font;
     os9_cfb_mode_t    mode;
     uint8_t  cols;
@@ -38,16 +50,10 @@ typedef struct {
     uint8_t  cy;            /* absolute row    (cw_y .. cw_y+cw_h-1)         */
     uint8_t  fg;            /* palette index 0..15 */
     uint8_t  bg;            /* palette index 0..15 */
-    uint8_t  border;        /* border palette index 0..15 */
     bool     cursor_on;
     bool     reverse;
     bool     underline;
     bool     blink;
-    uint32_t dirty_rows;    /* bit r set => character row r needs redraw */
-    uint16_t palette[16];
-    uint8_t  ch[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS];
-    uint8_t  attr[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS]; /* low nibble fg, high bg */
-    uint8_t  ul[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* underline bits */
 
     /* Multi-byte OS-9 VTIO control / escape parser state. */
     uint8_t  esc_state;     /* 0=idle, 1=0x02(x), 2=0x02(y), 3=0x05(arg), 4=0x1B(cmd), 5=0x1B(arg), 6=0x1F(cmd) */
@@ -61,7 +67,7 @@ typedef struct {
     void    *bell_ctx;
 } os9_console_fb_t;
 
-void os9_cfb_init(os9_console_fb_t *fb, const os9_font_t *font);
+void os9_cfb_init(os9_console_fb_t *fb, os9_cfb_screen_t *scr, const os9_font_t *font);
 void os9_cfb_set_mode(os9_console_fb_t *fb, os9_cfb_mode_t mode);
 void os9_cfb_set_geometry(os9_console_fb_t *fb, const os9_font_t *font,
                           uint8_t cols, uint8_t rows);
