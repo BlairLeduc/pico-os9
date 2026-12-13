@@ -6,8 +6,11 @@ file keeps the record (`EL §14.3`).
 
 ## Lines, patterns, fills and coordinates off the window
 
-2026-12-12, on the host only; **not yet checked on the PicoCalc**. Closes three
-of the gaps in "The window driver compared with real NitrOS-9" below.
+2026-12-12, on the host, and on the PicoCalc (Plus 2 W, `dev-w`), where it
+booted in 1,062 ms and the owner found that `gshell` and Koronis Rift draw
+correctly. The oracle's cases themselves, error 186 and error 189 were checked
+on the host only. Closes three of the gaps in "The window driver compared with
+real NitrOS-9" below.
 47 cases now match NitrOS-9 3.3.0 byte for byte, and 2 gaps are left: windows
 cannot share a screen, and text windows do not keep the blink attribute.
 
