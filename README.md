@@ -92,9 +92,12 @@ While the keyboard mouse is on, these keys are the mouse and not characters:
 |---|---|
 | Arrows | Move the pointer by 8 |
 | `Ctrl` + arrow | Move it to the edge of the screen |
-| `Shift+Up` / `Shift+Down` | Move it by 1 |
-| `Shift+Tab` / `Shift+Del` | Move it left / right by 1 (the PicoCalc sends nothing for `Shift+Left` and `Shift+Right`) |
+| `Shift` + arrow | Move it by 1 |
 | `F1` / `F2` | Button A / button B |
+
+The PicoCalc's own keyboard firmware sends nothing for `Shift+Left` and
+`Shift+Right`: with it, use `Shift+Tab` and `Shift+Del`. With
+[picocalc-pkb2](https://github.com/BlairLeduc/picocalc-pkb2) either works.
 
 The program draws the pointer, as on a CoCo 3, so a shell window shows none.
 While it is off, the arrows are the joystick (`SS.Joy`), with `Ctrl` and `Shift`

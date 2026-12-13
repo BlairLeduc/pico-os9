@@ -195,6 +195,44 @@ int main(void) {
         CHECK(r.kind == OS9_KEY_NONE, "button %u up once", i);
     }
 
+    /* The PKB2 keyboard firmware sends Shift+Left and Shift+Right as the arrow, and
+     * its release too. Shift wins over Ctrl, as in vtio.asm KL00B5 and L01A2. */
+    for (unsigned i = 2; i < 4u; i++) {
+        uint8_t  bit = (i == 2u) ? OS9_KYSNS_LEFT : OS9_KYSNS_RIGHT;
+        uint8_t  ch  = (i == 2u) ? 0x18u : 0x19u;
+        KEY(OS9_KBD_PRESS, (i == 2u) ? OS9_PCKEY_SHL : OS9_PCKEY_SHR);
+        mouse = true;
+        KEY(OS9_KBD_PRESS, k_moves[i].code);
+        CHECK(IS_HK(k_moves[i].hk, OS9_MOUSE_FINE), "Shift and arrow %u itself", i);
+        mouse = false;
+        KEY(OS9_KBD_PRESS, k_moves[i].code);
+        CHECK(r.kind == OS9_KEY_CHAR && r.ch == ch, "its character, %02X", r.ch);
+        CHECK((km.kysns & bit) != 0u, "it is down");
+        KEY(OS9_KBD_PRESS, OS9_PCKEY_CTRL);
+        KEY(OS9_KBD_PRESS, k_moves[i].code);
+        CHECK(r.ch == ch, "and with Ctrl, %02X", r.ch);
+        mouse = true;
+        KEY(OS9_KBD_PRESS, k_moves[i].code);
+        CHECK(IS_HK(k_moves[i].hk, OS9_MOUSE_FINE), "Shift, Ctrl and arrow %u", i);
+        KEY(OS9_KBD_RELEASE, OS9_PCKEY_CTRL);
+        KEY(OS9_KBD_RELEASE, k_moves[i].code);
+        CHECK((km.kysns & bit) == 0u, "it is up");
+        KEY(OS9_KBD_RELEASE, (i == 2u) ? OS9_PCKEY_SHL : OS9_PCKEY_SHR);
+    }
+
+    /* Shift+Up and Shift+Down are those arrows to SS.KySns, whichever of the two
+     * codes the release has: the stock firmware looks at Shift again. */
+    for (unsigned i = 0; i < 2u; i++) {
+        uint8_t bit = (i == 0u) ? OS9_KYSNS_UP : OS9_KYSNS_DOWN;
+        r = os9_keymap_feed(&km, OS9_KBD_PRESS, k_moves[i].fine, true);
+        CHECK((km.kysns & bit) != 0u && r.kind == OS9_KEY_NONE, "Shift and arrow %u sensed", i);
+        KEY(OS9_KBD_RELEASE, k_moves[i].code);
+        CHECK((km.kysns & bit) == 0u, "let go after Shift");
+        KEY(OS9_KBD_PRESS, k_moves[i].code);
+        KEY(OS9_KBD_RELEASE, k_moves[i].fine);
+        CHECK((km.kysns & bit) == 0u, "let go before Shift");
+    }
+
     /* Alt's keys are not the mouse's. */
     mouse = true;
     KEY(OS9_KBD_PRESS, OS9_PCKEY_ALT);

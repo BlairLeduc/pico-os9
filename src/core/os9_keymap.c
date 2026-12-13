@@ -113,10 +113,14 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         break;
     }
 
-    /* 2. Track SS.KySns held bits for arrows and Space. */
+    /* 2. Track SS.KySns held bits for arrows and Space: Shift+Up and Shift+Down,
+     * which come as PgUp and PgDn, are still those arrows. */
+    bool shift = km->shift_l || km->shift_r;
     uint8_t sense_bit = 0u;
     switch (code) {
+    case OS9_PCKEY_PGUP:
     case OS9_PCKEY_UP:    sense_bit = OS9_KYSNS_UP;    break;
+    case OS9_PCKEY_PGDN:
     case OS9_PCKEY_DOWN:  sense_bit = OS9_KYSNS_DOWN;  break;
     case OS9_PCKEY_LEFT:  sense_bit = OS9_KYSNS_LEFT;  break;
     case OS9_PCKEY_RIGHT: sense_bit = OS9_KYSNS_RIGHT; break;
@@ -191,11 +195,12 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         return res_hotkey(OS9_HOTKEY_MOUSE_TOGGLE);
     }
 
-    /* OS-9's keyboard mouse. Shift and an arrow come as keys of their own, and
-     * Shift+Left and Shift+Right not at all: Shift+Tab and Shift+Del are those
-     * two here, as they are below. */
+    /* OS-9's keyboard mouse; Shift wins over Ctrl. Shift+Up and Shift+Down come as
+     * keys of their own. Shift+Left and Shift+Right come as the arrow from the PKB2
+     * keyboard firmware, and not at all from the stock one: Shift+Tab and Shift+Del
+     * are those two as well, here and below. */
     if (mouse_mode && !km->alt) {
-        uint8_t step = km->ctrl ? OS9_MOUSE_EDGE : OS9_MOUSE_STEP;
+        uint8_t step = shift ? OS9_MOUSE_FINE : km->ctrl ? OS9_MOUSE_EDGE : OS9_MOUSE_STEP;
         switch (code) {
         case OS9_PCKEY_UP:    return res_move(OS9_HOTKEY_MOUSE_UP, step);
         case OS9_PCKEY_DOWN:  return res_move(OS9_HOTKEY_MOUSE_DOWN, step);
@@ -240,15 +245,15 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
     case OS9_PCKEY_DEL:
         return res_char(0x7Fu);
 
-    /* Arrows: Normal / Ctrl (Shift+Up/Down arrive as PgUp/PgDn on PicoCalc). */
+    /* Arrows: Normal / Shift / Ctrl (Shift+Up/Down arrive as PgUp/PgDn). */
     case OS9_PCKEY_UP:
         return res_char(km->ctrl ? 0x13u : 0x0Cu);
     case OS9_PCKEY_DOWN:
         return res_char(km->ctrl ? 0x12u : 0x0Au);
     case OS9_PCKEY_LEFT:
-        return res_char(km->ctrl ? 0x10u : 0x08u);
+        return res_char(shift ? 0x18u : km->ctrl ? 0x10u : 0x08u);
     case OS9_PCKEY_RIGHT:
-        return res_char(km->ctrl ? 0x11u : 0x09u);
+        return res_char(shift ? 0x19u : km->ctrl ? 0x11u : 0x09u);
 
     /* Shifted navigation chords (vtio.asm Shift+Arrow codes). */
     case OS9_PCKEY_PGUP:        /* Shift+Up    -> Shift-Up    ($1C FS)  */

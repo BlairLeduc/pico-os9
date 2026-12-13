@@ -18,6 +18,13 @@ of our own with the one in NitrOS-9's VTIO (`design.md` §8 #24).
 - `SS.Joy` is the pointer while it is on, and the arrows, `Ctrl` and `Shift` while
   it is off. Koronis Rift should need no mouse at all: `Ctrl` is the fire button.
 
+- `Shift+Left` and `Shift+Right` work, as text and for the mouse, with the PKB2
+  keyboard firmware (`BlairLeduc/picocalc-pkb2`); with the stock one they are
+  still `Shift+Tab` and `Shift+Del`. Checked by running
+  its own code (`4ea7df5`) on the host into our keymap, not with the keyboard.
+- `SS.KySns` and `SS.Joy` now see Up and Down while Shift is held, and an arrow
+  let go under Shift no longer stays down.
+
 `gshell` on EOU 1.0.1 was worked with these keys on the host: the pointer went to
 the corner and by both steps, and `F1` opened a menu. 23 planted bugs each failed
 a test.
