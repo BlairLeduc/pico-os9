@@ -124,13 +124,13 @@ static uint16_t active_bg_color(const os9_win_t *w) {
 }
 
 static uint16_t active_border_rgb565(const os9_win_t *w) {
-    if (w->border_rgb_custom) {
-        return w->border_rgb565;
+    if (w->scr->border_rgb_custom) {
+        return w->scr->border_rgb565;
     }
     if (w->sty == OS9_STY_PC_256C) {
-        return w->pal256[w->border_idx];
+        return w->scr->pal256[w->scr->border_idx];
     }
-    return w->text.palette[w->border_idx & 0x0Fu];
+    return w->scr->text.palette[w->scr->border_idx & 0x0Fu];
 }
 
 /* ---- Coordinate Scaling (grfdrv.asm L1E2C + working-area origin) ------ */
@@ -304,25 +304,76 @@ static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num,
 static void sync_win_ascrn_pal(os9_win_t *w) {
     uint8_t mon = (w->mgr != NULL) ? w->mgr->monitor_type : 1u;
     for (unsigned i = 0; i < 16u; i++) {
-        w->ascrn_pal[i] = os9_coco3_pal_to_rgb565(w->coco_pal[i], mon);
+        w->scr->ascrn_pal[i] = os9_coco3_pal_to_rgb565(w->scr->coco_pal[i], mon);
     }
 }
 
 static void apply_default_palette(os9_win_t *w, bool is_native) {
-    memcpy(w->coco_pal, w->mgr->default_pal, 16u);
+    memcpy(w->scr->coco_pal, w->mgr->default_pal, 16u);
     sync_win_ascrn_pal(w);
     if (is_native) {
-        memcpy(w->text.palette, k_native_pal16, sizeof(w->text.palette));
+        memcpy(w->scr->text.palette, k_native_pal16, sizeof(w->scr->text.palette));
     } else {
-        memcpy(w->text.palette, w->ascrn_pal, sizeof(w->text.palette));
+        memcpy(w->scr->text.palette, w->scr->ascrn_pal, sizeof(w->scr->text.palette));
     }
-    os9_gfx_init_pal256(w->pal256);
+    os9_gfx_init_pal256(w->scr->pal256);
     if (!is_native) {
-        memcpy(w->pal256, w->text.palette, sizeof(w->text.palette));
+        memcpy(w->scr->pal256, w->scr->text.palette, sizeof(w->scr->text.palette));
     }
 }
 
-static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
+/* The device window itself, under any overlays (Wt.DfCPX, Wt.DfSZX). */
+static void root_rect(const os9_win_t *w, uint8_t *x, uint8_t *y, uint8_t *ww, uint8_t *hh) {
+    const os9_win_overlay_t *root = (w->overlay_depth > 0u) ? &w->overlays[0] : NULL;
+    *x  = (root != NULL) ? root->win_x : w->win_x;
+    *y  = (root != NULL) ? root->win_y : w->win_y;
+    *ww = (root != NULL) ? root->win_w : w->win_w;
+    *hh = (root != NULL) ? root->win_h : w->win_h;
+}
+
+/* Take `w` off its screen: to one of its own, blank, if there are others on it,
+ * and else the screen's pixels are freed. */
+static void leave_screen(os9_win_t *w) {
+    if (w->scr->refs > 1u) {
+        os9_win_screen_t *own = w->mgr->screens;
+        while (own->refs != 0u) own++; /* the one shared leaves one over */
+        w->scr->refs--;
+        *own      = *w->scr;           /* the palette and border, as they were */
+        own->refs = 1u;
+        memset(&own->gfx, 0, sizeof(own->gfx));
+        w->scr      = own;
+        w->text.scr = &own->text;
+    }
+    os9_gfx_surface_free(&w->scr->gfx, w->mgr->mem);
+    w->gfx = w->scr->gfx;
+}
+
+static void join_screen(os9_win_t *w, os9_win_screen_t *on) {
+    leave_screen(w);
+    w->scr->refs = 0u;
+    w->scr       = on;
+    w->text.scr  = &on->text;
+    w->gfx       = on->gfx;
+    on->refs++;
+    if (on == os9_win_active(w->mgr)->scr) w->has_unread = false;
+}
+
+/* A window that goes on a screen may not overlap a protected one there
+ * (grfdrv.asm L01FB). Overlays do not count. */
+static bool fits_on_screen(const os9_win_t *w, const os9_win_screen_t *on,
+                           uint8_t x, uint8_t y, uint8_t ww, uint8_t hh) {
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        const os9_win_t *o = &w->mgr->wins[i];
+        if (o == w || o->scr != on || !o->defined || !o->dw_prot) continue;
+        uint8_t ox, oy, ow, oh;
+        root_rect(o, &ox, &oy, &ow, &oh);
+        if (x < ox + ow && ox < x + ww && y < oy + oh && oy < y + hh) return false;
+    }
+    return true;
+}
+
+/* `on` is the screen to share, of type `sty`, or NULL for a new one. */
+static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t *on,
                                     uint8_t cpx, uint8_t cpy,
                                     uint8_t szx, uint8_t szy,
                                     uint8_t fcol, uint8_t bcol, uint8_t border,
@@ -333,10 +384,11 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
     }
 
     uint8_t max_cols = info->cols;
-    uint8_t max_rows = effective_text_rows(w->mgr, sty, info->rows);
+    uint8_t max_rows = (on != NULL) ? on->rows
+                                    : effective_text_rows(w->mgr, sty, info->rows);
     /* CoCo 3 graphics screens become 25 rows (200 lines) when the window needs
      * them, else 24 (grfdrv.asm L01E0); Multi-Vue's gshell opens 40x25. */
-    if (info->is_gfx && !info->is_native &&
+    if (on == NULL && info->is_gfx && !info->is_native &&
         (unsigned)cpy + szy == OS9_COCO3_MAX_ROWS) {
         max_rows = OS9_COCO3_MAX_ROWS;
     }
@@ -347,23 +399,37 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
     /* Tolerate 25-row CoCo 3 scripts on 24-row CoCo 3 text modes and 32-row scripts
      * when the 10 px status bar trims native text to 31 rows. */
     if (szy == 25u && max_rows == 24u && cpy == 0u) szy = 24u;
-    if (szy == 32u && max_rows == 31u && cpy == 0u) szy = 31u;
+    if ((unsigned)cpy + szy == 32u && max_rows == 31u && szy > 1u) szy--;
 
     if ((unsigned)cpx + szx > max_cols || (unsigned)cpy + szy > max_rows) {
+        return OS9_E_ICOORD; /* grfdrv.asm L01C8 */
+    }
+    if (on != NULL && !fits_on_screen(w, on, cpx, cpy, szx, szy)) {
         return OS9_E_IWDEF;
     }
 
-    /* Release any previous graphics surface & overlays. */
-    os9_gfx_surface_free(&w->gfx, w->mgr->mem);
+    /* Release any previous screen & overlays. */
     while (w->overlay_depth > 0u) {
         const os9_win_overlay_t *ov = &w->overlays[--w->overlay_depth];
         os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
     }
 
-    if (info->is_gfx) {
-        if (!os9_gfx_surface_alloc(&w->gfx, w->mgr->mem, sty, max_rows)) {
-            return OS9_E_NORAM;
+    if (on != NULL) {
+        join_screen(w, on);
+    } else {
+        leave_screen(w);
+        if (info->is_gfx) {
+            if (!os9_gfx_surface_alloc(&w->scr->gfx, w->mgr->mem, sty, max_rows)) {
+                return OS9_E_NORAM;
+            }
+            w->gfx = w->scr->gfx;
         }
+        w->scr->rows              = max_rows;
+        w->scr->border_idx        = border;
+        w->scr->border_rgb_custom = false;
+        w->scr->text.border       = (uint8_t)(border & 0x0Fu);
+        apply_default_palette(w, info->is_native);
+        w->scr->border_rgb565     = w->scr->pal256[border];
     }
 
     w->defined           = true;
@@ -406,14 +472,9 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
     w->text.underline    = false;
     w->fg_idx            = fcol;
     w->bg_idx            = bcol;
-    w->border_idx        = border;
-    w->border_rgb_custom = false;
 
-    apply_default_palette(w, info->is_native);
-
-    w->fg_rgb565     = w->pal256[fcol];
-    w->bg_rgb565     = w->pal256[bcol];
-    w->border_rgb565 = w->pal256[border];
+    w->fg_rgb565     = w->scr->pal256[fcol];
+    w->bg_rgb565     = w->scr->pal256[bcol];
 
     if (info->is_gfx) {
         update_gfx_y_offset(w);
@@ -422,19 +483,24 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty,
                                  (uint16_t)(cpy * info->cell_h),
                                  (uint16_t)((cpx + szx) * info->cell_w),
                                  (uint16_t)((cpy + szy) * info->cell_h));
-        os9_gfx_surface_clear(&w->gfx, active_bg_color(w), false);
+        os9_gfx_surface_clear(&w->gfx, active_bg_color(w), on != NULL);
     } else {
         const os9_font_t *f = font_for_sty(sty);
+        if (on != NULL) { /* or the cells new to this window would be cleared */
+            w->text.cols = max_cols;
+            w->text.rows = max_rows;
+        }
         os9_cfb_set_geometry(&w->text, f, max_cols, max_rows);
-        w->text.fg        = (uint8_t)(fcol & 0x0Fu);
+        w->text.fg        = 0u; /* what no window covers (grfdrv.asm L0335) */
         w->text.bg        = (uint8_t)(bcol & 0x0Fu);
-        w->text.border    = (uint8_t)(border & 0x0Fu);
+        if (on == NULL) os9_cfb_clear_all(&w->text);
+        w->text.fg        = (uint8_t)(fcol & 0x0Fu);
         w->text.reverse   = false;
         w->text.underline = false;
         w->text.blink     = false;
         w->text.cursor_on = true;
-        os9_cfb_clear_all(&w->text);
         (void)os9_cfb_set_cwarea(&w->text, cpx, cpy, szx, szy);
+        os9_cfb_clear(&w->text);
     }
 
     sync_scf_geometry(w);
@@ -455,7 +521,7 @@ static void auto_define_if_needed(os9_win_t *w) {
     uint8_t fcol = info->is_native ? 15u : 0u;
     uint8_t bcol = info->is_native ? 0u  : 1u;
     mgr_lock(w->mgr);
-    (void)define_window_locked(w, info->sty, 0u, 0u, info->cols, rows,
+    (void)define_window_locked(w, info->sty, NULL, 0u, 0u, info->cols, rows,
                                fcol, bcol, bcol, false);
     mgr_unlock(w->mgr);
 }
@@ -742,27 +808,34 @@ static void gfx_insdel_line(os9_win_t *w, bool insert) {
 
 /* ---- WindInt / GrfDrv $1B Escape Execution ---------------------------- */
 
-static uint8_t exec_dwset(os9_win_t *w, uint8_t sty,
+static uint8_t exec_dwset(os9_win_t *w, const os9_proc_t *proc, uint8_t sty,
                           uint8_t cpx, uint8_t cpy,
                           uint8_t szx, uint8_t szy,
-                          uint8_t fcol, uint8_t bcol, uint8_t border,
-                          bool has_border) {
+                          uint8_t fcol, uint8_t bcol, uint8_t border) {
     if (w->explicit_dw) {
         return OS9_E_WADEF;
     }
+    os9_win_screen_t *on = NULL;
     if (sty == OS9_STY_CUR_PROC || sty == OS9_STY_CUR_DISP) {
-        /* Same screen type as currently active window (or default). */
-        os9_win_t *ref = os9_win_active(w->mgr);
-        sty = (ref != NULL && ref->defined) ? ref->sty : w->mgr->default_sty;
-        if (!has_border) {
-            border = bcol;
+        /* On the screen of the process's selected window, or the one displayed
+         * (cowin.asm L075C). */
+        os9_win_mgr_t *mgr = w->mgr;
+        os9_win_t     *ref = os9_win_active(mgr);
+        if (sty == OS9_STY_CUR_PROC && proc != NULL && mgr->selected_win != NULL) {
+            ref = mgr->selected_win(mgr->selected_ctx, proc);
         }
+        if (ref == NULL || !ref->defined) {
+            return (sty == OS9_STY_CUR_PROC) ? OS9_E_IWDEF : OS9_E_WUNDEF;
+        }
+        /* A window that has not had its own DWSet may have it on its own screen. */
+        if (ref != w) on = ref->scr;
+        sty = ref->sty;
     }
     if (w->mgr->mv_dd.active && w->mgr->mv_dd.win_id == w->win_id) {
         mv_dd_finish(w->mgr, 0u, 0u, OS9_E_OK);
     }
     mgr_lock(w->mgr);
-    uint8_t err = define_window_locked(w, sty, cpx, cpy, szx, szy,
+    uint8_t err = define_window_locked(w, sty, on, cpx, cpy, szx, szy,
                                        fcol, bcol, border, true);
     mgr_unlock(w->mgr);
     return err;
@@ -885,8 +958,8 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     w->mv_nmenus    = 0u;
     w->fg_idx = fcol;
     w->bg_idx = bcol;
-    w->fg_rgb565 = w->pal256[fcol];
-    w->bg_rgb565 = w->pal256[bcol];
+    w->fg_rgb565 = w->scr->pal256[fcol];
+    w->bg_rgb565 = w->scr->pal256[bcol];
     if (!w->is_gfx) {
         w->text.fg = (uint8_t)(fcol & 0x0Fu);
         w->text.bg = (uint8_t)(bcol & 0x0Fu);
@@ -969,8 +1042,8 @@ static uint8_t exec_owend(os9_win_t *w) {
 
     w->fg_idx = ov->fg;
     w->bg_idx = ov->bg;
-    w->fg_rgb565 = w->pal256[ov->fg];
-    w->bg_rgb565 = w->pal256[ov->bg];
+    w->fg_rgb565 = w->scr->pal256[ov->fg];
+    w->bg_rgb565 = w->scr->pal256[ov->bg];
     if (w->is_gfx) {
         w->gfx_px = ov->cx;
         w->gfx_cy = ov->cy;
@@ -1022,8 +1095,19 @@ static uint8_t exec_dwend(os9_win_t *w) {
     while (w->overlay_depth > 0u) {
         (void)exec_owend(w);
     }
+    const os9_win_screen_t *old = w->scr;
     mgr_lock(w->mgr);
-    os9_gfx_surface_free(&w->gfx, w->mgr->mem);
+    if (old->refs > 1u) {
+        /* What is left behind is blank, in colour 0: GrfDrv means the screen's
+         * background, St.Back, but never sets it (grfdrv.asm L03F4). */
+        w->bg_idx    = 0u;
+        w->bg_rgb565 = w->scr->pal256[0];
+        w->text.bg   = 0u;
+        (void)apply_cwarea(w, w->win_x, w->win_y, w->win_w, w->win_h);
+        if (w->is_gfx) os9_gfx_surface_clear(&w->gfx, active_bg_color(w), true);
+        else           os9_cfb_clear(&w->text);
+    }
+    leave_screen(w);
     w->defined     = false;
     w->explicit_dw = false;
     w->is_gfx      = false;
@@ -1037,13 +1121,20 @@ static uint8_t exec_dwend(os9_win_t *w) {
         const os9_sty_info_t *info = os9_sty_lookup(w->mgr->default_sty);
         if (info != NULL) {
             uint8_t rows = effective_text_rows(w->mgr, info->sty, info->rows);
-            (void)define_window_locked(w, info->sty, 0u, 0u, info->cols, rows,
+            (void)define_window_locked(w, info->sty, NULL, 0u, 0u, info->cols, rows,
                                        15u, 0u, 0u, false);
         }
     }
     w->mgr->panel_dirty  = true;
     w->mgr->status_dirty = true;
     mgr_unlock(w->mgr);
+    /* The screen goes on being displayed while there are windows on it. */
+    for (uint8_t i = 0u; i < OS9_MAX_WINDOWS && !w->defined; i++) {
+        if (w->win_id == w->mgr->active_win && w->mgr->wins[i].defined &&
+            w->mgr->wins[i].scr == old) {
+            (void)os9_win_select(w->mgr, i);
+        }
+    }
     return OS9_E_OK;
 }
 
@@ -1058,7 +1149,7 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
             w->esc_state = WESC_DWSET_BDR;
             return OS9_E_OK;
         }
-        return exec_dwset(w, sty, a[1], a[2], a[3], a[4], a[5], a[6], a[6], false);
+        return exec_dwset(w, proc, sty, a[1], a[2], a[3], a[4], a[5], a[6], a[6]);
     }
     if (cmd == 0x24u) { /* DWEnd */
         return exec_dwend(w);
@@ -1170,7 +1261,7 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         const os9_sty_info_t *info = os9_sty_lookup(w->sty);
         bool is_native = info ? info->is_native : true;
         apply_default_palette(w, is_native);
-        w->border_rgb_custom = false;
+        w->scr->border_rgb_custom = false;
         if (w->is_gfx) {
             os9_gfx_surface_mark_all_dirty(&w->gfx);
         } else {
@@ -1181,11 +1272,11 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x31u: { /* Palette: reg (0..15), CoCo3 6-bit color */
         uint8_t reg = (uint8_t)(a[0] & 0x0Fu);
         uint8_t val = (uint8_t)(a[1] & 0x3Fu);
-        w->coco_pal[reg]     = val;
-        uint16_t rgb         = os9_coco3_pal_to_rgb565(val, w->mgr->monitor_type);
-        w->ascrn_pal[reg]    = rgb;
-        w->text.palette[reg] = rgb;
-        w->pal256[reg]       = rgb;
+        w->scr->coco_pal[reg]     = val;
+        uint16_t rgb              = os9_coco3_pal_to_rgb565(val, w->mgr->monitor_type);
+        w->scr->ascrn_pal[reg]    = rgb;
+        w->scr->text.palette[reg] = rgb;
+        w->scr->pal256[reg]       = rgb;
         if (w->ascrn_active != 0u) {
             w->mgr->panel_dirty = true;
         } else if (w->is_gfx) {
@@ -1197,19 +1288,19 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     }
     case 0x32u: /* FColor */
         w->fg_idx    = a[0];
-        w->fg_rgb565 = w->pal256[a[0]];
+        w->fg_rgb565 = w->scr->pal256[a[0]];
         w->text.fg   = (uint8_t)(a[0] & 0x0Fu);
         return OS9_E_OK;
     case 0x33u: /* BColor */
         w->bg_idx    = a[0];
-        w->bg_rgb565 = w->pal256[a[0]];
+        w->bg_rgb565 = w->scr->pal256[a[0]];
         w->text.bg   = (uint8_t)(a[0] & 0x0Fu);
         return OS9_E_OK;
     case 0x34u: /* Border */
-        w->border_idx        = a[0];
-        w->border_rgb565     = w->pal256[a[0]];
-        w->border_rgb_custom = false;
-        w->text.border       = (uint8_t)(a[0] & 0x0Fu);
+        w->scr->border_idx        = a[0];
+        w->scr->border_rgb565     = w->scr->pal256[a[0]];
+        w->scr->border_rgb_custom = false;
+        w->scr->text.border       = (uint8_t)(a[0] & 0x0Fu);
         if (w->win_id == w->mgr->active_win) {
             w->mgr->panel_dirty = true;
         }
@@ -1280,9 +1371,9 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x60u: { /* Pal256: idx, R8, G8, B8 */
         uint8_t  idx = a[0];
         uint16_t rgb = OS9_RGB565(a[1], a[2], a[3]);
-        w->pal256[idx] = rgb;
+        w->scr->pal256[idx] = rgb;
         if (idx < 16u) {
-            w->text.palette[idx] = rgb;
+            w->scr->text.palette[idx] = rgb;
         }
         if (w->is_gfx) os9_gfx_surface_mark_all_dirty(&w->gfx);
         else           os9_cfb_mark_all_dirty(&w->text);
@@ -1295,8 +1386,8 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         w->bg_rgb565 = os9_be16(&a[0]);
         return OS9_E_OK;
     case 0x63u: /* Border16: RGB565 (2B BE) */
-        w->border_rgb565     = os9_be16(&a[0]);
-        w->border_rgb_custom = true;
+        w->scr->border_rgb565     = os9_be16(&a[0]);
+        w->scr->border_rgb_custom = true;
         if (w->win_id == w->mgr->active_win) {
             w->mgr->panel_dirty = true;
         }
@@ -1371,7 +1462,7 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
         w->raw_tx(w->raw_tx_ctx, ch);
     }
 
-    if (w->win_id != w->mgr->active_win) {
+    if (w->scr != os9_win_active(w->mgr)->scr) {
         if (!w->has_unread) {
             w->has_unread        = true;
             w->mgr->status_dirty = true;
@@ -1395,10 +1486,10 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
 
     case WESC_DWSET_BDR:
         w->esc_state = WESC_IDLE;
-        return exec_dwset(w, w->esc_args[0],
+        return exec_dwset(w, proc, w->esc_args[0],
                           w->esc_args[1], w->esc_args[2],
                           w->esc_args[3], w->esc_args[4],
-                          w->esc_args[5], w->esc_args[6], ch, true);
+                          w->esc_args[5], w->esc_args[6], ch);
 
     case WESC_CURXY_X:
         w->esc_args[0] = ch;
@@ -1526,7 +1617,7 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         auto_define_if_needed(w);
         uint16_t dst = proc->vm.cpu.x;
         for (uint16_t i = 0; i < 16u; i++) {
-            if (!os9_vm_write8(&proc->vm, (uint16_t)(dst + i), w->coco_pal[i])) {
+            if (!os9_vm_write8(&proc->vm, (uint16_t)(dst + i), w->scr->coco_pal[i])) {
                 return OS9_E_WRITE;
             }
         }
@@ -1547,7 +1638,7 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         auto_define_if_needed(w);
         proc->vm.cpu.a = w->fg_idx;
         proc->vm.cpu.b = w->bg_idx;
-        proc->vm.cpu.x = w->border_idx;
+        proc->vm.cpu.x = w->scr->border_idx;
         return OS9_E_OK;
 
     case OS9_SS_MONTR:
@@ -1627,7 +1718,7 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         proc->vm.cpu.x = (uint16_t)(rx + 0x20u);
         proc->vm.cpu.y = (uint16_t)(ry + 0x20u);
         if (!w->is_gfx && w->text.cy < w->text.rows && w->text.cx < w->text.cols) {
-            proc->vm.cpu.a = w->text.ch[w->text.cy][w->text.cx];
+            proc->vm.cpu.a = w->scr->text.ch[w->text.cy][w->text.cx];
         } else {
             proc->vm.cpu.a = ' ';
         }
@@ -2229,7 +2320,7 @@ static void mv_close_clip(os9_win_t *w, mv_clip_t c) {
 static uint16_t mv_color(const os9_win_t *w, uint8_t c) {
     /* 2-color screens: every non-zero slot is the foreground bit (GetColr). */
     if (w->gfx.bpp == 1u) return (c != 0u) ? 1u : 0u;
-    if (w->gfx.bpp == 16u) return w->pal256[c];
+    if (w->gfx.bpp == 16u) return w->scr->pal256[c];
     return c;
 }
 
@@ -2830,8 +2921,8 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
             sync_win_ascrn_pal(wi);
             const os9_sty_info_t *info = os9_sty_lookup(wi->sty);
             if (info != NULL && !info->is_native) {
-                memcpy(wi->text.palette, wi->ascrn_pal, sizeof(wi->text.palette));
-                memcpy(wi->pal256, wi->ascrn_pal, sizeof(wi->text.palette));
+                memcpy(wi->scr->text.palette, wi->scr->ascrn_pal, sizeof(wi->scr->text.palette));
+                memcpy(wi->scr->pal256, wi->scr->ascrn_pal, sizeof(wi->scr->text.palette));
             }
         }
         w->mgr->panel_dirty = true;
@@ -3004,11 +3095,14 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
         os9_win_t *w = &mgr->wins[i];
         w->mgr           = mgr;
         w->win_id        = (uint8_t)i;
-        w->gfx.first_blk = OS9_DAT_FREE;
+        w->scr           = &mgr->screens[i];
+        w->scr->refs     = 1u;
+        w->scr->gfx.first_blk = OS9_DAT_FREE;
+        w->gfx           = w->scr->gfx;
         for (unsigned j = 0; j < OS9_MAX_ASCRNS; j++) {
             w->ascrns[j].first_blk = OS9_DAT_FREE;
         }
-        os9_cfb_init(&w->text, font_for_sty(mgr->default_sty));
+        os9_cfb_init(&w->text, &w->scr->text, font_for_sty(mgr->default_sty));
         os9_scf_dev_init(&w->scf, win_scf_tx_raw, w, def_cols, def_rows, false);
         w->scf.tx_byte_ex = win_scf_tx_ex;
         w->scf.on_getstt  = win_scf_getstt;
@@ -3019,7 +3113,7 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
     /* Pre-define Window 0 (/term) so console output works immediately at boot. */
     uint8_t fcol = (def_info && def_info->is_native) ? 15u : 0u;
     uint8_t bcol = (def_info && def_info->is_native) ? 0u  : 1u;
-    (void)define_window_locked(&mgr->wins[0], mgr->default_sty,
+    (void)define_window_locked(&mgr->wins[0], mgr->default_sty, NULL,
                                0u, 0u, def_cols, def_rows,
                                fcol, bcol, bcol, false);
 }
@@ -3071,7 +3165,9 @@ bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
         mv_dd_finish(mgr, 0u, 0u, OS9_E_OK);
     }
     mgr->active_win   = win_id;
-    target->has_unread = false;
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        if (mgr->wins[i].scr == target->scr) mgr->wins[i].has_unread = false;
+    }
     mgr->panel_dirty  = true;
     mgr->status_dirty = true;
     if (changed) {
@@ -3131,11 +3227,10 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
             /* If shrinking from 32 -> 31 rows while cursor is on row 31, scroll
              * up 1 line so the active prompt stays visible above the status bar. */
             if (new_rows < w->full_rows && saved_cy >= new_rows) {
-                for (uint8_t r = 1u; r < w->full_rows; r++) {
-                    memcpy(w->text.ch[r - 1u], w->text.ch[r], w->full_cols);
-                    memcpy(w->text.attr[r - 1u], w->text.attr[r], w->full_cols);
-                    memcpy(w->text.ul[r - 1u], w->text.ul[r], sizeof(w->text.ul[r]));
-                }
+                uint8_t rx, ry, rw, rh;
+                root_rect(w, &rx, &ry, &rw, &rh);
+                (void)os9_cfb_set_cwarea(&w->text, rx, ry, rw, rh);
+                os9_cfb_delete_line(&w->text);
                 saved_cy = (uint8_t)(new_rows - 1u);
             }
             if (w->win_y == 0u && w->win_h == w->full_rows) {
@@ -3149,6 +3244,7 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
                 fit_rows(&ov->cw_y, &ov->cw_h, w->full_rows, new_rows);
             }
             w->full_rows = new_rows;
+            w->scr->rows = new_rows;
             os9_cfb_set_geometry(&w->text, w->text.font, w->full_cols, new_rows);
             if (full_cw) {
                 w->cw_h      = new_rows;
@@ -3186,19 +3282,18 @@ void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode) {
     if (w == NULL || w->mgr == NULL) return;
     uint8_t sty = sty_for_cfb_mode(mode);
     const os9_sty_info_t *info = os9_sty_lookup(sty);
-    if (info == NULL) return;
+    if (info == NULL || w->scr->refs > 1u) return; /* not under other windows */
     uint8_t rows = effective_text_rows(w->mgr, sty, info->rows);
 
     if (w->mgr->mv_dd.active && w->mgr->mv_dd.win_id == w->win_id) {
         mv_dd_finish(w->mgr, 0u, 0u, OS9_E_OK);
     }
     mgr_lock(w->mgr);
-    if (w->is_gfx) {
-        os9_gfx_surface_free(&w->gfx, w->mgr->mem);
-        w->is_gfx = false;
-    }
+    leave_screen(w);
+    w->is_gfx    = false;
     w->defined   = true;
     w->sty       = sty;
+    w->scr->rows = rows;
     w->full_cols = info->cols;
     w->full_rows = rows;
     w->win_x     = 0u;
@@ -3676,13 +3771,13 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
     if (w->ascrn_active > 0u && w->ascrn_active <= OS9_MAX_ASCRNS &&
         w->ascrns[w->ascrn_active - 1u].in_use) {
         const os9_ascrn_t *sc = &w->ascrns[w->ascrn_active - 1u];
-        os9_gfx_render_ascrn_scanline(sc->type, sc->pixels, w->ascrn_pal,
+        os9_gfx_render_ascrn_scanline(sc->type, sc->pixels, w->scr->ascrn_pal,
                                       0x0000u, ascrn_y_offset(mgr),
                                       panel_y, out);
     } else if (!w->defined) {
         for (unsigned x = 0; x < OS9_PANEL_W; x++) out[x] = bdr;
     } else if (w->is_gfx) {
-        os9_gfx_render_scanline(&w->gfx, w->text.palette, w->pal256,
+        os9_gfx_render_scanline(&w->gfx, w->scr->text.palette, w->scr->pal256,
                                 bdr, panel_y, out);
     } else {
         uint16_t gh      = w->text.font->height;
@@ -3761,12 +3856,17 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
         is_text = false;
     } else if (!w->is_gfx) {
         is_text = true;
-        mask = w->text.dirty_rows;
-        w->text.dirty_rows = 0u;
+        mask = w->scr->text.dirty_rows;
+        w->scr->text.dirty_rows = 0u;
     } else {
         is_text = false;
-        mask = w->gfx.dirty_bands;
-        w->gfx.dirty_bands = 0u;
+        for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+            os9_win_t *on = &mgr->wins[i];
+            if (on->scr == w->scr) {
+                mask |= on->gfx.dirty_bands;
+                on->gfx.dirty_bands = 0u;
+            }
+        }
     }
     mgr_unlock(mgr);
 

@@ -57,6 +57,7 @@ def fellipse(x, y): return esc(0x54, w16(x, y))
 def fg(c): return esc(0x32, c)
 def bg(c): return esc(0x33, c)
 def cwarea(x, y, w, h): return esc(0x25, x, y, w, h)
+def dwset(*v): return esc(0x20, *v)
 def xy(x, y): return bytes([2, 0x20 + x, 0x20 + y])
 
 
@@ -64,6 +65,7 @@ FFILL = b'\x1b\x4f'
 CLS = b'\x0c'
 NOSCALE = b'\x1b\x35\x00'
 INS, DEL = b'\x1f\x30', b'\x1f\x31'
+FBRGS = 0x96                                      # SS.FBRgs: the window's and border's colours
 STRIDE = {1: 80, 2: 160, 5: 80, 6: 80, 7: 160, 8: 160}
 COLS = {1: 40, 2: 80, 5: 80, 6: 40, 7: 80, 8: 40}
 
@@ -91,7 +93,17 @@ class Case:
     def use(self, slot):
         self.ops.append((7, bytes([slot])))
 
-    def dump(self):
+    def shut(self, *slots):
+        """End and close these, and go back to the first window."""
+        for slot in slots:
+            self.use(slot)
+            self.w(esc(0x24))
+            self.ops.append((6, bytes([slot])))
+        self.use(0)
+
+    def dump(self, slot=None):
+        if slot is not None:
+            self.use(slot)
         size = STRIDE[self.sty] * (24 if self.sty < 5 else 192)
         self.ops.append((4, struct.pack('>H', size)))
 
@@ -353,18 +365,72 @@ def cases():
         c.w(esc(0x2A, 7, 0))
         c.dump()
 
-    # Known gaps when recorded; the test's table says which are still open.
+    # Windows that share a screen: 0 is the process's, $FF the one displayed.
     c = new('shared', 6, rows=12)
     c.w(b'window A')
     c.open(1)
-    c.w(esc(0x20, 0, 0, 12, 40, 12, 2, 0))
+    c.w(dwset(0, 0, 12, 40, 12, 2, 0))
     c.w(b'\x05\x20window B')
     c.use(0)
     c.dump()
-    c.use(1)
-    c.w(b'\x1b\x24')
-    c.ops.append((6, b'\x01'))
-    c.use(0)
+    c.shut(1)
+    for name, sty in (('split6', 6), ('split7', 7), ('split8', 8), ('split40', 1), ('split80', 2)):
+        cols = COLS[sty]
+        half = cols // 2
+        c = new(name, sty, fore=2, back=1, border=3, rows=10)
+        c.w(b'top ' * cols)
+        c.open(1)
+        c.w(dwset(0xFF, 0, 10, half, 14, 3, 0), b'\x05\x20', lines(16, half - 2))
+        c.getstat(FBRGS)
+        c.open(2)
+        # Off the screen, then over another window, then where there is room.
+        c.w(dwset(0, half, 10, half + 1, 14, 0, 2))
+        c.w(dwset(0, half, 12, half, 13, 0, 2))
+        c.w(dwset(0, half - 1, 10, half, 14, 0, 2))
+        c.w(dwset(0xFF, half, 9, half, 14, 0, 2))
+        c.w(dwset(0, half, 10, half, 14, 0, 2), b'\x05\x20right', xy(2, 3), b'of it')
+        c.w(cwarea(1, 2, half - 2, 9), CLS, lines(11, 8))
+        c.dump()
+        # A colour of the border is the screen's, and the rest is the window's.
+        c.w(esc(0x34, 2))
+        c.use(1)
+        c.getstat(FBRGS)
+        c.w(esc(0x22, 1, 2, 2, 9, 4, 0, 2), b'over')
+        c.use(0)
+        c.w(xy(0, 9), b'\r\n\n', fg(0), b'more')
+        c.dump()
+        c.use(2)
+        c.w(esc(0x24))                          # DWEnd
+        c.dump(0)
+        c.use(1)
+        c.w(esc(0x24))
+        c.dump(0)
+        # There is room again where it was, and over an unprotected window.
+        c.use(1)
+        c.w(dwset(0, 0, 10, cols, 14, 1, 2), b'\x05\x20again')
+        c.w(esc(0x36, 0))
+        c.use(2)
+        c.w(dwset(0, 5, 8, 9, 5, 1, 3))
+        c.w(dwset(0xFF, 5, 11, 9, 5, 1, 3), b'\x05\x20free to')
+        c.dump(0)
+        c.shut(1, 2)
+    # The first window may go before the others.
+    for name, sty in (('split-first', 6), ('split-first80', 2)):
+        c = new(name, sty, fore=2, back=0, rows=8)
+        c.w(b'first')
+        c.open(1)
+        c.w(dwset(0, 0, 8, 30, 8, 1, 3), b'\x05\x20second')
+        c.use(0)
+        c.w(esc(0x24))
+        c.use(1)
+        c.w(esc(0x21), b' stays')
+        c.dump()
+        c.use(0)
+        c.w(dwset(0xFF, 4, 0, 20, 7, 3, 2), b'\x05\x20back')
+        c.dump()
+        c.shut(1)
+
+    # A known gap when recorded; the test's table says if it is still open.
     c = new('tblink', 2, fore=2, back=0)
     c.w(b'\x1f\x24Blink\x1f\x25 steady')
     c.dump()

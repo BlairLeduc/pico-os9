@@ -67,6 +67,21 @@ typedef struct {
     uint8_t *pixels;        /* pointer into os9_mem backing store     */
 } os9_ascrn_t;
 
+/* A screen, and what the windows on it share (GrfDrv's St.* table). Every window
+ * has one, if only to itself, so there are as many as windows. */
+typedef struct {
+    uint8_t             refs;         /* windows on it                       */
+    uint8_t             rows;
+    uint8_t             border_idx;
+    uint16_t            border_rgb565;
+    bool                border_rgb_custom;
+    uint8_t             coco_pal[16]; /* CoCo 3 6-bit RGB palette values     */
+    uint16_t            ascrn_pal[16];/* RGB565 cache of coco_pal (SS.AScrn) */
+    uint16_t            pal256[256];  /* 256-color RGB565 table (STy 21)     */
+    os9_cfb_screen_t    text;
+    os9_gfx_surface_t   gfx;          /* owns the pixels; windows copy it    */
+} os9_win_screen_t;
+
 /* Per-window state (/term = 0, /w1../w7 = 1..7). */
 typedef struct {
     struct os9_win_mgr *mgr;
@@ -87,14 +102,8 @@ typedef struct {
     /* Color & palette state. */
     uint8_t             fg_idx;       /* 0..15 (or 0..255 in STy 21)         */
     uint8_t             bg_idx;
-    uint8_t             border_idx;
     uint16_t            fg_rgb565;    /* direct color for STy 22             */
     uint16_t            bg_rgb565;
-    uint16_t            border_rgb565;
-    bool                border_rgb_custom;
-    uint8_t             coco_pal[16]; /* CoCo 3 6-bit RGB palette values     */
-    uint16_t            ascrn_pal[16];/* RGB565 cache of coco_pal (SS.AScrn) */
-    uint16_t            pal256[256];  /* 256-color RGB565 table (STy 21)     */
 
     /* Graphics cursor / draw pointer (working-area relative, unscaled). */
     int32_t             dp_x;
@@ -122,7 +131,8 @@ typedef struct {
     uint16_t            gfx_px;       /* gfx text cursor X (pixels, rel)     */
     uint8_t             gfx_cy;       /* gfx text cursor Y (rows, rel)       */
 
-    /* Embedded SCF device + text console + optional graphics surface. */
+    /* Embedded SCF device + this window's view of its screen. */
+    os9_win_screen_t   *scr;
     os9_scf_dev_t       scf;
     os9_console_fb_t    text;
     os9_gfx_surface_t   gfx;
@@ -252,7 +262,13 @@ typedef struct os9_win_mgr {
     os9_mv_dropdown_t   mv_dd;           /* active Multi-Vue pull-down menu     */
 
     os9_win_t           wins[OS9_MAX_WINDOWS];
+    os9_win_screen_t    screens[OS9_MAX_WINDOWS];
     os9_gp_mgr_t        gp;
+
+    /* The window a process has selected (P$SelP), for DWSet's screen type 0.
+     * Without this hook it is the one displayed. */
+    os9_win_t        *(*selected_win)(void *ctx, const os9_proc_t *p);
+    void               *selected_ctx;
 
     /* Optional bell & SS.Tone ($98) audio callbacks. */
     void              (*on_bell)(void *ctx);

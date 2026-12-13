@@ -4,6 +4,30 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Windows that share a screen
+
+2026-12-12, on the host only; **not yet checked on the PicoCalc**. Closes
+another of the gaps in "The window driver compared with real NitrOS-9" below.
+55 cases now match NitrOS-9 3.3.0 byte for byte, and 1 gap is left: text
+windows do not keep the blink attribute.
+
+- `DWSet` types 0 and `$FF` put a window on a screen that is already there:
+  the selected window's, or the one displayed. They used to open another
+  screen of the same type, so a split screen showed one window.
+- A window that would overlap another is error 195, and one off the screen is
+  error 189. Programs that relied on either being allowed will see the error,
+  as on a CoCo 3.
+- The windows of a screen share its palette and border. Either may be selected,
+  and what any of them draws shows at once.
+- Ending a window blanks its area. If it was the one selected, another on the
+  screen is selected, so that the rest stays in view (a CoCo 3 keeps showing
+  it with no window selected).
+- `Alt+F1`-`F4` leave the font of a shared native screen alone.
+
+On EOU 1.0.1 a text screen was split in three by `wcreate`, with a shell in
+two of the parts. `gshell`'s desktop and menu are the same as before, pixel
+for pixel. 26 planted bugs each failed a test.
+
 ## Lines, patterns, fills and coordinates off the window
 
 2026-12-12, on the host, and on the PicoCalc (Plus 2 W, `dev-w`), where it

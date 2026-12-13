@@ -459,7 +459,7 @@ static size_t build_dev_descriptor(const os9_io_t *io, int dev_idx,
                 opts[32] = 0u;
                 opts[33] = win->fg_idx;
                 opts[34] = win->bg_idx;
-                opts[35] = win->border_idx;
+                opts[35] = win->scr->border_idx;
             }
         }
         opts[0] = OS9_DT_SCF;
@@ -1759,9 +1759,20 @@ static void win_scf_on_close_cb(void *ctx) {
     os9_win_on_close((os9_win_t *)ctx);
 }
 
+/* The window P$SelP names: its path's, unless that is not to a window. */
+static os9_win_t *selected_win_cb(void *ctx, const os9_proc_t *p) {
+    os9_io_t *io = (os9_io_t *)ctx;
+    const os9_path_t *pd = (p->sel_path < OS9_PROC_PATHS)
+                               ? get_sys_path(io, p->paths[p->sel_path]) : NULL;
+    const os9_win_t *w = (pd != NULL) ? find_win_for_dev(io, pd->dev_idx) : NULL;
+    return (w != NULL) ? os9_win_get(io->win_mgr, w->win_id) : NULL;
+}
+
 bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm) {
     if (io == NULL || wm == NULL) return false;
-    io->win_mgr = wm;
+    io->win_mgr      = wm;
+    wm->selected_win = selected_win_cb;
+    wm->selected_ctx = io;
 
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
         os9_win_t *w = &wm->wins[i];

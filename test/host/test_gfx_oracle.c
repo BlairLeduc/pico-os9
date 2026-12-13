@@ -53,7 +53,14 @@ static const struct {
     { "textdraw", NULL },
     { "gpscale", NULL },
     { "gpscale-cw", NULL },
-    { "shared", "every window has a screen to itself" },
+    { "shared", NULL },
+    { "split6", NULL },
+    { "split7", NULL },
+    { "split8", NULL },
+    { "split40", NULL },
+    { "split80", NULL },
+    { "split-first", NULL },
+    { "split-first80", NULL },
     { "tblink", "text windows do not keep the blink attribute" },
 };
 
@@ -124,9 +131,9 @@ static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
     size_t n = 0u;
     for (unsigned r = 0; r < w->text.rows; r++) {
         for (unsigned c = 0; c < w->text.cols && n + 2u <= size; c++) {
-            uint8_t a  = w->text.attr[r][c];
-            bool    ul = ((w->text.ul[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
-            out[n++] = w->text.ch[r][c];
+            uint8_t a  = w->scr->text.attr[r][c];
+            bool    ul = ((w->scr->text.ul[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
+            out[n++] = w->scr->text.ch[r][c];
             out[n++] = (uint8_t)((ul ? 0x40u : 0u) | ((a & 7u) << 3) | ((a >> 4) & 7u));
         }
     }
@@ -187,6 +194,12 @@ static unsigned be16(const uint8_t *p) {
     return (unsigned)(p[0] << 8) | p[1];
 }
 
+/* The recorder is one process, which selects only its current window. */
+static os9_win_t *selected_win(void *ctx, const os9_proc_t *p) {
+    (void)p;
+    return *(os9_win_t **)ctx;
+}
+
 /* Replay one recording. Returns how many things differed, or -1 if the file
  * cannot be read. `say` reports each difference. */
 static int replay(const char *name, bool say) {
@@ -216,7 +229,9 @@ static int replay(const char *name, bool say) {
     memset(&proc, 0, sizeof(proc));
     if (load_buffers(os9_win_get(&wm, 7u)) != 0) return -1;
 
-    os9_win_t *w     = os9_win_get(&wm, 1u);
+    os9_win_t *w = os9_win_get(&wm, 1u), *selected = w;
+    wm.selected_win  = selected_win;
+    wm.selected_ctx  = &selected;
     int        bad   = 0;
     unsigned   dumps = 0u, writes = 0u;
     size_t     i     = 5u;
@@ -235,6 +250,7 @@ static int replay(const char *name, bool say) {
             writes++;
             for (unsigned b = 0; b < n && err == OS9_E_OK; b++) {
                 err = os9_win_put_byte(w, &proc, pl[b]);
+                if (b > 0u && pl[b - 1u] == 0x1Bu && pl[b] == 0x21u) selected = w; /* Select */
             }
             break;
         case OP_GETSTT: {

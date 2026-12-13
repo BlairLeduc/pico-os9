@@ -395,7 +395,7 @@ static int test_real_nitros9_m8_suite(void) {
         for (uint8_t r = 0; r < fb->rows; r++) {
             char line[84];
             for (uint8_t c = 0; c < fb->cols && c < 80u; c++) {
-                line[c] = (char)fb->ch[r][c];
+                line[c] = (char)fb->scr->ch[r][c];
             }
             line[fb->cols < 80u ? fb->cols : 80u] = '\0';
             if (strncmp(line, "/h0 ", 4) == 0) row_h0 = (int)r;
