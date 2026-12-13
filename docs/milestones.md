@@ -4,6 +4,32 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Lines, patterns, fills and coordinates off the window
+
+2026-12-12, on the host, and on the PicoCalc (Plus 2 W, `dev-w`), where it
+booted in 1,062 ms and the owner found that `gshell` and Koronis Rift draw
+correctly. The oracle's cases themselves, error 186 and error 189 were checked
+on the host only. Closes three of the gaps in "The window driver compared with
+real NitrOS-9" below.
+47 cases now match NitrOS-9 3.3.0 byte for byte, and 2 gaps are left: windows
+cannot share a screen, and text windows do not keep the blink attribute.
+
+- Sloping lines take `GrfDrv`'s path: one axis a step, with no diagonal gaps.
+- `PSet` patterns are read right on every screen type, start at the working
+  area's corner, and are used by points, lines, boxes, circles, arcs, fills and
+  `PutBlk` as well as bars.
+- Coordinates off the window are error 189 and draw nothing. `GetBlk` and
+  `PutBlk` check theirs too, and scale a block's size as `GrfDrv` does.
+- Found on the way: `FFill` ignored `LSet`, and left part of an intricate area
+  unfilled without saying so; it is now error 186, at the same size as on
+  NitrOS-9. A box drawn under XOR kept its corners. Drawing in a text window
+  returned no error.
+
+NitrOS-9 3.3.0 never finishes some patterned fills that go round a hole (its
+own 4-colour pattern 7, for one). Here they stop. `gshell` draws the same four
+screens as before, pixel for pixel. 17 planted bugs each failed a test, three
+of them only after a case was added with a pattern that does not repeat.
+
 ## The original Rogue stuck at "(Press spacebar)"
 
 2026-12-12, on the host and on the PicoCalc, where the game now works.

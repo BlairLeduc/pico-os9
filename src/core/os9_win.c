@@ -178,15 +178,101 @@ static int32_t to_surf_y(const os9_win_t *w, int32_t vy) {
     return (int32_t)w->gfx.clip_y0 + scale_y(w, vy);
 }
 
-/* A circle's height is half its radius, then scaled as any Y is, on 320-wide
- * screens too and with scaling off (grfdrv.asm L1856). The native modes' pixels
- * are square. */
-static int32_t scale_circle_ry(const os9_win_t *w, int32_t r) {
-    return sty_is_native(w) ? scale_x(w, r) : scale_y(w, r / 2);
+/* A point of the window, scaled: false if it is off it, when nothing may be
+ * drawn and the error is E$ICoord (grfdrv.asm L1DF6). */
+static bool to_surf(const os9_win_t *w, int32_t vx, int32_t vy, int32_t *x, int32_t *y) {
+    int32_t sx = scale_x(w, vx), sy = scale_y(w, vy);
+    *x = (int32_t)w->gfx.clip_x0 + sx;
+    *y = (int32_t)w->gfx.clip_y0 + sy;
+    return sx >= 0 && *x < (int32_t)w->gfx.clip_x1 && sy >= 0 && *y < (int32_t)w->gfx.clip_y1;
+}
+
+/* A radius or an arc's clip line, which may be off the window but not off the
+ * largest screen, either way (grfdrv.asm L1E07). */
+static bool scale_offset(const os9_win_t *w, int32_t vx, int32_t vy, int32_t *x, int32_t *y) {
+    int32_t max_y = (sty_is_native(w) ? (int32_t)OS9_PANEL_H
+                                      : (int32_t)OS9_COCO3_MAX_ROWS * 8) - 1;
+    *x = scale_x(w, vx);
+    *y = scale_y(w, vy);
+    return *x >= -639 && *x <= 639 && *y >= -max_y && *y <= max_y;
 }
 
 static int16_t be_s16(const uint8_t *p) {
     return (int16_t)os9_be16(p);
+}
+
+static const os9_gp_buf_t *pattern(os9_win_t *w) {
+    return (w->pat_grp != 0u && w->pat_buf != 0u)
+        ? os9_gp_find(&w->mgr->gp, w->pat_grp, w->pat_buf) : NULL;
+}
+
+/* What FColor, LSet and PSet have left to draw with. */
+static os9_gfx_pen_t window_pen(os9_win_t *w) {
+    os9_gfx_pen_t pen = { .color = active_fg_color(w), .logic = w->logic, .pat = pattern(w) };
+    return pen;
+}
+
+/* Point, Line, Box and Bar to (vx, vy), and the forms of them that are relative
+ * to the draw pointer or move it. It moves even when the line is refused
+ * (cowin.asm L09BC). */
+static uint8_t draw_to(os9_win_t *w, uint8_t cmd, int32_t vx, int32_t vy) {
+    if (cmd == 0x43u || cmd == 0x45u || cmd == 0x47u || cmd == 0x49u || cmd == 0x4Bu) {
+        vx = (int16_t)(w->dp_x + vx);
+        vy = (int16_t)(w->dp_y + vy);
+    }
+    int32_t from_x = w->dp_x, from_y = w->dp_y;
+    if (cmd == 0x46u || cmd == 0x47u) {
+        w->dp_x = vx;
+        w->dp_y = vy;
+    }
+    if (!w->is_gfx) {
+        /* The end is checked before the window is, against its cells (L1654). */
+        bool on = vx >= 0 && vx < (int32_t)w->cw_w && vy >= 0 && vy < (int32_t)w->cw_h;
+        return (cmd >= 0x44u && !on) ? OS9_E_ICOORD : OS9_E_ILLCMD;
+    }
+
+    int32_t x0, y0, x1, y1;
+    if (!to_surf(w, vx, vy, &x1, &y1)) return OS9_E_ICOORD;
+    os9_gfx_pen_t pen = window_pen(w);
+    if (cmd == 0x42u || cmd == 0x43u) {
+        os9_gfx_put_pixel(&w->gfx, x1, y1, &pen);
+        return OS9_E_OK;
+    }
+    if (!to_surf(w, from_x, from_y, &x0, &y0)) return OS9_E_ICOORD;
+    if (cmd >= 0x4Au)      os9_gfx_bar(&w->gfx, x0, y0, x1, y1, &pen);
+    else if (cmd >= 0x48u) os9_gfx_box(&w->gfx, x0, y0, x1, y1, &pen);
+    else                   os9_gfx_line(&w->gfx, x0, y0, x1, y1, &pen);
+    return OS9_E_OK;
+}
+
+/* FFill, Circle, Ellipse, Arc and the filled two, at the draw pointer. */
+static uint8_t draw_around(os9_win_t *w, uint8_t cmd, const uint8_t *a) {
+    if (!w->is_gfx) return OS9_E_ILLCMD;
+    int32_t xo1 = 0, yo1 = 0, xo2 = 0, yo2 = 0, cx, cy, rx, ry;
+    if (cmd == 0x52u && (!scale_offset(w, be_s16(&a[4]), be_s16(&a[6]), &xo1, &yo1) ||
+                         !scale_offset(w, be_s16(&a[8]), be_s16(&a[10]), &xo2, &yo2))) {
+        return OS9_E_ICOORD;
+    }
+    if (!to_surf(w, w->dp_x, w->dp_y, &cx, &cy)) return OS9_E_ICOORD;
+    os9_gfx_pen_t pen = window_pen(w);
+    if (cmd == 0x4Fu) return os9_gfx_ffill(&w->gfx, cx, cy, &pen);
+
+    if (cmd == 0x50u || cmd == 0x53u) {
+        /* A circle's height is half its radius, then scaled as any Y is, on
+         * 320-wide screens too and with scaling off (grfdrv.asm L1856). The
+         * native modes' pixels are square. */
+        int32_t r = be_s16(&a[0]);
+        if (!scale_offset(w, r, (int32_t)(os9_be16(&a[0]) / 2u), &rx, &ry)) return OS9_E_ICOORD;
+        if (sty_is_native(w)) ry = rx;
+    } else if (!scale_offset(w, be_s16(&a[0]), be_s16(&a[2]), &rx, &ry)) {
+        return OS9_E_ICOORD;
+    }
+    if (cmd == 0x52u) {
+        os9_gfx_arc(&w->gfx, cx, cy, rx, ry, xo1, yo1, xo2, yo2, &pen);
+    } else {
+        os9_gfx_ellipse(&w->gfx, cx, cy, rx, ry, &pen, cmd >= 0x53u);
+    }
+    return OS9_E_OK;
 }
 
 /* Map global mouse (acx, acy) into window surface pixel coordinates.
@@ -590,7 +676,7 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
                     (int32_t)w->gfx.clip_y0 + (int32_t)w->gfx_cy * cell_h,
                     (int32_t)w->gfx.clip_x1 - 1,
                     (int32_t)w->gfx.clip_y0 + (int32_t)(w->gfx_cy + 1u) * cell_h - 1,
-                    active_bg_color(w), OS9_LSET_NONE);
+                    OS9_GFX_PLAIN(active_bg_color(w)));
         break;
     case 0x04u: /* ErEOLine */
         os9_gfx_bar(&w->gfx,
@@ -598,7 +684,7 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
                     (int32_t)w->gfx.clip_y0 + (int32_t)w->gfx_cy * cell_h,
                     (int32_t)w->gfx.clip_x1 - 1,
                     (int32_t)w->gfx.clip_y0 + (int32_t)(w->gfx_cy + 1u) * cell_h - 1,
-                    active_bg_color(w), OS9_LSET_NONE);
+                    OS9_GFX_PLAIN(active_bg_color(w)));
         break;
     case 0x06u: /* CurRgt */
         gfx_advance(w, cell_w);
@@ -629,7 +715,7 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
                         (int32_t)w->gfx.clip_y0 + (int32_t)(w->gfx_cy + 1u) * cell_h,
                         (int32_t)w->gfx.clip_x1 - 1,
                         (int32_t)w->gfx.clip_y1 - 1,
-                        active_bg_color(w), OS9_LSET_NONE);
+                        OS9_GFX_PLAIN(active_bg_color(w)));
         }
         break;
     case 0x0Cu: /* Clear */
@@ -842,7 +928,7 @@ static uint8_t exec_owend(os9_win_t *w) {
         w->gfx.clip_y1 = w->gfx.height;
         (void)os9_gp_putblk(&w->mgr->gp, &w->gfx,
                             ov->save_grp, ov->save_buf,
-                            (int32_t)rx, (int32_t)ry, OS9_LSET_NONE);
+                            (int32_t)rx, (int32_t)ry, NULL, OS9_LSET_NONE);
         os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
     }
     if (ov->saved && !w->is_gfx) {
@@ -1043,20 +1129,26 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     }
     case 0x2Cu: { /* GetBlk: grp, buf, X(2), Y(2), XSz(2), YSz(2) */
         if (!w->is_gfx) return OS9_E_IWDEF;
-        int32_t  x  = to_surf_x(w, be_s16(&a[2]));
-        int32_t  y  = to_surf_y(w, be_s16(&a[4]));
-        int32_t  bw = scale_x(w, (int32_t)os9_be16(&a[6]));
-        int32_t  bh = scale_y(w, (int32_t)os9_be16(&a[8]));
-        if (bw <= 0) bw = (int32_t)os9_be16(&a[6]);
-        if (bh <= 0) bh = (int32_t)os9_be16(&a[8]);
-        return os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
-                             a[0], a[1], x, y, (uint16_t)bw, (uint16_t)bh);
+        if (os9_be16(&a[6]) == 0u || os9_be16(&a[8]) == 0u) return OS9_E_BUFSIZ;
+        int32_t x, y, bx, by;
+        if (!to_surf(w, be_s16(&a[2]), be_s16(&a[4]), &x, &y) ||
+            !to_surf(w, be_s16(&a[6]) - 1, be_s16(&a[8]) - 1, &bx, &by)) {
+            return OS9_E_ICOORD;
+        }
+        return os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx, a[0], a[1], x, y,
+                             (uint16_t)(bx - (int32_t)w->gfx.clip_x0 + 1),
+                             (uint16_t)(by - (int32_t)w->gfx.clip_y0 + 1));
     }
     case 0x2Du: { /* PutBlk: grp, buf, X(2), Y(2) */
         if (!w->is_gfx) return OS9_E_IWDEF;
-        int32_t x = to_surf_x(w, be_s16(&a[2]));
-        int32_t y = to_surf_y(w, be_s16(&a[4]));
-        return os9_gp_putblk(&w->mgr->gp, &w->gfx, a[0], a[1], x, y, w->logic);
+        const os9_gp_buf_t *b = os9_gp_find(&w->mgr->gp, a[0], a[1]);
+        if (b == NULL) return OS9_E_BADBUF;
+        int32_t x, y, bx, by;
+        if (!to_surf(w, be_s16(&a[2]), be_s16(&a[4]), &x, &y) ||
+            !to_surf(w, (int32_t)b->width - 1, (int32_t)b->height - 1, &bx, &by)) {
+            return OS9_E_ICOORD;
+        }
+        return os9_gp_putblk(&w->mgr->gp, &w->gfx, a[0], a[1], x, y, pattern(w), w->logic);
     }
     case 0x2Eu: /* PSet: grp, buf */
         if (a[0] == 0u && a[1] == 0u) {
@@ -1158,157 +1250,31 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         w->dp_y = be_s16(&a[2]);
         return OS9_E_OK;
     case 0x41u: /* RSetDPtr */
-        w->dp_x += be_s16(&a[0]);
-        w->dp_y += be_s16(&a[2]);
+        w->dp_x = (int16_t)(w->dp_x + be_s16(&a[0]));
+        w->dp_y = (int16_t)(w->dp_y + be_s16(&a[2]));
         return OS9_E_OK;
     case 0x42u: /* Point */
-        if (w->is_gfx) {
-            os9_gfx_put_pixel(&w->gfx,
-                              to_surf_x(w, be_s16(&a[0])),
-                              to_surf_y(w, be_s16(&a[2])),
-                              active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
     case 0x43u: /* RPoint */
-        if (w->is_gfx) {
-            os9_gfx_put_pixel(&w->gfx,
-                              to_surf_x(w, w->dp_x + be_s16(&a[0])),
-                              to_surf_y(w, w->dp_y + be_s16(&a[2])),
-                              active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
     case 0x44u: /* Line */
-        if (w->is_gfx) {
-            os9_gfx_line(&w->gfx,
-                         to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                         to_surf_x(w, be_s16(&a[0])), to_surf_y(w, be_s16(&a[2])),
-                         active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
     case 0x45u: /* RLine */
-        if (w->is_gfx) {
-            int32_t nx = w->dp_x + be_s16(&a[0]);
-            int32_t ny = w->dp_y + be_s16(&a[2]);
-            os9_gfx_line(&w->gfx,
-                         to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                         to_surf_x(w, nx), to_surf_y(w, ny),
-                         active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
-    case 0x46u: { /* LineM */
-        int32_t nx = be_s16(&a[0]);
-        int32_t ny = be_s16(&a[2]);
-        if (w->is_gfx) {
-            os9_gfx_line(&w->gfx,
-                         to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                         to_surf_x(w, nx), to_surf_y(w, ny),
-                         active_fg_color(w), w->logic);
-        }
-        w->dp_x = nx;
-        w->dp_y = ny;
-        return OS9_E_OK;
-    }
-    case 0x47u: { /* RLineM */
-        int32_t nx = w->dp_x + be_s16(&a[0]);
-        int32_t ny = w->dp_y + be_s16(&a[2]);
-        if (w->is_gfx) {
-            os9_gfx_line(&w->gfx,
-                         to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                         to_surf_x(w, nx), to_surf_y(w, ny),
-                         active_fg_color(w), w->logic);
-        }
-        w->dp_x = nx;
-        w->dp_y = ny;
-        return OS9_E_OK;
-    }
+    case 0x46u: /* LineM */
+    case 0x47u: /* RLineM */
     case 0x48u: /* Box */
-        if (w->is_gfx) {
-            os9_gfx_box(&w->gfx,
-                        to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                        to_surf_x(w, be_s16(&a[0])), to_surf_y(w, be_s16(&a[2])),
-                        active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
     case 0x49u: /* RBox */
-        if (w->is_gfx) {
-            int32_t nx = w->dp_x + be_s16(&a[0]);
-            int32_t ny = w->dp_y + be_s16(&a[2]);
-            os9_gfx_box(&w->gfx,
-                        to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                        to_surf_x(w, nx), to_surf_y(w, ny),
-                        active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
     case 0x4Au: /* Bar */
-        if (w->is_gfx) {
-            const os9_gp_buf_t *pat = (w->pat_grp != 0u && w->pat_buf != 0u)
-                ? os9_gp_find(&w->mgr->gp, w->pat_grp, w->pat_buf) : NULL;
-            os9_gfx_bar_pat(&w->gfx,
-                            to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                            to_surf_x(w, be_s16(&a[0])), to_surf_y(w, be_s16(&a[2])),
-                            pat, active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
     case 0x4Bu: /* RBar */
-        if (w->is_gfx) {
-            int32_t nx = w->dp_x + be_s16(&a[0]);
-            int32_t ny = w->dp_y + be_s16(&a[2]);
-            const os9_gp_buf_t *pat = (w->pat_grp != 0u && w->pat_buf != 0u)
-                ? os9_gp_find(&w->mgr->gp, w->pat_grp, w->pat_buf) : NULL;
-            os9_gfx_bar_pat(&w->gfx,
-                            to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                            to_surf_x(w, nx), to_surf_y(w, ny),
-                            pat, active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
+        return draw_to(w, cmd, be_s16(&a[0]), be_s16(&a[2]));
     case 0x4Eu: /* PutGC */
         w->gc_x = be_s16(&a[0]);
         w->gc_y = be_s16(&a[2]);
         return OS9_E_OK;
     case 0x4Fu: /* FFill */
-        if (w->is_gfx) {
-            os9_gfx_ffill(&w->gfx,
-                          to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                          active_fg_color(w));
-        }
-        return OS9_E_OK;
     case 0x50u: /* Circle */
-    case 0x53u: /* Filled Circle */
-        if (w->is_gfx) {
-            int32_t r  = (int32_t)os9_be16(&a[0]);
-            int32_t rx = scale_x(w, r);
-            int32_t ry = scale_circle_ry(w, r);
-            os9_gfx_ellipse(&w->gfx,
-                            to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                            rx, ry, active_fg_color(w), w->logic,
-                            (cmd == 0x53u));
-        }
-        return OS9_E_OK;
     case 0x51u: /* Ellipse */
-    case 0x54u: /* Filled Ellipse */
-        if (w->is_gfx) {
-            int32_t rx = scale_x(w, (int32_t)os9_be16(&a[0]));
-            int32_t ry = scale_y(w, (int32_t)os9_be16(&a[2]));
-            os9_gfx_ellipse(&w->gfx,
-                            to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                            rx, ry, active_fg_color(w), w->logic,
-                            (cmd == 0x54u));
-        }
-        return OS9_E_OK;
     case 0x52u: /* Arc: Rx, Ry, Xo1, Yo1, Xo2, Yo2 (12 B BE) */
-        if (w->is_gfx) {
-            int32_t rx  = scale_x(w, (int32_t)os9_be16(&a[0]));
-            int32_t ry  = scale_y(w, (int32_t)os9_be16(&a[2]));
-            int32_t xo1 = scale_x(w, be_s16(&a[4]));
-            int32_t yo1 = scale_y(w, be_s16(&a[6]));
-            int32_t xo2 = scale_x(w, be_s16(&a[8]));
-            int32_t yo2 = scale_y(w, be_s16(&a[10]));
-            os9_gfx_arc(&w->gfx,
-                        to_surf_x(w, w->dp_x), to_surf_y(w, w->dp_y),
-                        rx, ry, xo1, yo1, xo2, yo2,
-                        active_fg_color(w), w->logic);
-        }
-        return OS9_E_OK;
+    case 0x53u: /* Filled Circle */
+    case 0x54u: /* Filled Ellipse */
+        return draw_around(w, cmd, a);
 
     /* ---- PicoCalc Native Extended Escapes ($60..$63) ---- */
     case 0x60u: { /* Pal256: idx, R8, G8, B8 */
@@ -2284,9 +2250,9 @@ static void mv_draw(os9_win_t *w, mv_rect_t r, const mv_draw_t *t, unsigned n) {
         int32_t  x1 = mv_coord(t->x1, r.x0, r.x1, 0);
         int32_t  y1 = mv_coord(t->y1, r.y0, r.y1, extra);
         uint16_t c  = mv_color(w, t->color);
-        if (t->op == MV_BAR)      os9_gfx_bar(&w->gfx, x0, y0, x1, y1, c, OS9_LSET_NONE);
-        else if (t->op == MV_BOX) os9_gfx_box(&w->gfx, x0, y0, x1, y1, c, OS9_LSET_NONE);
-        else                      os9_gfx_line(&w->gfx, x0, y0, x1, y1, c, OS9_LSET_NONE);
+        if (t->op == MV_BAR)      os9_gfx_bar(&w->gfx, x0, y0, x1, y1, OS9_GFX_PLAIN(c));
+        else if (t->op == MV_BOX) os9_gfx_box(&w->gfx, x0, y0, x1, y1, OS9_GFX_PLAIN(c));
+        else                      os9_gfx_line(&w->gfx, x0, y0, x1, y1, OS9_GFX_PLAIN(c));
     }
 }
 
@@ -2309,7 +2275,7 @@ static void mv_put_char(os9_win_t *w, int32_t x, int32_t y, bool gadget, uint8_t
     }
     uint8_t cell = gfx_glyph(w->mgr, 0xC8u, buf, ch, rows);
     if (opaque) {
-        os9_gfx_bar(&w->gfx, x, y, x + 7, y + (int32_t)mv_cell_h(w) - 1, bg, OS9_LSET_NONE);
+        os9_gfx_bar(&w->gfx, x, y, x + 7, y + (int32_t)mv_cell_h(w) - 1, OS9_GFX_PLAIN(bg));
     }
     os9_gfx_draw_glyph(&w->gfx, x, y, rows, cell, GFX_GLYPH_H, fg, bg, false, bold, false);
 }
@@ -2398,7 +2364,7 @@ static void mv_put_gadget(os9_win_t *w, uint8_t buf, int32_t x, int32_t y) {
     };
     const os9_gp_buf_t *b = os9_gp_find(&w->mgr->gp, 0xCEu, buf);
     if (b != NULL && b->bpp == w->gfx.bpp &&
-        os9_gp_putblk(&w->mgr->gp, &w->gfx, 0xCEu, buf, x, y, OS9_LSET_NONE) == OS9_E_OK) {
+        os9_gp_putblk(&w->mgr->gp, &w->gfx, 0xCEu, buf, x, y, NULL, OS9_LSET_NONE) == OS9_E_OK) {
         return;
     }
     if (buf <= 4u) {
@@ -2408,9 +2374,9 @@ static void mv_put_gadget(os9_win_t *w, uint8_t buf, int32_t x, int32_t y) {
     }
     int32_t x1 = x + ((buf == 5u) ? 5 : 7);
     int32_t y1 = y + ((buf == 5u) ? 6 : 4);
-    os9_gfx_bar(&w->gfx, x, y, x1, y1, mv_color(w, MV_C3), OS9_LSET_NONE);
-    os9_gfx_line(&w->gfx, x, y1, x1, y1, mv_color(w, MV_C1), OS9_LSET_NONE);
-    os9_gfx_line(&w->gfx, x1, y, x1, y1, mv_color(w, MV_C1), OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, x, y, x1, y1, OS9_GFX_PLAIN(mv_color(w, MV_C3)));
+    os9_gfx_line(&w->gfx, x, y1, x1, y1, OS9_GFX_PLAIN(mv_color(w, MV_C1)));
+    os9_gfx_line(&w->gfx, x1, y, x1, y1, OS9_GFX_PLAIN(mv_color(w, MV_C1)));
 }
 
 /* SS.SBar: erase and redraw both scroll markers (cowin.asm DfltBar). */
@@ -2527,7 +2493,7 @@ static void mv_dd_draw_title(os9_win_t *w, const os9_mv_dropdown_t *dd, bool ope
     bool      tandy = (dd->menu_id == OS9_MID_TDY);
     uint16_t  fg = mv_color(w, open ? w->mv_fg : w->mv_bg);
     if (open) {
-        os9_gfx_bar(&w->gfx, t.x0, t.y0, t.x1, t.y1, mv_color(w, w->mv_bg), OS9_LSET_NONE);
+        os9_gfx_bar(&w->gfx, t.x0, t.y0, t.x1, t.y1, OS9_GFX_PLAIN(mv_color(w, w->mv_bg)));
     } else {
         MV_DRAW(w, r, k_mv_topbar);
     }
@@ -2551,7 +2517,7 @@ static void mv_dd_redraw(os9_win_mgr_t *mgr) {
                      (int32_t)dd->box_x + (int32_t)dd->box_w - 1,
                      (int32_t)dd->box_y + (int32_t)dd->box_h - 1 };
     mv_clip_t clip = mv_open_clip(w, r);
-    os9_gfx_bar(&w->gfx, r.x0, r.y0, r.x1, r.y1, bg, OS9_LSET_NONE);
+    os9_gfx_bar(&w->gfx, r.x0, r.y0, r.x1, r.y1, OS9_GFX_PLAIN(bg));
     if (w->gfx.width == 640u) MV_DRAW(w, r, k_mv_sbox640);
     else                      MV_DRAW(w, r, k_mv_sbox320);
 
@@ -2564,7 +2530,7 @@ static void mv_dd_redraw(os9_win_mgr_t *mgr) {
         bool    en  = (dd->enabled[i] != 0u);
         bool    sel = en && (i == dd->sel);
         if (sel) {
-            os9_gfx_bar(&w->gfx, in.x0, y, in.x1, y + (int32_t)dd->ch - 1, fg, OS9_LSET_NONE);
+            os9_gfx_bar(&w->gfx, in.x0, y, in.x1, y + (int32_t)dd->ch - 1, OS9_GFX_PLAIN(fg));
         }
         for (size_t k = 0u; dd->items[i][k] != '\0'; k++) {
             mv_put_char(w, in.x0 + (int32_t)k * dd->cw, y, false, (uint8_t)dd->items[i][k],
@@ -2593,7 +2559,7 @@ static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num,
         w->gfx.clip_x1 = w->gfx.width;
         w->gfx.clip_y1 = w->gfx.height;
         (void)os9_gp_putblk(&mgr->gp, &w->gfx, 0xFDu, 1u,
-                            (int32_t)dd->box_x, (int32_t)dd->box_y, OS9_LSET_NONE);
+                            (int32_t)dd->box_x, (int32_t)dd->box_y, NULL, OS9_LSET_NONE);
         w->gfx.clip_x0 = sx0;
         w->gfx.clip_y0 = sy0;
         w->gfx.clip_x1 = sx1;
