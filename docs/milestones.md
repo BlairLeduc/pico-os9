@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## The card, while the screen is redrawn
 
-2026-12-14, on the host only: **not yet checked on the PicoCalc**.
+2026-12-14, on the PicoCalc (Plus 2 W, `dev-w` with the benchmark at boot).
 
 - The owner found that `dir -x -e` scrolls unevenly. Core 1 both redraws the screen and
   reads the card, and looked for a request only between two redraws. While text scrolls
@@ -18,6 +18,16 @@ file keeps the record (`EL §14.3`).
 - `pcalc bench` has a line for it: the wait for a sector of the first disk, with the
   panel idle and with it redrawn all the time. The host tests cannot show this, as it is
   between the two cores.
+
+| Wait for one 256-byte sector, 64 reads | Panel idle | Panel redrawn all the time |
+|---|---|---|
+| before: mean, worst | 748 us, 4,904 us | 28,801 us, 29,570 us |
+| after: mean, worst | 742 us, 4,943 us | 637 us, 5,442 us |
+
+The redraw stayed at 34.3 a second in the part of the benchmark that does not read the
+card, the VM's speeds did not change, and no audio refill was late. The log was clean.
+
+**Not checked:** how `dir -x -e` scrolls now, by eye.
 
 ## Characters `$80` to `$FF`
 
