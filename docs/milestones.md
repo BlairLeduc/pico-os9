@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## Blinking text
 
-2026-12-14, on the host. Not yet seen on the PicoCalc.
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 - `$1F $24` and `$1F $25` now do something in text windows. Blink is kept for each
   character, as underline is: scrolling and inserting and deleting lines move it, what
@@ -20,6 +20,10 @@ file keeps the record (`EL §14.3`).
   do not try is not in it.
 
 Twelve planted bugs each failed a test. Graphics windows ignore blink, as GrfDrv does.
+
+On the PicoCalc it booted in 1,088 ms with nothing wrong in the log. The owner was given
+a list to look at (the rate, the cursor, scrolling, and going to another window and back)
+and reported that it works as expected; the items were not reported one by one.
 
 ## The mouse, against real CoWin
 
