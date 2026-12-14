@@ -646,29 +646,28 @@ static const uint8_t k_glyph_tandy[GFX_GLYPH_H] = {
     0x00u, 0x7Eu, 0x24u, 0x18u, 0x18u, 0x24u, 0x7Eu, 0x00u
 };
 
+/* What is shown for a character the font does not have (grfdrv.asm L0FFA). */
+static void gfx_no_glyph(uint8_t rows[GFX_GLYPH_H]) {
+    memset(rows, 0, GFX_GLYPH_H);
+    rows[6] = 0x10u;
+}
+
 /* Fetch the MSB-aligned 8-line glyph for `ch`. Fonts merged by the user
  * (SYS/stdfonts) win; otherwise the built-in PicoCalc fonts are cropped. */
 static uint8_t gfx_glyph(const os9_win_mgr_t *mgr, uint8_t grp, uint8_t buf,
                          uint8_t ch, uint8_t rows[GFX_GLYPH_H]) {
     const os9_gp_buf_t *b = gfx_find_font(mgr, grp, buf);
-    /* grfdrv.asm txt.fixa: 224-glyph fonts map $E0-$FF to 0-31; 128-glyph
-     * fonts fold $A0-$BF and $C0-$FF onto glyphs 0-25, else '.'. */
-    if (b != NULL && b->data_bytes == 0x700u) {
+    if (b != NULL && b->data_bytes == 0x700u) { /* 224 characters (grfdrv.asm txt.fixa) */
         if (ch >= 0xE0u) ch = (uint8_t)(ch - 0xE0u);
-    } else if (ch >= 0xC0u) {
-        uint8_t v = (uint8_t)((ch & 0xDFu) - 0xC1u);
-        ch = (v <= 0x19u) ? v : (uint8_t)'.';
-    } else if (ch >= 0x80u) {
-        uint8_t v = (uint8_t)((ch & 0xEFu) - 0x90u);
-        ch = (v < 0x1Au) ? v : (uint8_t)'.';
+    } else {
+        ch = os9_cfb_high_char(ch);
     }
     if (b != NULL) {
         uint32_t off = (uint32_t)ch * GFX_GLYPH_H;
         if (off + GFX_GLYPH_H <= b->data_bytes) {
             memcpy(rows, &b->data[off], GFX_GLYPH_H);
         } else {
-            memset(rows, 0, GFX_GLYPH_H);
-            rows[3] = 0x10u; /* missing glyph: centered dot (L0FFA) */
+            gfx_no_glyph(rows);
         }
         return (uint8_t)b->width;
     }
@@ -689,6 +688,8 @@ static uint8_t gfx_glyph(const os9_win_mgr_t *mgr, uint8_t grp, uint8_t buf,
         if (g[8] != 0u) { /* keep the bottom stroke of descenders */
             rows[7] = (uint8_t)(g[8] << shift);
         }
+    } else {
+        gfx_no_glyph(rows);
     }
     return f->width;
 }
@@ -760,20 +761,28 @@ static void gfx_advance(os9_win_t *w, uint8_t cell_w) {
     }
 }
 
-/* PropSw: flush the glyph left and return its width + 1 px (grfdrv.asm L106D). */
-static uint8_t gfx_make_prop(uint8_t rows[GFX_GLYPH_H], uint8_t cell_w) {
+/* PropSw: flush the glyph left and return its width, with a blank column after it
+ * (grfdrv.asm L106D). One with a blank column in the middle ends there. */
+static uint8_t gfx_make_prop(uint8_t rows[GFX_GLYPH_H], uint8_t cell_w, bool bold) {
     uint8_t merged = 0u;
-    for (unsigned r = 0u; r < GFX_GLYPH_H; r++) merged |= rows[r];
+    for (unsigned r = 0u; r < GFX_GLYPH_H; r++) {
+        merged |= rows[r];
+        if (bold) rows[r] |= (uint8_t)(rows[r] >> 1); /* before it moves, not counted */
+    }
     if (merged == 0u) return (uint8_t)(cell_w / 2u);
     uint8_t lead = 0u;
     while ((merged & 0x80u) == 0u) {
         merged = (uint8_t)(merged << 1);
         lead++;
     }
+    if (lead > 6u) lead = 6u; /* it has no more shifts than that (L10C9) */
     for (unsigned r = 0u; r < GFX_GLYPH_H; r++) rows[r] = (uint8_t)(rows[r] << lead);
-    uint8_t span = 8u;
-    while (span > 1u && (merged & (uint8_t)(0x80u >> (span - 1u))) == 0u) span--;
-    return (span < 8u) ? (uint8_t)(span + 1u) : 8u;
+    uint8_t span = 0u;
+    while ((merged & 0x80u) != 0u) {
+        merged = (uint8_t)(merged << 1);
+        span++;
+    }
+    return (uint8_t)(span + 1u);
 }
 
 static void gfx_put_printable(os9_win_t *w, uint8_t ch) {
@@ -787,6 +796,8 @@ static void gfx_put_printable(os9_win_t *w, uint8_t ch) {
 
     if (gfx_is_native(w)) {
         const os9_font_t *f = gfx_native_font(w);
+        ch = os9_cfb_high_char(ch);
+        if (ch >= f->count) ch = '.';
         os9_gfx_draw_char(&w->gfx, px, py, f, ch, fg, bg,
                           w->tchar_opaque, w->bold, w->text.underline);
         gfx_advance(w, f->width);
@@ -797,10 +808,10 @@ static void gfx_put_printable(os9_win_t *w, uint8_t ch) {
     gfx_active_font_id(w, &grp, &buf);
     uint8_t cell_w = gfx_glyph(w->mgr, grp, buf, ch, rows);
     if (w->prop) {
-        cell_w = gfx_make_prop(rows, cell_w);
+        cell_w = gfx_make_prop(rows, cell_w, w->bold);
     }
     os9_gfx_draw_glyph(&w->gfx, px, py, rows, cell_w, GFX_GLYPH_H, fg, bg,
-                       w->tchar_opaque, w->bold, w->text.underline);
+                       w->tchar_opaque, w->bold && !w->prop, w->text.underline);
     gfx_advance(w, cell_w);
 }
 

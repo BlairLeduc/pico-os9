@@ -97,6 +97,11 @@ void os9_cfb_mark_all_dirty(os9_console_fb_t *fb);
 uint32_t os9_cfb_set_blink_off(os9_cfb_screen_t *scr, bool off);
 void os9_cfb_ctrl(os9_console_fb_t *fb, uint8_t ch);
 void os9_cfb_ctrl_1f(os9_console_fb_t *fb, uint8_t sub);
+/* Which of a font's characters GrfDrv shows for a byte from $80 up (grfdrv.asm
+ * NormRMap): mostly the international ones, which are 0-25 of it, or a full stop.
+ * The codes from $F0 up that it makes of $80-$9F are past the end of a font. */
+uint8_t os9_cfb_high_char(uint8_t ch);
+
 void os9_cfb_put_printable(os9_console_fb_t *fb, uint8_t ch);
 
 /* Plain C / diagnostic text helpers (\n resets col to 0, \b erases). */

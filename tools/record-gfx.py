@@ -698,6 +698,46 @@ def cases():
         c.w(b'\x1b\x21')
         c.dump()
         c.shut(1)
+    # Every character from $20 to $FF: in text, in each size of 128-character font, where
+    # none is loaded, in a font of 224, and one to a write as well as many.
+    every = bytes(range(0x20, 0x100))
+    for name, sty in (('chars40', 1), ('chars80', 2)):
+        c = new(name, sty, fore=2, back=0)
+        c.w(every)
+        c.dump()
+        c.w(xy(0, 12), b'\x1f\x22')
+        for ch in every:
+            c.w(bytes([ch]))
+        c.dump()
+    # Characters up to all 8 wide, starting in any column, and with a gap in them.
+    big = b''.join(bytes(b & (0xFF, 0x7E, 0x3F, 0x1B, 0x66, 0x01, 0)[i % 7] for b in
+                         [i, 255 - i] + [0x81 ^ (i >> j) for j in range(6)]) for i in range(224))
+    c = new('gchars', 6, fore=2, back=0)
+    c.w(every, b'\r\n', esc(0x3A, 0xC8, 2), every, b'\r\n', esc(0x3A, 0xC8, 3))
+    # That font has 13 in a buffer rounded up to 16: the last 3 are whatever was there.
+    c.w(bytes(ch for ch in every if ch & 0xDF not in (0xCE, 0xCF, 0xD0)))
+    c.dump()
+    c.w(CLS, esc(0x3A, 0xC8, 1))
+    for ch in every:
+        c.w(bytes([ch]))
+    c.w(b'\r\n', esc(0x3D, 1), esc(0x3F, 1), every, esc(0x3D, 0), b'\r\n', every, esc(0x3F, 0))
+    c.dump()
+    # Short lines, as GrfDrv runs a wide character over the edge of the screen on to the
+    # next line of pixels, when the one before was narrow enough to stay on this one.
+    def short(chars):
+        return [chars[i:i + 30] + b'\r\n' for i in range(0, len(chars), 30)]
+    c = new('gchars-224', 6, fore=2, back=0)
+    c.w(esc(0x2B, 9, 1, 5, w16(8, 8, len(big))))
+    for i in range(0, len(big), 128):
+        c.w(big[i:i + 128])
+    c.w(esc(0x3A, 9, 1), every)
+    for ch in every:
+        c.w(bytes([ch]))
+    c.w(b'\r\n', esc(0x3F, 1), *short(every), esc(0x3F, 0))
+    c.dump()
+    c.w(CLS, esc(0x3F, 1), esc(0x3D, 1), b'\x1f\x22', *short(every), b'\x1f\x23', *short(every[::-1]))
+    c.w(esc(0x3F, 0), esc(0x3D, 0), esc(0x3A, 0xC8, 1), esc(0x2A, 9, 1))
+    c.dump()
     for c in out:
         c.use(0)
         c.w(b'\x1b\x24')                        # DWEnd

@@ -73,6 +73,10 @@ static const struct {
     { "tblink", NULL },
     { "tblink40", NULL },
     { "tblink80", NULL },
+    { "chars40", NULL },
+    { "chars80", NULL },
+    { "gchars", NULL },
+    { "gchars-224", NULL },
     { "tcursor40", NULL },
     { "tcursor80", NULL },
     { "gcursor5", NULL },
@@ -142,6 +146,12 @@ static int load_buffers(os9_win_t *w) {
 
 /* ---- Replay ------------------------------------------------------------ */
 
+/* The GIME's code for a character: these three are not where ASCII has them. */
+static uint8_t gime_char(uint8_t ch) {
+    if (ch == 0x7Fu) return 0xFFu; /* never stored: it would show as nothing */
+    return (ch == '^') ? 0x60u : (ch == '_') ? 0x7Fu : (ch == '`') ? 0x27u : ch;
+}
+
 /* The window's screen as a CoCo 3 holds it: packed pixels with the pointer and
  * the text cursor in them, which pico-os9 puts on only as it displays them, or a character and
  * a GIME attribute (blink, underline, 3 bits each of colour) for each cell. */
@@ -177,7 +187,7 @@ static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
         for (unsigned c = 0; c < w->text.cols && n + 2u <= size; c++) {
             uint8_t a  = w->scr->text.attr[r][c];
             bool    ul = ((w->scr->text.ul[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
-            out[n++] = w->scr->text.ch[r][c];
+            out[n++] = gime_char(w->scr->text.ch[r][c]);
             bool    bl = ((w->scr->text.bl[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
             if (here && on->text.cursor_on && r == on->text.cy && c == on->text.cx) {
                 a = (uint8_t)((a >> 4) | (a << 4));
@@ -344,6 +354,7 @@ static int replay(const char *name, bool say) {
             i += 2u + packed;
             size_t   have = screen_bytes(w, got, size);
             size_t   diff = 0u, first = 0u;
+            for (size_t b = 0; !w->is_gfx && b < size; b += 2u) want[b] &= 0x7Fu;
             for (size_t b = 0; b < size; b++) {
                 if (b >= have || want[b] != got[b]) {
                     if (diff++ == 0u) first = b;

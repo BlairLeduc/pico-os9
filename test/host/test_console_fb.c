@@ -18,7 +18,47 @@ static void put_os9_str(os9_console_fb_t *fb, const char *s) {
     }
 }
 
+/* Each font's own drawings of the international characters, which are the GIME's 0-31:
+ * all there, all different, and with the column between characters kept clear. */
+static int test_international(void) {
+    static const os9_font_t *const k_fonts[] = { &os9_font_4x10, &os9_font_5x10, &os9_font_6x10,
+                                                 &os9_font_8x10 };
+    for (unsigned f = 0; f < 4u; f++) {
+        const os9_font_t *font = k_fonts[f];
+        for (unsigned a = 0; a < 32u; a++) {
+            const uint8_t *g = &font->glyphs[a * font->height];
+            uint8_t        ink = 0u;
+            for (unsigned y = 0; y < font->height; y++) ink |= g[y];
+            CHECK(ink != 0u && (ink >> font->width) == 0u, "%ux10 $%02X", font->width, a);
+            for (unsigned b = 0; b < a; b++) {
+                CHECK(memcmp(g, &font->glyphs[b * font->height], font->height) != 0,
+                      "%ux10 $%02X is as $%02X", font->width, a, b);
+            }
+        }
+    }
+
+    /* "E acute" of GrfDrv's $C3 on the panel, beside a plain "e". */
+    os9_console_fb_t fb;
+    static os9_cfb_screen_t screen;
+    uint16_t line[OS9_PANEL_W];
+    os9_cfb_init(&fb, &screen, &os9_font_8x10);
+    os9_cfb_put_os9(&fb, 0xC3u);
+    os9_cfb_put_os9(&fb, 'e');
+    os9_cfb_put_os9(&fb, '`');
+    fb.cursor_on = false;
+    unsigned same = 0u, accent = 0u;
+    for (uint8_t y = 0; y < 10u; y++) {
+        os9_cfb_render_scanline(&fb, 0u, y, line);
+        if (memcmp(&line[0], &line[8], 8u * sizeof(line[0])) == 0) same++;
+        for (unsigned x = 0; x < 8u; x++) accent += y < 2u && line[x] != line[15];
+    }
+    CHECK(same == 8u && accent == 2u, "e acute: %u lines as e, %u pixels of accent", same, accent);
+    CHECK(screen.ch[0][2] == '`', "a grave accent is kept, where the GIME has none");
+    return 0;
+}
+
 int main(void) {
+    if (test_international() != 0) return 1;
     os9_console_fb_t fb;
     static os9_cfb_screen_t screen;
 

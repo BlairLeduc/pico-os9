@@ -354,7 +354,21 @@ static void linefeed_keep_x(os9_console_fb_t *fb) {
     mark_row(fb, fb->cy);
 }
 
+uint8_t os9_cfb_high_char(uint8_t ch) {
+    if (ch < 0x80u) return ch;
+    if (ch >= 0xC0u) {
+        uint8_t v = (uint8_t)((ch & 0xDFu) - 0xC1u);
+        return (v <= 0x19u) ? v : (uint8_t)'.';
+    }
+    uint8_t v = (uint8_t)((ch & 0xEFu) - 0x90u);
+    return (v >= 0x1Au) ? v : (uint8_t)'.';
+}
+
 void os9_cfb_put_printable(os9_console_fb_t *fb, uint8_t uc) {
+    /* The GIME looks at 7 bits of a character, and its last is an underscore. The one
+     * it lacks, a grave accent, NitrOS-9 shows as an apostrophe and we do not. */
+    uc = os9_cfb_high_char(uc) & 0x7Fu;
+    if (uc == 0x7Fu) uc = '_';
     if (fb->cy < fb->rows && fb->cx < fb->cols) {
         fb->scr->ch[fb->cy][fb->cx]   = uc;
         fb->scr->attr[fb->cy][fb->cx] = current_attr(fb);
