@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## The text cursor, as NitrOS-9 shows it
 
-2026-12-14, on the host. Not yet checked on the PicoCalc.
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w` at `91f68a4`).
 
 - Graphics windows now show a text cursor: the font's cell at the cursor's position with
   every pixel turned over (`design.md` §8 #26). Only the window displayed has one.
@@ -23,6 +23,11 @@ file keeps the record (`EL §14.3`).
   cursors back before it reads the screen.
 
 Eighteen planted bugs each failed a test.
+
+On the PicoCalc it booted in 1,085 ms with nothing wrong in the log, and the owner
+reported that the cursor works as expected in a text window and in a graphics window.
+Deleting back through a wrapped line, `gshell` and Koronis Rift were on the list to look
+at and were not reported on.
 
 **Differs on purpose:** a cursor that reaches past the right edge of the screen, as
 proportional text can make one, is cut off there; GrfDrv's goes on at the left edge, a
