@@ -32,6 +32,8 @@ typedef struct {
     uint8_t  ch[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS];
     uint8_t  attr[OS9_TEXT_MAX_ROWS][OS9_TEXT_MAX_COLS]; /* low nibble fg, high bg */
     uint8_t  ul[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* underline bits */
+    uint8_t  bl[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* blink bits */
+    bool     blink_off;     /* blinking characters are drawn in their background */
 } os9_cfb_screen_t;
 
 /* One window's view of a screen: its working area, cursor and colours. */
@@ -80,8 +82,8 @@ void os9_cfb_set_color(os9_console_fb_t *fb, uint8_t fg, uint8_t bg);
 void os9_cfb_goto(os9_console_fb_t *fb, uint8_t col, uint8_t row);
 void os9_cfb_insert_line(os9_console_fb_t *fb);
 void os9_cfb_delete_line(os9_console_fb_t *fb);
-/* Copy `w` x `h` cells at (x, y) out, and back: character, attribute and
- * underline, os9_cfb_rect_bytes() of them. Cells off the screen are skipped on
+/* Copy `w` x `h` cells at (x, y) out, and back: character, colours, and underline
+ * and blink, os9_cfb_rect_bytes() of them. Cells off the screen are skipped on
  * the way back, as it may have lost a row since to the status bar. */
 static inline uint32_t os9_cfb_rect_bytes(uint8_t w, uint8_t h) {
     return 3u * (uint32_t)w * h;
@@ -91,6 +93,8 @@ void os9_cfb_save_rect(const os9_console_fb_t *fb, uint8_t x, uint8_t y,
 void os9_cfb_restore_rect(os9_console_fb_t *fb, uint8_t x, uint8_t y,
                           uint8_t w, uint8_t h, const uint8_t *in);
 void os9_cfb_mark_all_dirty(os9_console_fb_t *fb);
+/* Show or hide the screen's blinking characters. Returns the rows that changes. */
+uint32_t os9_cfb_set_blink_off(os9_cfb_screen_t *scr, bool off);
 void os9_cfb_ctrl(os9_console_fb_t *fb, uint8_t ch);
 void os9_cfb_ctrl_1f(os9_console_fb_t *fb, uint8_t sub);
 void os9_cfb_put_printable(os9_console_fb_t *fb, uint8_t ch);

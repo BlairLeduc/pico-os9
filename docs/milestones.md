@@ -4,6 +4,27 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Blinking text
+
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+- `$1F $24` and `$1F $25` now do something in text windows. Blink is kept for each
+  character, as underline is: scrolling and inserting and deleting lines move it, what
+  is erased loses it, and an overlay starts with it and gives back what it covered.
+- The display hides such characters, underline and all, for 146.5 ms in every 293. That
+  is NitrOS-9's rate (`design.md` §8 #25). All windows blink together, the cursor stays
+  in sight on a hidden character, and only the rows that hold blinking text are drawn
+  again.
+- Two new recordings, `tblink40` and `tblink80`, cover the above. All 67 cases now
+  match and the table in `test_gfx_oracle.c` has no known gap left. What the recordings
+  do not try is not in it.
+
+Twelve planted bugs each failed a test. Graphics windows ignore blink, as GrfDrv does.
+
+On the PicoCalc it booted in 1,088 ms with nothing wrong in the log. The owner was given
+a list to look at (the rate, the cursor, scrolling, and going to another window and back)
+and reported that it works as expected; the items were not reported one by one.
+
 ## The mouse, against real CoWin
 
 2026-12-13, on the host. Tests and documents only: pico-os9 already did as NitrOS-9 does.

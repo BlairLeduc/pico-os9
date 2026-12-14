@@ -70,7 +70,9 @@ static const struct {
     { "follow6", NULL },
     { "click5", NULL },
     { "click6", NULL },
-    { "tblink", "text windows do not keep the blink attribute" },
+    { "tblink", NULL },
+    { "tblink40", NULL },
+    { "tblink80", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
@@ -154,7 +156,8 @@ static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
             uint8_t a  = w->scr->text.attr[r][c];
             bool    ul = ((w->scr->text.ul[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
             out[n++] = w->scr->text.ch[r][c];
-            out[n++] = (uint8_t)((ul ? 0x40u : 0u) | ((a & 7u) << 3) | ((a >> 4) & 7u));
+            bool    bl = ((w->scr->text.bl[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
+            out[n++] = (uint8_t)((bl ? 0x80u : 0u) | (ul ? 0x40u : 0u) | ((a & 7u) << 3) | ((a >> 4) & 7u));
         }
     }
     return n;

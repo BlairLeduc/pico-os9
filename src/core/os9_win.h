@@ -47,7 +47,7 @@ typedef struct {
     uint8_t       pat_grp, pat_buf;
     uint8_t       gc_grp, gc_buf;
     uint8_t       logic;
-    bool          scale_on, tchar_opaque, bold, prop, reverse, underline;
+    bool          scale_on, tchar_opaque, bold, prop, reverse, underline, blink;
     int32_t       dp_x, dp_y;
     uint8_t       save_grp;
     uint8_t       save_buf;
@@ -254,6 +254,8 @@ typedef struct os9_win_mgr {
     volatile bool       panel_dirty;     /* full panel redraw requested         */
     volatile bool       status_dirty;    /* status bar 10px band needs redraw   */
 
+    bool                blink_off;       /* blinking text is in its hidden half */
+
     uint8_t             monitor_type;    /* SS.Montr: 0=CMP, 1=RGB, 2=Mono      */
     uint8_t             default_pal[16]; /* SS.DfPal 16-byte CoCo 3 defaults    */
 
@@ -381,6 +383,10 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
                                    const os9_win_status_info_t *status,
                                    uint16_t panel_y,
                                    uint16_t out[OS9_PANEL_W]);
+
+/* Tell the display the time, for blinking text: it changes on the next
+ * os9_win_consume_dirty(), from which the caller draws the rows that did. */
+void os9_win_blink_tick(os9_win_mgr_t *mgr, uint64_t now_us);
 
 /* Atomically snapshot and clear dirty state for the foreground window.
  * Sets `*out_full` if the entire panel needs redraw, `*out_status` if the

@@ -51,6 +51,7 @@
 #define OS9_FFILL_SPANS       20000u  /* spans a patterned fill may paint      */
 #define OS9_TEXT_MAX_COLS     80u
 #define OS9_TEXT_MAX_ROWS     32u
+#define OS9_BLINK_US          146500u /* half a blink: GIME timer $0900, in lines */
 
 /* ---- Inter-core rings (power of two; design.md §3.3, §3.4) ------------ */
 
