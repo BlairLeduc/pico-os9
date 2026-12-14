@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## Characters `$80` to `$FF`
 
-2026-12-14, on the host. Not yet checked on the PicoCalc.
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w` at `4e03ea1`).
 
 - Every byte from `$20` to `$FF` now shows what NitrOS-9 shows (`design.md` §8 #27): the
   international characters for `$C1`-`$DA`, `$E1`-`$FA`, `$AA`-`$AF` and `$BA`-`$BF`, and a
@@ -20,7 +20,9 @@ file keeps the record (`EL §14.3`).
   before a character is moved left, not after.
 - Four new recordings; all 82 cases match.
 
-Fifteen planted bugs each failed a test.
+Fifteen planted bugs each failed a test. On the PicoCalc it booted in 1,085 ms with
+nothing wrong in the log, and the owner found that the characters look great for a
+320-pixel display.
 
 **Differs on purpose:** a grave accent stays one in text windows. NitrOS-9 shows an
 apostrophe, as the GIME has no grave accent. A wide proportional character at the right
