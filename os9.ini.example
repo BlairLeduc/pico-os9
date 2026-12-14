@@ -34,6 +34,11 @@ console_sty = 64
 # 10 px bottom status bar: on or off (toggle at runtime with Alt+S / Alt+F5).
 status_bar = on
 
+# How 640-wide graphics and 80-column text are fitted to the 320-pixel panel (change it
+# at runtime with Alt+V): subpixel, which uses the panel's red, green and blue stripes and
+# draws 80 columns in an 8x10 font, or averaged, which draws them in a 4x10 one.
+view = subpixel
+
 # Carrier SPI PSRAM RAM disk (/r0, 8 MB):
 #   preserve  - keep existing valid RBF filesystem across soft reboot (default)
 #   format    - always format a blank /r0 on boot

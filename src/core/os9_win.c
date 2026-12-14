@@ -3179,6 +3179,7 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
     mgr->default_sty  = os9_sty_lookup(default_sty) ? default_sty : OS9_STY_PC_64X32;
     mgr->active_win   = 0u;
     mgr->status_bar   = false;
+    mgr->subpixel     = false;
     mgr->panel_dirty  = true;
     mgr->status_dirty = true;
     mgr->monitor_type = 1u; /* RGB */
@@ -3310,6 +3311,14 @@ static void fit_rows(uint8_t *y, uint8_t *h, uint8_t old, uint8_t rows) {
     }
     if (*y >= rows) *y = (uint8_t)(rows - 1u);
     if ((unsigned)*y + *h > rows) *h = (uint8_t)(rows - *y);
+}
+
+void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled) {
+    if (mgr == NULL || mgr->subpixel == enabled) return;
+    mgr_lock(mgr);
+    mgr->subpixel    = enabled;
+    mgr->panel_dirty = true;
+    mgr_unlock(mgr);
 }
 
 void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
@@ -3849,14 +3858,30 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
     if (w->ascrn_active > 0u && w->ascrn_active <= OS9_MAX_ASCRNS &&
         w->ascrns[w->ascrn_active - 1u].in_use) {
         const os9_ascrn_t *sc = &w->ascrns[w->ascrn_active - 1u];
-        os9_gfx_render_ascrn_scanline(sc->type, sc->pixels, w->scr->ascrn_pal,
-                                      0x0000u, ascrn_y_offset(mgr),
-                                      panel_y, out);
+        uint16_t y0  = ascrn_y_offset(mgr);
+        uint8_t  bpp = (sc->type == OS9_ASCRN_640_2) ? 1u : (sc->type == OS9_ASCRN_640_4) ? 2u : 0u;
+        if (mgr->subpixel && bpp != 0u && sc->pixels != NULL && panel_y >= y0 && panel_y < y0 + 192u) {
+            os9_gfx_widen(sc->pixels + (size_t)(panel_y - y0) * 80u * bpp, bpp, mgr->wide);
+            os9_gfx_subpixel_row(mgr->wide, w->scr->ascrn_pal, out);
+        } else {
+            os9_gfx_render_ascrn_scanline(sc->type, sc->pixels, w->scr->ascrn_pal,
+                                          0x0000u, y0, panel_y, out);
+        }
     } else if (!w->defined) {
         for (unsigned x = 0; x < OS9_PANEL_W; x++) out[x] = bdr;
     } else if (w->is_gfx) {
-        os9_gfx_render_scanline(&w->gfx, w->scr->text.palette, w->scr->pal256,
-                                bdr, panel_y, out);
+        os9_gfx_pointer_t ptr;
+        os9_gfx_cursor_t  cur;
+        bool has_ptr = os9_win_pointer(mgr, &ptr), has_cur = os9_win_gfx_cursor(mgr, &cur);
+        if (mgr->subpixel && os9_gfx_wide_line(&w->gfx, has_cur ? &cur : NULL, has_ptr ? &ptr : NULL,
+                                               panel_y, mgr->wide)) {
+            os9_gfx_subpixel_row(mgr->wide, w->scr->text.palette, out);
+        } else {
+            os9_gfx_render_scanline(&w->gfx, w->scr->text.palette, w->scr->pal256,
+                                    bdr, panel_y, out);
+            os9_gfx_render_marks(&w->gfx, has_cur ? &cur : NULL, has_ptr ? &ptr : NULL,
+                                 w->scr->text.palette, w->scr->pal256, panel_y, out);
+        }
     } else {
         const os9_console_fb_t *t = (mgr->frozen && mgr->frozen_win == w->win_id) ? &mgr->frozen_text
                                                                                  : &w->text;
@@ -3872,15 +3897,12 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
             uint16_t ty  = (uint16_t)(panel_y - y_off);
             uint8_t  row = (uint8_t)(ty / gh);
             uint8_t  yin = (uint8_t)(ty % gh);
-            os9_cfb_render_scanline(t, row, yin, out);
+            if (mgr->subpixel && os9_cfb_wide_line(t, row, yin, mgr->wide)) {
+                os9_gfx_subpixel_row(mgr->wide, w->scr->text.palette, out);
+            } else {
+                os9_cfb_render_scanline(t, row, yin, out);
+            }
         }
-    }
-    os9_gfx_pointer_t ptr;
-    os9_gfx_cursor_t  cur;
-    bool has_ptr = os9_win_pointer(mgr, &ptr), has_cur = os9_win_gfx_cursor(mgr, &cur);
-    if (has_ptr || has_cur) {
-        os9_gfx_render_marks(&w->gfx, has_cur ? &cur : NULL, has_ptr ? &ptr : NULL,
-                             w->scr->text.palette, w->scr->pal256, panel_y, out);
     }
     mgr_unlock(mgr);
 }

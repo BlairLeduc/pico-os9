@@ -4,6 +4,28 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The sub-pixel view
+
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+- `Alt+V` changes how what is 640 wide is brought to the panel's 320 pixels: by the
+  panel's red, green and blue stripes, with pico-coco3's filter (`design.md` §6.1), or
+  averaged, as before. By sub-pixel is the default, as the owner chose. `view` in `os9.ini` keeps the choice, and
+  `pcalc save` writes it.
+- It covers graphics types 5 and 7, the 640-wide screens a program maps, and 80-column
+  text. The text is in the 8x10 font by sub-pixel, twice the detail of the 4x10 one. In
+  a picture made from the stripes its uprights were faint at one pixel of 640, so they
+  are drawn two wide.
+- The graphics pointer, the cursor, underline and blink are in the line before it is
+  filtered. What is 320 wide is drawn as before.
+
+Sixteen planted bugs each failed a test. The heartbeat in the boot log now gives the
+longest redraw of the panel since the last one (`lcd=`), to measure what this costs.
+
+On the PicoCalc the owner found Rogue completely playable, and scrolling 80-column text
+good once the faults in the entry below were put right. **Not checked:** what the view adds to a
+redraw, and the PicoCalc with it on from the start.
+
 ## Even scrolling, and a large disk image read quickly
 
 2026-12-14, on the PicoCalc (Plus 2 W, `dev-w` with the benchmark at boot), with a 134 MB

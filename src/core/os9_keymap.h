@@ -81,6 +81,7 @@ typedef enum {
     OS9_HOTKEY_MODE_64,        /* Alt+F3: 64x32 (5x10 default)                */
     OS9_HOTKEY_MODE_80,        /* Alt+F4: 80x32 (4x10)                        */
     OS9_HOTKEY_STATUS_BAR,     /* Alt+S / Alt+F5: toggle 10 px status bar     */
+    OS9_HOTKEY_VIEW,           /* Alt+V: 640 wide by sub-pixel, or averaged   */
     OS9_HOTKEY_BKL_UP,         /* Alt+Up: increase LCD backlight              */
     OS9_HOTKEY_BKL_DOWN,       /* Alt+Down: decrease LCD backlight            */
     OS9_HOTKEY_REBOOT,         /* Ctrl+Alt+Del: clean soft reboot             */

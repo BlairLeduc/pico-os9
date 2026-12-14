@@ -640,6 +640,36 @@ void os9_cfb_put_os9(os9_console_fb_t *fb, uint8_t ch) {
     }
 }
 
+/* One line of a cell in `font`, and the colours of its set and clear pixels. */
+static uint8_t cell_line(const os9_console_fb_t *fb, const os9_font_t *font, uint8_t row,
+                         uint8_t c, uint8_t y, uint8_t *fg, uint8_t *bg) {
+    uint8_t ch = fb->scr->ch[row][c], a = fb->scr->attr[row][c];
+    /* The cursor is the whole cell, its colours changed over (grfdrv.asm L158B). */
+    if (fb->cursor_on && row == fb->cy && c == fb->cx) {
+        a = (uint8_t)((a >> 4) | (a << 4));
+    }
+    *bg = a >> 4;
+    /* The underline goes too, but not the cursor, which is in the background. */
+    *fg = (fb->scr->blink_off && get_bit(fb->scr->bl[row], c)) ? *bg : (a & 0x0Fu);
+    if (y == font->height - 2u && get_bit(fb->scr->ul[row], c)) return 0xFFu;
+    return (ch < font->count) ? font->glyphs[(unsigned)ch * font->height + y] : 0u;
+}
+
+bool os9_cfb_wide_line(const os9_console_fb_t *fb, uint8_t row, uint8_t y_in_row,
+                       uint8_t wide[OS9_WIDE_W]) {
+    const os9_font_t *font = &os9_font_8x10;
+    if (fb->cols * font->width != OS9_WIDE_W || row >= fb->rows || y_in_row >= font->height ||
+        fb->font->height != font->height) {
+        return false;
+    }
+    for (uint8_t c = 0; c < fb->cols; c++) {
+        uint8_t fg, bg, bits = cell_line(fb, font, row, c, y_in_row, &fg, &bg);
+        bits |= (uint8_t)(bits >> 1); /* or an upright is half a panel pixel, and faint */
+        for (unsigned px = 0; px < 8u; px++) *wide++ = ((bits << px) & 0x80u) ? fg : bg;
+    }
+    return true;
+}
+
 void os9_cfb_render_scanline(const os9_console_fb_t *fb, uint8_t row,
                              uint8_t y_in_row, uint16_t out[OS9_PANEL_W]) {
     uint16_t bg_fill = fb->scr->palette[fb->scr->border & 0x0Fu];
@@ -648,30 +678,10 @@ void os9_cfb_render_scanline(const os9_console_fb_t *fb, uint8_t row,
         return;
     }
     unsigned gw = fb->font->width;
-    unsigned gh = fb->font->height;
     unsigned x = 0;
     for (uint8_t c = 0; c < fb->cols; c++) {
-        uint8_t ch = fb->scr->ch[row][c];
-        uint8_t a  = fb->scr->attr[row][c];
-        uint16_t fg_px = fb->scr->palette[a & 0x0Fu];
-        uint16_t bg_px = fb->scr->palette[(a >> 4) & 0x0Fu];
-        /* The cursor is the whole cell, its colours changed over (grfdrv.asm L158B). */
-        if (fb->cursor_on && row == fb->cy && c == fb->cx) {
-            uint16_t tmp = fg_px;
-            fg_px = bg_px;
-            bg_px = tmp;
-        }
-        /* The underline goes too, but not the cursor, which is in the background. */
-        if (fb->scr->blink_off && get_bit(fb->scr->bl[row], c)) {
-            fg_px = bg_px;
-        }
-        uint8_t bits = 0;
-        if (ch < fb->font->count) {
-            bits = fb->font->glyphs[(unsigned)ch * gh + y_in_row];
-        }
-        if (y_in_row == gh - 2u && get_bit(fb->scr->ul[row], c)) {
-            bits = 0xFFu;
-        }
+        uint8_t  fg, bg, bits = cell_line(fb, fb->font, row, c, y_in_row, &fg, &bg);
+        uint16_t fg_px = fb->scr->palette[fg], bg_px = fb->scr->palette[bg];
         /* Font glyphs store pixels in the lowest `gw` bits (MSB on left). */
         uint8_t mask = (uint8_t)(1u << (gw - 1u));
         for (unsigned px = 0; px < gw && x < OS9_PANEL_W; px++, x++) {

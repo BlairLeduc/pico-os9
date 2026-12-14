@@ -212,6 +212,8 @@ static void lcd_blit_span(const os9_win_status_info_t *st, uint16_t y0, uint16_t
     lcd_blit_end();
 }
 
+static volatile uint32_t g_lcd_worst_us; /* the longest redraw since the last heartbeat */
+
 static bool lcd_flush_dirty(void) {
     bool     is_text      = false;
     bool     full         = false;
@@ -554,7 +556,11 @@ static void core1_main(void) {
             uint64_t now = time_us_64();
             if ((now - last_flush_us) >= 16000u || s_win_mgr.panel_dirty) {
                 os9_win_blink_tick(&s_win_mgr, now);
-                if (lcd_flush_active_window()) {
+                uint32_t flush_t0 = time_us_32();
+                bool     flushed  = lcd_flush_active_window();
+                uint32_t flush_us = time_us_32() - flush_t0;
+                if (flush_us > g_lcd_worst_us) g_lcd_worst_us = flush_us;
+                if (flushed) {
                     last_flush_us = now; /* from its start, or the rate is halved */
                     busy = true;
                 }
@@ -698,6 +704,10 @@ static void handle_hotkey(os9_hotkey_t hk) {
     case OS9_HOTKEY_STATUS_BAR:
         os9_win_set_status_bar(&s_win_mgr, !s_win_mgr.status_bar);
         log_printf("bar: %s\n", s_win_mgr.status_bar ? "on" : "off");
+        break;
+    case OS9_HOTKEY_VIEW:
+        os9_win_set_subpixel(&s_win_mgr, !s_win_mgr.subpixel);
+        log_printf("view: %s\n", s_win_mgr.subpixel ? "subpixel" : "averaged");
         break;
     case OS9_HOTKEY_BKL_UP:
         g_req_bkl_delta = 1;
@@ -901,6 +911,7 @@ static bool save_current_ini(void *ctx) {
         snap.console_sty = w0->sty;
     }
     snap.status_bar = s_win_mgr.status_bar;
+    snap.subpixel   = s_win_mgr.subpixel;
     if (snap.clock_mhz != 150u && snap.clock_mhz != 300u) {
         snap.clock_mhz = (uint16_t)(g_board.clk_sys_hz / 1000000u);
     }
@@ -1407,6 +1418,7 @@ int main(void) {
     os9_win_mgr_set_bell(&s_win_mgr, on_audio_bell, NULL);
     os9_win_mgr_set_tone(&s_win_mgr, on_audio_tone, NULL);
     os9_win_set_status_bar(&s_win_mgr, g_ini.status_bar);
+    os9_win_set_subpixel(&s_win_mgr, g_ini.subpixel);
 
     os9_kernel_set_bell_cb(&s_kernel, on_audio_bell, NULL);
     os9_kernel_set_stime_cb(&s_kernel, on_kernel_stime, NULL);
@@ -1793,7 +1805,7 @@ int main(void) {
                 ? (unsigned)((hb_cycles * 1000u) / hb_busy_us)
                 : 0u;
             log_printf("hb: up=%lus win=%u procs=%u free=%uKB cyc=%lu busy=%luus eff=%u.%02uMHz "
-                       "temp=%dC sb_err=%lu kbd=%lu/%luus kbd_ovf=%lu aud_late=%lu t1_ovf=%lu rtc_w=%lu log_drop=%u stack=[%lu/%lu,%lu/%lu]\n",
+                       "temp=%dC lcd=%luus sb_err=%lu kbd=%lu/%luus kbd_ovf=%lu aud_late=%lu t1_ovf=%lu rtc_w=%lu log_drop=%u stack=[%lu/%lu,%lu/%lu]\n",
                        (unsigned long)(t1 / 1000000u),
                        (unsigned)s_win_mgr.active_win,
                        os9_kernel_active_procs(&s_kernel),
@@ -1802,6 +1814,7 @@ int main(void) {
                        (unsigned long)hb_busy_us,
                        eff_khz / 1000u, (eff_khz % 1000u) / 10u,
                        g_die_temp_c,
+                       (unsigned long)g_lcd_worst_us,
                        (unsigned long)sb_error_count(),
                        (unsigned long)kbd_events(),
                        (unsigned long)kbd_longest_poll_us(),
@@ -1814,6 +1827,7 @@ int main(void) {
                        (unsigned long)st.used[1], (unsigned long)st.size[1]);
             hb_cycles  = 0u;
             hb_busy_us = 0u;
+            g_lcd_worst_us = 0u;
         }
 
         if (!ran) {

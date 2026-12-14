@@ -40,6 +40,7 @@
 
 #define OS9_PANEL_W           320u
 #define OS9_PANEL_H           320u
+#define OS9_WIDE_W           640u    /* a 640-wide line, before it is 320 */
 #define OS9_STATUS_BAR_H      10u     /* 10 px toggleable PicoCalc status bar */
 #define OS9_MAX_WINDOWS       8u      /* /term (0) + /w1../w7 (1..7)          */
 #define OS9_COCO3_MAX_ROWS    25u     /* grfdrv.asm MaxLines (200-line gfx)     */

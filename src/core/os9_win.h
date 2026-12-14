@@ -254,6 +254,8 @@ typedef struct os9_win_mgr {
     volatile bool       panel_dirty;     /* full panel redraw requested         */
     volatile bool       status_dirty;    /* status bar 10px band needs redraw   */
 
+    volatile bool       subpixel;        /* lines 640 wide by the panel's stripes */
+    uint8_t             wide[OS9_WIDE_W]; /* one, kept off Core 1's small stack  */
     bool                blink_off;       /* blinking text is in its hidden half */
 
     uint8_t             monitor_type;    /* SS.Montr: 0=CMP, 1=RGB, 2=Mono      */
@@ -333,6 +335,11 @@ uint8_t os9_win_cycle(os9_win_mgr_t *mgr);
 
 /* Toggle or set the 10 px PicoCalc status bar. */
 void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled);
+
+/* How what is 640 wide is brought to the panel's 320 pixels: by its red, green and blue
+ * stripes, or two pixels averaged. 80-column text is in the 8x10 font, made bold, by
+ * stripes and the 4x10 one otherwise. */
+void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled);
 
 /* Switch a text window's native PicoCalc font mode (Alt+F1..F4). */
 void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode);

@@ -3,6 +3,8 @@
  */
 #include "os9_gfx.h"
 
+#include "hot.h"
+
 #include <string.h>
 
 #include "console_fb.h"
@@ -1008,6 +1010,70 @@ void os9_gfx_render_marks(const os9_gfx_surface_t *s, const os9_gfx_cursor_t *cu
         }
         if (any) out[px] = (step == 1) ? rgb[0] : avg_rgb565(rgb[0], rgb[1]);
     }
+}
+
+/* Stripe s of the line's 960, s = 3x + m, is over pixel 2x, half of each of 2x and
+ * 2x + 1, or 2x + 1. With the filter put through, panel pixel x is made of the six
+ * from 2x - 2: red (1, 5, 8, 4, 0, 0)/18, green (0, 2, 7, 7, 2, 0)/18 and blue
+ * (0, 0, 4, 8, 5, 1)/18. Six of one colour come out as that colour. */
+void OS9_HOT2(os9_gfx_subpixel_row)(const uint8_t wide[OS9_WIDE_W], const uint16_t pal16[16],
+                                    uint16_t out[OS9_PANEL_W]) {
+    uint8_t r[16], g[16], b[16];
+    for (unsigned i = 0; i < 16u; i++) {
+        r[i] = (uint8_t)(pal16[i] >> 11);
+        g[i] = (uint8_t)((pal16[i] >> 5) & 0x3Fu);
+        b[i] = (uint8_t)(pal16[i] & 0x1Fu);
+    }
+    /* Past either end of the line is more of its end pixel. */
+    unsigned c2 = wide[0], c3 = wide[1], c0 = c2, c1 = c2;
+    for (unsigned x = 0; x < OS9_PANEL_W; x++) {
+        bool     last = x == OS9_PANEL_W - 1u;
+        unsigned c4 = last ? c3 : wide[2u * x + 2u], c5 = last ? c3 : wide[2u * x + 3u];
+        if (c0 == c1 && c1 == c2 && c2 == c3 && c3 == c4 && c4 == c5) {
+            out[x] = pal16[c2];
+        } else {
+            unsigned red   = r[c0] + 5u * r[c1] + 8u * r[c2] + 4u * r[c3];
+            unsigned green = 2u * g[c1] + 7u * ((unsigned)g[c2] + g[c3]) + 2u * g[c4];
+            unsigned blue  = 4u * b[c2] + 8u * b[c3] + 5u * b[c4] + b[c5];
+            /* (v + 9) / 18, exactly for every v here. */
+            out[x] = (uint16_t)((((red + 9u) * 3641u >> 16) << 11) |
+                                (((green + 9u) * 3641u >> 16) << 5) | ((blue + 9u) * 3641u >> 16));
+        }
+        c0 = c2; c1 = c3; c2 = c4; c3 = c5;
+    }
+}
+
+void OS9_HOT2(os9_gfx_widen)(const uint8_t *row, uint8_t bpp, uint8_t wide[OS9_WIDE_W]) {
+    unsigned per = 8u / bpp, mask = (1u << bpp) - 1u;
+    for (unsigned x = 0; x < OS9_WIDE_W; row++) {
+        unsigned v = *row;
+        for (unsigned i = 0; i < per; i++) {
+            v <<= bpp;
+            wide[x++] = (uint8_t)((v >> 8) & mask);
+        }
+    }
+}
+
+bool os9_gfx_wide_line(const os9_gfx_surface_t *s, const os9_gfx_cursor_t *cur,
+                       const os9_gfx_pointer_t *ptr, uint16_t panel_y,
+                       uint8_t wide[OS9_WIDE_W]) {
+    if (!s->allocated || s->pixels == NULL || s->width != OS9_WIDE_W || s->bpp > 2u ||
+        panel_y < s->y_offset || panel_y >= s->y_offset + s->height) {
+        return false;
+    }
+    const int32_t y = (int32_t)panel_y - (int32_t)s->y_offset;
+    os9_gfx_widen(s->pixels + (size_t)y * s->stride, s->bpp, wide);
+    if (cur != NULL) {
+        for (int32_t x = cur->x; x < cur->x + (int32_t)cur->w; x++) {
+            if (x >= 0 && x < (int32_t)OS9_WIDE_W) wide[x] ^= (uint8_t)os9_gfx_cursor_bits(cur, s, x, y);
+        }
+    }
+    if (ptr != NULL) {
+        for (int32_t x = ptr->x; x < ptr->x + (int32_t)ptr->pic.width; x++) {
+            if (x >= 0 && x < (int32_t)OS9_WIDE_W) wide[x] ^= (uint8_t)os9_gfx_pointer_bits(ptr, s, x, y);
+        }
+    }
+    return true;
 }
 
 void os9_gfx_render_ascrn_scanline(uint8_t ascrn_type,

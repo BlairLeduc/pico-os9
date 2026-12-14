@@ -115,6 +115,11 @@ void os9_cfb_puts(os9_console_fb_t *fb, const char *s);
 /* OS-9 Level 2 VTIO / CoVDG byte stream ($00..$0D, $1B escapes, printable). */
 void os9_cfb_put_os9(os9_console_fb_t *fb, uint8_t ch);
 
+/* A line of an 80-column screen in the 8x10 font, made bold, as 640 colours of the palette, for
+ * os9_gfx_subpixel_row(). False for any other screen. */
+bool os9_cfb_wide_line(const os9_console_fb_t *fb, uint8_t row, uint8_t y_in_row,
+                       uint8_t wide[OS9_WIDE_W]);
+
 /* Render one pixel scanline (y_in_row = 0..font->height-1) of character row
  * `row` into `out[OS9_PANEL_W]` (RGB565). */
 void os9_cfb_render_scanline(const os9_console_fb_t *fb, uint8_t row,

@@ -20,6 +20,7 @@ static int test_defaults(void) {
     CHECK(cfg.cpu_mode == OS9_VM_CPU_6309_NAT, "default cpu_mode should be 6309_nat");
     CHECK(cfg.console_sty == OS9_STY_PC_64X32, "default console_sty should be 64x32");
     CHECK(cfg.status_bar == true, "default status_bar should be on");
+    CHECK(cfg.subpixel, "default view should be by sub-pixel");
     CHECK(cfg.ramdisk_mode == OS9_RAMDISK_PRESERVE, "default ramdisk_mode should be preserve");
     CHECK(cfg.ramdisk_path[0] == '\0', "default ramdisk_path should be empty");
     CHECK(cfg.clock_mhz == 0u, "default clock_mhz should be 0 (build default)");
@@ -84,12 +85,18 @@ static int test_aliases_and_roundtrip(void) {
         "r0 = format\n"
         "clock = 150\n"
         "backlight = 128\n"
-        "key_backlight = 0\n";
+        "key_backlight = 0\n"
+        "view = Averaged\n"
+        "view = sideways\n"; /* not one: the last stays */
 
     os9_ini_t a;
     os9_ini_defaults(&a);
     unsigned n = os9_ini_parse(&a, txt, strlen(txt));
-    CHECK(n == 8u, "expected 8 alias keys, got %u", n);
+    CHECK(n == 9u, "expected 9 alias keys, got %u", n);
+    CHECK(!a.subpixel, "view = averaged");
+    (void)os9_ini_parse(&a, "view = SubPixel\n", 16u);
+    CHECK(a.subpixel, "view = subpixel");
+    (void)os9_ini_parse(&a, "view = averaged\n", 16u);
     CHECK(strcmp(a.boot_disk, "/os9/boot.dsk") == 0, "h0 alias mismatch");
     CHECK(a.cpu_mode == OS9_VM_CPU_6309_EMU, "cpu_mode 6309_emu mismatch");
     CHECK(a.console_sty == OS9_STY_PC_80X32, "font 19 should map to 80x32");
@@ -106,6 +113,7 @@ static int test_aliases_and_roundtrip(void) {
     CHECK(strstr(buf, "cpu = 6309_emu\n") != NULL, "missing cpu");
     CHECK(strstr(buf, "console_sty = 80\n") != NULL, "missing console_sty");
     CHECK(strstr(buf, "status_bar = on\n") != NULL, "missing status_bar");
+    CHECK(strstr(buf, "view = averaged\n") != NULL, "missing view");
     CHECK(strstr(buf, "ramdisk = format\n") != NULL, "missing ramdisk");
     CHECK(strstr(buf, "clock_mhz = 150\n") != NULL, "missing clock_mhz");
     CHECK(strstr(buf, "lcd_bkl = 128\n") != NULL, "missing lcd_bkl");
@@ -115,11 +123,12 @@ static int test_aliases_and_roundtrip(void) {
     os9_ini_t b;
     os9_ini_defaults(&b);
     unsigned n2 = os9_ini_parse(&b, buf, len);
-    CHECK(n2 == 8u, "round-trip expected 8 keys, got %u", n2);
+    CHECK(n2 == 9u, "round-trip expected 9 keys, got %u", n2);
     CHECK(strcmp(a.boot_disk, b.boot_disk) == 0, "round-trip boot_disk");
     CHECK(a.cpu_mode == b.cpu_mode, "round-trip cpu_mode");
     CHECK(a.console_sty == b.console_sty, "round-trip console_sty");
     CHECK(a.status_bar == b.status_bar, "round-trip status_bar");
+    CHECK(a.subpixel == b.subpixel, "round-trip view");
     CHECK(a.ramdisk_mode == b.ramdisk_mode, "round-trip ramdisk_mode");
     CHECK(a.clock_mhz == b.clock_mhz, "round-trip clock_mhz");
     CHECK(a.lcd_bkl == b.lcd_bkl, "round-trip lcd_bkl");

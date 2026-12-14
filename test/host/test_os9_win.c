@@ -1712,6 +1712,143 @@ static int test_gfx_cursor(void) {
     return 0;
 }
 
+/* What is 640 wide by the panel's red, green and blue stripes. */
+static int test_subpixel(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static uint8_t       wide[OS9_WIDE_W];
+    static uint16_t      line[OS9_PANEL_W], other[OS9_PANEL_W];
+
+    /* The filter as it is defined: 960 stripes over the 640 pixels, each of one colour. */
+    uint32_t seed = 12345u;
+    unsigned off  = 0u;
+    for (unsigned trial = 0; trial < 40u; trial++) {
+        static unsigned in[3][960];
+        uint16_t        pal[16];
+        for (unsigned i = 0; i < 16u; i++) {
+            seed   = seed * 1103515245u + 12345u;
+            pal[i] = (uint16_t)(seed >> 16);
+        }
+        for (unsigned i = 0; i < OS9_WIDE_W; i++) {
+            seed    = seed * 1103515245u + 12345u;
+            wide[i] = (uint8_t)((seed >> 16) & ((trial & 1u) ? 15u : 1u));
+        }
+        for (unsigned i = 0; i < 960u; i++) {
+            uint16_t a = pal[wide[i / 3u * 2u + (i % 3u) / 2u]], b = pal[wide[i / 3u * 2u + (i % 3u + 1u) / 2u]];
+            in[0][i] = (a >> 11) + (b >> 11);
+            in[1][i] = ((a >> 5) & 63u) + ((b >> 5) & 63u);
+            in[2][i] = (a & 31u) + (b & 31u);
+        }
+        os9_gfx_subpixel_row(wide, pal, line);
+        for (unsigned x = 1; x + 1u < OS9_PANEL_W; x++) {
+            unsigned v[3];
+            for (unsigned c = 0; c < 3u; c++) {
+                const unsigned *m = &in[c][3u * x + c];
+                v[c] = (m[-2] + 2u * m[-1] + 3u * m[0] + 2u * m[1] + m[2] + 9u) / 18u;
+            }
+            off += line[x] != (uint16_t)((v[0] << 11) | (v[1] << 5) | v[2]);
+        }
+    }
+    CHECK(off == 0u, "%u pixels are not what the filter makes", off);
+
+    /* Lines at the ends of the panel go on as they are; a colour stays that colour. */
+    const uint16_t k_pal[16] = { 0x1234u, 0xFFFFu };
+    memset(wide, 0, sizeof(wide));
+    os9_gfx_subpixel_row(wide, k_pal, line);
+    CHECK(line[0] == 0x1234u && line[160] == 0x1234u && line[319] == 0x1234u, "one colour");
+    memset(&wide[638], 1, 2u);
+    os9_gfx_subpixel_row(wide, k_pal, line);
+    CHECK((line[319] & 0x1Fu) == 0x1Fu && line[317] == 0x1234u, "the right-hand end");
+    wide[0] = wide[1] = 1u;
+    os9_gfx_subpixel_row(wide, k_pal, line);
+    CHECK((line[0] >> 11) == 0x1Fu && line[2] == 0x1234u, "the left-hand end");
+
+    /* A graphics window: the pointer and the cursor are in the line before it is filtered. */
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    os9_win_t *w = os9_win_get(&wm, 1u), *o = os9_win_get(&wm, 2u);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x20, 7, 0, 0, 80, 24, 2, 0, 0, 0x1B, 0x21 }, 12u);
+    const uint16_t y0 = w->gfx.y_offset;
+    static const uint8_t k_ptr[] = { 0x1B, 0x2B, 0xCA, 1, 5, 0, 8, 0, 1, 0, 1, 0xFF,
+                                     0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 101, 0, 3 };
+    win_send(w, k_ptr, sizeof(k_ptr));
+    bool is_text, full, status;
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    os9_win_set_subpixel(&wm, true);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(full, "another view draws it all again");
+    os9_win_set_subpixel(&wm, true);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(!full, "the same one does not");
+    memset(wide, 0, sizeof(wide));
+    memset(wide, 3, 8u);          /* the cursor, at the top left */
+    memset(&wide[101], 1, 8u);    /* and the pointer */
+    os9_gfx_subpixel_row(wide, w->scr->text.palette, other);
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 3u), line);
+    CHECK(memcmp(line, other, sizeof(line)) == 0, "a line of 640x192 in 4 colours");
+    win_send(w, (const uint8_t[]){ 0x1B, 0x4E, 2, 124, 0, 3 }, 6u); /* half off the right */
+    memset(&wide[101], 0, 8u);
+    memset(&wide[636], 1, 4u);
+    os9_gfx_subpixel_row(wide, w->scr->text.palette, other);
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 3u), line);
+    CHECK(memcmp(line, other, sizeof(line)) == 0, "the pointer half off");
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 192u), line);
+    CHECK(line[9] == w->scr->border_rgb565, "the border below");
+
+    /* Screens a program maps itself. */
+    w->ascrns[0] = (os9_ascrn_t){ .in_use = true, .type = OS9_ASCRN_640_2, .pixels = ram };
+    w->ascrn_active = 1u;
+    w->scr->ascrn_pal[0] = 0x0000u;
+    w->scr->ascrn_pal[1] = 0xFFFFu;
+    memset(ram, 0, 4u * 160u);
+    ram[80u + 10u] = 0x40u; /* line 1, pixel 81 */
+    ram[2u * 160u] = 0x10u; /* line 2 at 4 colours, pixel 1 */
+    memset(wide, 0, sizeof(wide));
+    wide[81] = 1u;
+    os9_gfx_subpixel_row(wide, w->scr->ascrn_pal, other);
+    os9_win_render_panel_scanline(&wm, NULL, 65u, line);
+    CHECK(memcmp(line, other, sizeof(line)) == 0, "a mapped screen of 2 colours");
+    w->ascrns[0].type = OS9_ASCRN_640_4;
+    memset(wide, 0, sizeof(wide));
+    wide[1] = 1u;
+    os9_gfx_subpixel_row(wide, w->scr->ascrn_pal, other);
+    os9_win_render_panel_scanline(&wm, NULL, 66u, line);
+    CHECK(memcmp(line, other, sizeof(line)) == 0, "and of 4");
+    w->ascrns[0].in_use = false;
+    w->ascrn_active     = 0u;
+
+    /* 80 columns are in the 8x10 font, with its cursor, underline and blink. */
+    win_send(o, (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0, 0x1B, 0x21,
+                                   'A', 0x1F, 0x22, 'B', 0x1F, 0x23, 0x1F, 0x24, 'C' }, 21u);
+    unsigned top = (OS9_PANEL_H - 240u) / 2u;
+    for (unsigned y = 0; y < 10u; y++) {
+        for (unsigned hidden = 0; hidden < 2u; hidden++) {
+            os9_win_blink_tick(&wm, hidden * OS9_BLINK_US);
+            (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+            memset(wide, 0, sizeof(wide));
+            for (unsigned x = 0; x < 32u; x++) {
+                uint8_t bits = (x < 24u) ? os9_font_8x10.glyphs[(unsigned)"ABC"[x / 8u] * 10u + y] : 0xFFu;
+                bits |= (uint8_t)(bits >> 1); /* bold */
+                if (x / 8u == 1u && y == 8u) bits = 0xFFu;
+                if (x / 8u == 2u && hidden != 0u) bits = 0u;
+                wide[x] = ((bits << (x % 8u)) & 0x80u) ? 2u : 0u;
+            }
+            os9_gfx_subpixel_row(wide, o->scr->text.palette, other);
+            os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(top + y), line);
+            CHECK(memcmp(line, other, sizeof(line)) == 0, "line %u of 80 columns", y);
+        }
+    }
+
+    /* What is 320 wide is as it was. */
+    win_send(o, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 0, 0, 'A' }, 13u);
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(o->gfx.y_offset + 3u), line);
+    os9_win_set_subpixel(&wm, false);
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(o->gfx.y_offset + 3u), other);
+    CHECK(memcmp(line, other, sizeof(line)) == 0, "320 wide");
+    return 0;
+}
+
 /* A redraw of a text window is of one moment, whatever is printed meanwhile. */
 static bool s_still_moving;
 static void done_moving(void *ctx) { /* the other core, done by the second try */
@@ -1760,6 +1897,14 @@ static int test_freeze(void) {
     os9_win_mgr_set_lock(&wm, NULL, NULL, NULL);
     was = fnv1a_panel(&wm, NULL);
 
+    /* By sub-pixel too. */
+    os9_win_set_subpixel(&wm, true);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 19, 0, 0, 80, 31, 15, 0, 0, 'F' }, 13u);
+    (void)os9_win_freeze(&wm);
+    was = fnv1a_panel(&wm, NULL);
+    win_send(w, (const uint8_t[]){ 'G' }, 1u);
+    CHECK(wm.frozen && fnv1a_panel(&wm, NULL) == was, "the copy by sub-pixel");
+
     /* The copy is of one window. */
     win_send(os9_win_get(&wm, 1u), (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0, 'Z' }, 11u);
     (void)os9_win_select(&wm, 1u);
@@ -1781,6 +1926,7 @@ int main(void) {
     if (test_gp_capacity() != 0) return 1;
     if (test_text_blink() != 0) return 1;
     if (test_gfx_cursor() != 0) return 1;
+    if (test_subpixel() != 0) return 1;
     if (test_freeze() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
