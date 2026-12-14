@@ -260,6 +260,8 @@ Following the hardware invariants in HW §9.7 and §10:
   - Owns `spi0` (SD card / FatFs): services Core 0's sector and FAT32
     file requests while keeping every SD wait bounded well below the
     southbridge's 2.5 s watchdog (HW §7.1).
+    Core 0 stands still meanwhile, so a redraw (about 30 ms for the whole
+    panel) looks for a request after every line, not only when it is done.
   - Owns `uart0` / debug log drain and `i2c0` (DS3231 RTC).
   - Never calls `sleep_us`/`sleep_ms` (uses `busy_wait_us_32` per HW §9.7).
 

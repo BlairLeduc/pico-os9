@@ -195,6 +195,10 @@ static void lcd_blit_span(const os9_win_status_info_t *st, uint16_t y0, uint16_t
         /* M1/L10: composites from pre-formatted snapshot under internal lock. */
         os9_overlay_composite_scanline(&s_overlay, y, buf);
         lcd_blit_row(buf, OS9_PANEL_W);
+        /* Core 0 stands still while it waits for the card, and a whole redraw is
+         * 30 ms. The card is on the other SPI, so the panel only waits between
+         * two lines. One request a line: the redraw always gets on. */
+        if (!sd_blk_core1_poll()) (void)sd_pcf_core1_poll();
     }
     lcd_blit_end();
 }
@@ -959,6 +963,30 @@ static bench_meas_t measure_vm(os9_vm_cpu_mode_t mode, os9_bench_kind_t kind,
     return m;
 }
 
+/* What a program waits for a sector of the card's first disk, read one at a
+ * time as a directory listing reads them: all of them together, and the worst. */
+typedef struct {
+    uint32_t reads, mean_us, worst_us;
+} bench_sd_t;
+
+static bench_sd_t measure_sd(void) {
+    bench_sd_t      r = { 0u, 0u, 0u };
+    os9_block_dev_t dev;
+    if (!sd_blk_make_bdev(0u, &dev) || dev.total_sectors == 0u) return r;
+    uint64_t sum = 0u;
+    for (uint32_t i = 0u; i < 64u; i++) {
+        uint32_t t0 = time_us_32();
+        if (!dev.read_sector(dev.ctx, (i * 9u) % dev.total_sectors, s_bench_sec)) break;
+        uint32_t dt = time_us_32() - t0;
+        sum += dt;
+        if (dt > r.worst_us) r.worst_us = dt;
+        r.reads++;
+        busy_wait_us_32(500u); /* a program does something with it */
+    }
+    if (r.reads > 0u) r.mean_us = (uint32_t)(sum / r.reads);
+    return r;
+}
+
 static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     (void)ctx;
     /* Allocate 4 contiguous 8 KB blocks (32 KB) in QSPI PSRAM for PSRAM tests. */
@@ -984,6 +1012,8 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     bench_meas_t w63_sram  = measure_vm(OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, s_bench_sram);
     bench_meas_t w63_psram = measure_vm(OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, psram32k);
 
+    bench_sd_t sd_idle = measure_sd();
+
     /* Core 1 continuous 320x320 LCD blit contention measurement. */
     g_bench_blit_cnt  = 0u;
     g_bench_pause_lcd = false;
@@ -998,6 +1028,7 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     bench_meas_t c63_w_psram = measure_vm(OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, psram32k);
     uint32_t blit_frames = g_bench_blit_cnt - blit_f0;
     uint64_t blit_us     = time_us_64() - blit_t0;
+    bench_sd_t sd_blit   = measure_sd();
     g_bench_force_blit = false;
     __dmb();
 
@@ -1067,6 +1098,10 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
                (unsigned)(c63_t_psram.eff_khz / 1000u), (unsigned)((c63_t_psram.eff_khz % 1000u) / 10u),
                (unsigned)(c63_w_sram.eff_khz / 1000u),  (unsigned)((c63_w_sram.eff_khz % 1000u) / 10u),
                (unsigned)(c63_w_psram.eff_khz / 1000u), (unsigned)((c63_w_psram.eff_khz % 1000u) / 10u));
+    log_printf("bench: SD sector  idle=%luus worst=%luus(%lu) | +LCD=%luus worst=%luus(%lu)\n",
+               (unsigned long)sd_idle.mean_us, (unsigned long)sd_idle.worst_us,
+               (unsigned long)sd_idle.reads, (unsigned long)sd_blit.mean_us,
+               (unsigned long)sd_blit.worst_us, (unsigned long)sd_blit.reads);
     log_printf("bench: /r0 boot W=%lu R=%lu KB/s | live R=%lu KB/s\n",
                (unsigned long)g_carrier.write_kbps,
                (unsigned long)g_carrier.read_kbps,

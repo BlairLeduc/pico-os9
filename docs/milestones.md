@@ -4,6 +4,21 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The card, while the screen is redrawn
+
+2026-12-14, on the host only: **not yet checked on the PicoCalc**.
+
+- The owner found that `dir -x -e` scrolls unevenly. Core 1 both redraws the screen and
+  reads the card, and looked for a request only between two redraws. While text scrolls
+  the whole panel is redrawn again and again, so a program that prints a line and then
+  reads a sector could wait a whole redraw for it.
+- The heartbeat of that session fits: 10.0 s of Core 0's time in 10 s went on 1.15
+  million cycles of the program, where it normally runs some 35 million.
+- A redraw now looks for a request after every line.
+- `pcalc bench` has a line for it: the wait for a sector of the first disk, with the
+  panel idle and with it redrawn all the time. The host tests cannot show this, as it is
+  between the two cores.
+
 ## Characters `$80` to `$FF`
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w` at `4e03ea1`).
