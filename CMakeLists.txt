@@ -22,6 +22,7 @@ set(PICO_OS9_CORE_SOURCES
     src/core/os9_bench.c
     src/core/os9_audio.c
     src/core/os9_keymap.c
+    src/core/sb_keys.c
     src/core/mc6809.c
     src/core/hd6309.c
     src/core/os9_vm.c

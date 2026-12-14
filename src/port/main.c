@@ -358,14 +358,16 @@ static void core1_main(void) {
     sd_pcf_core1_init();
 
     /* Drain any stale pre-boot key events from the southbridge FIFO (HW §6.1). */
+    bool kbd_batch = kbd_init();
     (void)kbd_poll();
 
     log_core1("  lcd          : ST7365P 320x320 RGB565, spi1=%lu Hz (multi-win M6)\n",
               (unsigned long)lcd_hz);
-    log_core1("  southbridge  : i2c1=%lu Hz ver_st=%d ver=0x%02X bat_st=%d bat=%u%%%s bkl=%u\n",
+    log_core1("  southbridge  : i2c1=%lu Hz ver_st=%d ver=0x%02X bat_st=%d bat=%u%%%s bkl=%u keys=%s\n",
               (unsigned long)sb_hz, (int)sb_ver_st, sb_ver[1],
               (int)sb_bat_st, (unsigned)(sb_bat[1] & 0x7Fu),
-              (sb_bat[1] & 0x80u) ? " chg" : "", (unsigned)s_backlight);
+              (sb_bat[1] & 0x80u) ? " chg" : "", (unsigned)s_backlight,
+              kbd_batch ? "batch" : "single");
     if (rtc_src == RTC_SHELL || (rtc_src == RTC_DS3231 && g_clock.tz_offset_min != 0)) {
         int tz   = (int)g_clock.tz_offset_min;
         char sgn = (tz < 0) ? '-' : '+';
@@ -1727,7 +1729,7 @@ int main(void) {
                 ? (unsigned)((hb_cycles * 1000u) / hb_busy_us)
                 : 0u;
             log_printf("hb: up=%lus win=%u procs=%u free=%uKB cyc=%lu busy=%luus eff=%u.%02uMHz "
-                       "temp=%dC sb_err=%lu kbd_ovf=%lu aud_late=%lu t1_ovf=%lu rtc_w=%lu log_drop=%u stack=[%lu/%lu,%lu/%lu]\n",
+                       "temp=%dC sb_err=%lu kbd=%lu/%luus kbd_ovf=%lu aud_late=%lu t1_ovf=%lu rtc_w=%lu log_drop=%u stack=[%lu/%lu,%lu/%lu]\n",
                        (unsigned long)(t1 / 1000000u),
                        (unsigned)s_win_mgr.active_win,
                        os9_kernel_active_procs(&s_kernel),
@@ -1737,6 +1739,8 @@ int main(void) {
                        eff_khz / 1000u, (eff_khz % 1000u) / 10u,
                        g_die_temp_c,
                        (unsigned long)sb_error_count(),
+                       (unsigned long)kbd_events(),
+                       (unsigned long)kbd_longest_poll_us(),
                        (unsigned long)kbd_overflows(),
                        (unsigned long)audio_late_refills(),
                        (unsigned long)serial_t1_rx_overflow(),

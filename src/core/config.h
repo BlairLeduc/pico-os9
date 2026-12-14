@@ -56,7 +56,7 @@
 
 #define OS9_KEY_RING          64u     /* southbridge key events (FIFO is 31)  */
 #define OS9_LOG_RING          2048u   /* Core 0 -> Core 1 UART log ring       */
-#define OS9_LOG_LINE          160u    /* max formatted log line length        */
+#define OS9_LOG_LINE          240u    /* max formatted log line length        */
 
 /* ---- Boot configuration (/os9/os9.ini) & M9 benchmark (design.md §7 M9) - */
 
