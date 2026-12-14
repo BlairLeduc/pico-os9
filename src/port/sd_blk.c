@@ -27,12 +27,17 @@ typedef struct {
     bool     open;
     bool     read_only;
     uint32_t total_sectors;
+    uint32_t pieces;          /* fragments of it on the card           */
     int8_t   fp_idx;          /* index into s_fp_pool[], -1 if none */
     char     path[96];
 } sd_slot_t;
 
 static FIL       s_fp_pool[SD_BLK_FP_POOL];
 static bool      s_fp_used[SD_BLK_FP_POOL];
+/* Where each image's clusters are, for FatFs's fast seek: without it a seek back
+ * follows the FAT from the start of the file, dozens of card reads in a large one.
+ * An image in more pieces than there is room for is read the slow way. */
+static DWORD     s_fp_map[SD_BLK_FP_POOL][2u * (SD_BLK_MAX_PIECES + 1u)];
 static FIL       s_aux_fp;          /* static FIL for os9.ini, /r0 preload & mkdisk */
 static bool      s_preload_open;
 static uint32_t  s_preload_sectors;
@@ -233,6 +238,14 @@ static bool open_slot_file(unsigned slot, const char *path) {
         return false;
     }
 
+    fp->cltbl    = s_fp_map[idx];
+    fp->cltbl[0] = (DWORD)(sizeof(s_fp_map[idx]) / sizeof(s_fp_map[idx][0]));
+    FRESULT  mr     = f_lseek(fp, CREATE_LINKMAP);
+    uint32_t pieces = fp->cltbl[0] / 2u - 1u; /* also when they do not fit */
+    if (mr != FR_OK) {
+        fp->cltbl = NULL;
+    }
+
     /* New file opened & verified: now safely close any previous image in slot. */
     close_slot_file(slot);
 
@@ -240,6 +253,7 @@ static bool open_slot_file(unsigned slot, const char *path) {
     sl->open          = true;
     sl->read_only     = ro;
     sl->total_sectors = (uint32_t)(sz / (FSIZE_t)OS9_SECTOR_SIZE);
+    sl->pieces        = pieces;
     sl->fp_idx        = idx;
     snprintf(sl->path, sizeof(sl->path), "%.95s", path);
     return true;
@@ -405,6 +419,7 @@ void sd_blk_core1_init(const os9_ini_t *cfg, sd_blk_boot_t *out) {
         out->slots[i].mounted       = s_slots[i].open;
         out->slots[i].read_only     = s_slots[i].read_only;
         out->slots[i].total_sectors = s_slots[i].total_sectors;
+        out->slots[i].pieces        = s_slots[i].pieces;
         snprintf(out->slots[i].path, sizeof(out->slots[i].path), "%s", s_slots[i].path);
     }
 }
@@ -793,6 +808,7 @@ void sd_blk_get_slot_info(unsigned slot, sd_blk_slot_info_t *out) {
     out->mounted       = s_slots[slot].open;
     out->read_only     = s_slots[slot].read_only;
     out->total_sectors = s_slots[slot].total_sectors;
+    out->pieces        = s_slots[slot].pieces;
     snprintf(out->path, sizeof(out->path), "%s", s_slots[slot].path);
 }
 

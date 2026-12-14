@@ -16,12 +16,14 @@
 #include "os9_ini.h"
 
 #define SD_BLK_MAX_SLOTS      5u  /* 0 = /h0, 1..4 = /d0../d3 */
+#define SD_BLK_MAX_PIECES   255u  /* of a disk image on the card, to read it fast */
 #define SD_BLK_PRELOAD_CHUNK  16u /* 16 x 256 B = 4 KB per preload RPC (L7) */
 
 typedef struct {
     bool     mounted;
     bool     read_only;
     uint32_t total_sectors;
+    uint32_t pieces;        /* the image is in on the card (SD_BLK_MAX_PIECES) */
     char     path[OS9_INI_PATH_MAX];
 } sd_blk_slot_info_t;
 

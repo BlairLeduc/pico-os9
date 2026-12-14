@@ -261,7 +261,8 @@ Following the hardware invariants in HW §9.7 and §10:
     file requests while keeping every SD wait bounded well below the
     southbridge's 2.5 s watchdog (HW §7.1).
     Core 0 stands still meanwhile, so a redraw (about 30 ms for the whole
-    panel) looks for a request after every line, not only when it is done.
+    panel) looks for a request every 16 lines, for up to 15 ms in all. Disk
+    images use FatFs's fast seek, with room to map 255 pieces of each.
   - Owns `uart0` / debug log drain and `i2c0` (DS3231 RTC).
   - Never calls `sleep_us`/`sleep_ms` (uses `busy_wait_us_32` per HW §9.7).
 
@@ -606,6 +607,8 @@ foreground onto the 320×320 RGB565 LCD.
   row mask); graphics windows mark dirty 16-pixel bands (20-bit band
   mask). Core 1 snapshots and clears the dirty mask atomically, renders
   into a 16-row SRAM RGB565 strip, and DMAs to the LCD (`HW §4`, §10).
+  A text window is drawn from a copy made as the redraw begins, so a
+  picture is of one moment however much is printed meanwhile.
 - **Optional 10 px PicoCalc status bar:** Toggleable via **`Alt+S`** / **`Alt+F5`**
   (avoiding `Alt+B`, which the STM32 southbridge consumes internally per
   `HW §6.3`), displaying active window (`/term`, `/w1`–`/w7`), screen mode,
