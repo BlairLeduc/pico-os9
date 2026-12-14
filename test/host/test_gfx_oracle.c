@@ -73,6 +73,8 @@ static const struct {
     { "tblink", NULL },
     { "tblink40", NULL },
     { "tblink80", NULL },
+    { "tcursor40", NULL },
+    { "tcursor80", NULL },
     { "gcursor5", NULL },
     { "gcursor6", NULL },
     { "gcursor7", NULL },
@@ -168,13 +170,18 @@ static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
         }
         return size;
     }
-    size_t n = 0u;
+    size_t           n    = 0u;
+    const os9_win_t *on   = os9_win_active(w->mgr);
+    const bool       here = w->scr == on->scr;
     for (unsigned r = 0; r < w->text.rows; r++) {
         for (unsigned c = 0; c < w->text.cols && n + 2u <= size; c++) {
             uint8_t a  = w->scr->text.attr[r][c];
             bool    ul = ((w->scr->text.ul[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
             out[n++] = w->scr->text.ch[r][c];
             bool    bl = ((w->scr->text.bl[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
+            if (here && on->text.cursor_on && r == on->text.cy && c == on->text.cx) {
+                a = (uint8_t)((a >> 4) | (a << 4));
+            }
             out[n++] = (uint8_t)((bl ? 0x80u : 0u) | (ul ? 0x40u : 0u) | ((a & 7u) << 3) | ((a >> 4) & 7u));
         }
     }

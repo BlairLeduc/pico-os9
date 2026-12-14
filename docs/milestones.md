@@ -4,7 +4,7 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
-## The text cursor in graphics windows
+## The text cursor, as NitrOS-9 shows it
 
 2026-12-14, on the host. Not yet checked on the PicoCalc.
 
@@ -12,20 +12,21 @@ file keeps the record (`EL §14.3`).
   every pixel turned over (`design.md` §8 #26). Only the window displayed has one.
   `$05 $20` and `$05 $21` turn it off and on, `DWSet` turns it on, and an overlay starts
   with its window's setting and leaves that as it was.
-- Like the graphics pointer, it is put on as the panel is drawn and is never in the
+- Text windows show a whole cell with its colours changed over, no longer two lines at
+  its foot.
+- Like the graphics pointer, a graphics window's is put on as the panel is drawn and is never in the
   window's pixels, so nothing drawn or got includes it. Moving it draws again only the
   bands it leaves and goes to.
 - The recordings found a fault of ours: `$08` in the first column stayed there. It goes
   to the end of the line above, as on NitrOS-9, in text windows too.
-- Nine new recordings; all 76 cases match. The recorder waits for NitrOS-9 to put its
+- Eleven new recordings; all 78 cases match. The recorder waits for NitrOS-9 to put its
   cursors back before it reads the screen.
 
-Seventeen planted bugs each failed a test.
+Eighteen planted bugs each failed a test.
 
-**Differs on purpose:** text windows show the cursor as two lines at the foot of the
-cell, where NitrOS-9 turns the whole cell over. A cursor that reaches past the right edge
-of the screen, as proportional text can make one, is cut off there; GrfDrv's goes on at
-the left edge, a line down.
+**Differs on purpose:** a cursor that reaches past the right edge of the screen, as
+proportional text can make one, is cut off there; GrfDrv's goes on at the left edge, a
+line down.
 
 ## Blinking text
 
@@ -292,7 +293,7 @@ command can reach, did not.
 - Text windows do not keep the blink attribute.
 - The graphics pointer a program selects (`GCSet`, `PutGC`) is not drawn (it
   is now; see "The graphics pointer" above), nor is a text cursor in graphics
-  windows (nor that: see "The text cursor in graphics windows").
+  windows (nor that: see "The text cursor, as NitrOS-9 shows it").
 - `F$MapBlk` and `F$ClrBlk` are missing, and `SS.ScInf` is wrong for text
   windows.
 - Overlays nest 4 deep; GrfDrv took 7.

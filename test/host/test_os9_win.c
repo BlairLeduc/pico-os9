@@ -1699,6 +1699,16 @@ static int test_gfx_cursor(void) {
           line[8] == o->scr->pal256[0], "in 256 colours");
     os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(o->gfx.y_offset + 9u), line);
     CHECK(line[0] == o->scr->pal256[255], "10 lines high");
+
+    /* In a text window, all of a cell. */
+    os9_win_set_status_bar(&wm, false);
+    win_send(o, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 1, 0, 0, 40, 24, 2, 0, 0, 0x1B, 0x21, 0x20 }, 15u);
+    pal = o->scr->text.palette;
+    for (unsigned y = 0; y < 11u; y++) {
+        os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(40u + y), line);
+        CHECK(line[7] == pal[0] && line[8] == pal[(y < 10u) ? 2 : 0] &&
+              line[15] == pal[(y < 10u) ? 2 : 0] && line[16] == pal[0], "line %u in text", y);
+    }
     return 0;
 }
 
