@@ -6,8 +6,8 @@ file keeps the record (`EL §14.3`).
 
 ## OS-9's keyboard mouse
 
-2026-12-13, on the host; not yet checked on the PicoCalc. Replaces the mouse mode
-of our own with the one in NitrOS-9's VTIO (`design.md` §8 #24).
+2026-12-13, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with the PKB2
+keyboard firmware). Replaces the mouse mode of our own with the one in NitrOS-9's VTIO (`design.md` §8 #24).
 
 - `Ctrl+Tab` turns it on and off, where a CoCo 3 has `Ctrl+Clear`. Each window
   has its own setting, and a new window starts with that of the one displayed.
@@ -17,17 +17,23 @@ of our own with the one in NitrOS-9's VTIO (`design.md` §8 #24).
   menu's row; and our arrow. A text window has no pointer, as on a CoCo 3.
 - `SS.Joy` is the pointer while it is on, and the arrows, `Ctrl` and `Shift` while
   it is off. Koronis Rift should need no mouse at all: `Ctrl` is the fire button.
-
 - `Shift+Left` and `Shift+Right` work, as text and for the mouse, with the PKB2
   keyboard firmware (`BlairLeduc/picocalc-pkb2`); with the stock one they are
-  still `Shift+Tab` and `Shift+Del`. Checked by running
-  its own code (`4ea7df5`) on the host into our keymap, not with the keyboard.
+  still `Shift+Tab` and `Shift+Del`. Its own code
+  (`4ea7df5`) was also run on the host into our keymap.
 - `SS.KySns` and `SS.Joy` now see Up and Down while Shift is held, and an arrow
   let go under Shift no longer stays down.
 
 `gshell` on EOU 1.0.1 was worked with these keys on the host: the pointer went to
-the corner and by both steps, and `F1` opened a menu. 23 planted bugs each failed
+the corner and by both steps, and `F1` opened a menu. 29 planted bugs each failed
 a test.
+
+On the PicoCalc it booted in 1,069 ms. The owner was given a list to try (Shift and
+the arrows at the shell, the mouse in `gshell`, each window's own setting, Koronis
+Rift, and the keyboard firmware's own keys) and reported that it works; the items
+were not reported one by one. After 27 minutes the counters showed no keyboard
+error, lost key, late audio refill or lost log line. Not tried on the board with the
+stock keyboard firmware.
 
 ## The graphics pointer
 
