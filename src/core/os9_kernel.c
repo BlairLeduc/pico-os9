@@ -541,6 +541,16 @@ static void detach_child_from_parent(os9_kernel_t *k, os9_proc_t *parent,
     }
 }
 
+/* Empty the DAT, letting go of the blocks that were kept for being in it. */
+static void proc_unmap_all(os9_kernel_t *k, os9_proc_t *p) {
+    for (unsigned s = 0; s < OS9_DAT_SLOTS; s++) {
+        if (((p->held_slots >> s) & 1u) != 0u) os9_mem_release(&k->mem, p->vm.dat.block[s]);
+        os9_vm_unmap_slot(&p->vm, s);
+        p->slot_links[s] = 0;
+    }
+    p->held_slots = 0u;
+}
+
 static void proc_exit(os9_kernel_t *k, os9_proc_t *p, uint8_t exit_status) {
     /* 0. Clean up any alarms/VIRQs owned by or targeting this exiting PID. */
     if (k->alarm_pid_sig != 0u && k->alarm_pid_sig != 1u &&
@@ -580,10 +590,7 @@ static void proc_exit(os9_kernel_t *k, os9_proc_t *p, uint8_t exit_status) {
         p->p_modul         = 0;
         p->primary_mod_idx = OS9_MOD_INVALID;
     }
-    for (unsigned s = 0; s < OS9_DAT_SLOTS; s++) {
-        os9_vm_unmap_slot(&p->vm, s);
-        p->slot_links[s] = 0;
-    }
+    proc_unmap_all(k, p);
 
     /* 4. Orphan living children and reap already-dead children (fexit.asm:100-116). */
     uint8_t cid = p->child_pid;
@@ -1055,10 +1062,7 @@ static bool sys_chain(os9_kernel_t *k, os9_proc_t *p) {
         p->primary_mod_idx = OS9_MOD_INVALID;
     }
     (void)proc_resize_data(k, p, 0u, false);
-    for (unsigned s = 0; s < OS9_DAT_SLOTS; s++) {
-        os9_vm_unmap_slot(&p->vm, s);
-        p->slot_links[s] = 0;
-    }
+    proc_unmap_all(k, p);
 
     if (same_mod && k->moddir.entries[mod_idx].link_cnt > 0u &&
         k->moddir.entries[mod_idx].link_cnt != 0xFFFFu) {

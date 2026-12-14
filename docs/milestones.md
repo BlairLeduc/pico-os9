@@ -4,6 +4,35 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Get/Put buffers, and what the two cores share
+
+2026-12-14, on the host. Not yet run on the PicoCalc.
+
+A review of the window driver found these. Each was seen to fail, or found by reading,
+before it was put right:
+
+- **What is under an overlay was in a buffer that programs could replace** (group `$FE`).
+  `OWEnd` then read past the end of the smaller one. It is in group `$FF`, NitrOS-9's own
+  for this, which the commands refuse, as NitrOS-9 does.
+- **`KillBuf` of group 0 killed every buffer,** every program's. It kills none, and is now
+  an error, as is a buffer that does not exist. `PSet` of group 0 is no pattern, whatever
+  the buffer.
+- **A buffer killed in the middle of its `GPLoad`** left the rest of the load going into
+  the next buffer in its place.
+- **A buffer killed while mapped (`SS.MpGPB`)** gave its memory to the next that asked, while
+  the process could still write to it. It is kept until the process unmaps it or ends.
+- **What was drawn as the display took the list of what to draw** could be missed, and stay
+  undrawn until something else was drawn there. It is now taken in one step.
+- **Core 1 could look up a buffer, or the window displayed, as Core 0 changed it.** Those
+  changes are now made with the lock held. Copying pixels is not, as it can take tens of
+  milliseconds.
+- **A pointer's picture 65,535 wide made a redraw take 22 ms longer** on the Mac. Only what
+  is on the screen is looked at.
+
+The case `gpbufs` has the errors of 40 such commands, recorded from NitrOS-9. The tests'
+lock now checks that what Core 1 looks up changes only while it is held, in 83 recorded
+cases and seven of `test_os9_win`'s tests, and one test has a thread for each core.
+
 ## The sub-pixel view
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).

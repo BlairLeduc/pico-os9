@@ -157,10 +157,15 @@ static inline uint16_t stride_for(uint16_t width, uint8_t bpp) {
     return (uint16_t)((bits + 7u) / 8u);
 }
 
+/* Core 1 may be taking them: what was drawn is there before its bit is. */
+static inline void add_bands(os9_gfx_surface_t *s, uint32_t bands) {
+    (void)__atomic_fetch_or(&s->dirty_bands, bands, __ATOMIC_RELEASE);
+}
+
 static inline void mark_surface_y(os9_gfx_surface_t *s, int32_t y) {
     int32_t py = y + (int32_t)s->y_offset;
     if (py >= 0 && py < (int32_t)OS9_PANEL_H) {
-        s->dirty_bands |= (1u << ((uint32_t)py >> 4));
+        add_bands(s, 1u << ((uint32_t)py >> 4));
     }
 }
 
@@ -177,9 +182,7 @@ static inline void mark_surface_yrange(os9_gfx_surface_t *s, int32_t y0, int32_t
     if (py1 >= (int32_t)OS9_PANEL_H) py1 = (int32_t)OS9_PANEL_H - 1;
     uint32_t b0 = (uint32_t)py0 >> 4;
     uint32_t b1 = (uint32_t)py1 >> 4;
-    for (uint32_t b = b0; b <= b1 && b < 20u; b++) {
-        s->dirty_bands |= (1u << b);
-    }
+    add_bands(s, (2u << b1) - (1u << b0));
 }
 
 void os9_gfx_surface_mark_rows(os9_gfx_surface_t *s, int32_t y0, int32_t y1) {
@@ -1069,9 +1072,11 @@ bool os9_gfx_wide_line(const os9_gfx_surface_t *s, const os9_gfx_cursor_t *cur,
         }
     }
     if (ptr != NULL) {
-        for (int32_t x = ptr->x; x < ptr->x + (int32_t)ptr->pic.width; x++) {
-            if (x >= 0 && x < (int32_t)OS9_WIDE_W) wide[x] ^= (uint8_t)os9_gfx_pointer_bits(ptr, s, x, y);
-        }
+        /* A picture may be 65535 wide, and this is done with the lock held. */
+        int32_t x0 = (ptr->x < 0) ? 0 : ptr->x, x1 = ptr->x + (int32_t)ptr->pic.width;
+        if (x1 > (int32_t)OS9_WIDE_W) x1 = (int32_t)OS9_WIDE_W;
+        if (y < ptr->y || y >= ptr->y + (int32_t)ptr->pic.height) x1 = x0;
+        for (int32_t x = x0; x < x1; x++) wide[x] ^= (uint8_t)os9_gfx_pointer_bits(ptr, s, x, y);
     }
     return true;
 }
@@ -1208,7 +1213,7 @@ static void gp_free_entry(os9_gp_mgr_t *mgr, os9_gp_buf_t *b, os9_mem_t *mem) {
         }
     }
     for (uint16_t i = 0; i < nblks; i++) {
-        os9_mem_free(mem, (uint16_t)(first + i));
+        os9_mem_release(mem, (uint16_t)(first + i)); /* a process may have it mapped */
     }
 }
 
@@ -1257,7 +1262,7 @@ uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
                    uint8_t group, uint8_t buf_id, uint32_t byte_len,
                    os9_gp_buf_t **out_buf) {
     if (mgr == NULL || mem == NULL) return OS9_E_BUG;
-    if (group == 0u || group == 0xFFu || buf_id == 0u) return OS9_E_BADBUF;
+    if (group == 0u || buf_id == 0u) return OS9_E_BADBUF;
     if (byte_len == 0u || byte_len > 262144u) return OS9_E_ILLARG;
 
     os9_gp_buf_t *existing = os9_gp_find(mgr, group, buf_id);
@@ -1295,6 +1300,7 @@ uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
     slot->in_use     = true;
     slot->group      = group;
     slot->buf_id     = buf_id;
+    slot->serial     = ++mgr->serial;
     slot->data_bytes = byte_len;
     slot->first_blk  = first;
     slot->num_blks   = nblks;
@@ -1309,19 +1315,22 @@ uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
     return OS9_E_OK;
 }
 
-void os9_gp_kill(os9_gp_mgr_t *mgr, os9_mem_t *mem, uint8_t group, uint8_t buf_id) {
-    if (mgr == NULL) return;
+uint8_t os9_gp_kill(os9_gp_mgr_t *mgr, os9_mem_t *mem, uint8_t group, uint8_t buf_id) {
+    uint8_t err = OS9_E_BADBUF;
+    if (mgr == NULL) return err;
     for (unsigned i = 0; i < mgr->top; i++) {
-        if (!mgr->bufs[i].in_use) continue;
-        if (group == 0u || (mgr->bufs[i].group == group &&
-                            (buf_id == 0u || mgr->bufs[i].buf_id == buf_id))) {
-            gp_free_entry(mgr, &mgr->bufs[i], mem);
+        os9_gp_buf_t *b = &mgr->bufs[i];
+        if (b->in_use && b->group == group && (buf_id == 0u || b->buf_id == buf_id)) {
+            gp_free_entry(mgr, b, mem);
+            err = OS9_E_OK;
         }
     }
+    return err;
 }
 
 void os9_gp_kill_all(os9_gp_mgr_t *mgr, os9_mem_t *mem) {
-    os9_gp_kill(mgr, mem, 0u, 0u);
+    if (mgr == NULL) return;
+    for (unsigned i = 0; i < mgr->top; i++) gp_free_entry(mgr, &mgr->bufs[i], mem);
 }
 
 bool os9_gp_has_picture(const os9_gp_buf_t *b) {
@@ -1394,10 +1403,10 @@ static void gp_write_pixel(os9_gp_buf_t *b, uint16_t x, uint16_t y, uint16_t v) 
     }
 }
 
-uint8_t os9_gp_getblk(os9_gp_mgr_t *mgr, os9_mem_t *mem,
-                      const os9_gfx_surface_t *s,
-                      uint8_t group, uint8_t buf_id,
-                      int32_t x, int32_t y, uint16_t w, uint16_t h) {
+uint8_t os9_gp_for_block(os9_gp_mgr_t *mgr, os9_mem_t *mem,
+                         const os9_gfx_surface_t *s,
+                         uint8_t group, uint8_t buf_id,
+                         uint16_t w, uint16_t h, os9_gp_buf_t **out_buf) {
     if (s == NULL || !s->allocated) return OS9_E_WUNDEF;
     if (w == 0u || h == 0u) return OS9_E_BUFSIZ;
 
@@ -1419,15 +1428,18 @@ uint8_t os9_gp_getblk(os9_gp_mgr_t *mgr, os9_mem_t *mem,
     b->width  = w;
     b->height = h;
     b->stride = stride;
-    memset(b->data, 0, need);
+    *out_buf  = b;
+    return OS9_E_OK;
+}
 
-    for (uint16_t ry = 0; ry < h; ry++) {
-        for (uint16_t rx = 0; rx < w; rx++) {
+void os9_gp_copy_block(os9_gp_buf_t *b, const os9_gfx_surface_t *s, int32_t x, int32_t y) {
+    memset(b->data, 0, (size_t)b->stride * b->height);
+    for (uint16_t ry = 0; ry < b->height; ry++) {
+        for (uint16_t rx = 0; rx < b->width; rx++) {
             uint16_t v = os9_gfx_get_pixel(s, x + (int32_t)rx, y + (int32_t)ry);
             gp_write_pixel(b, rx, ry, v);
         }
     }
-    return OS9_E_OK;
 }
 
 uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,

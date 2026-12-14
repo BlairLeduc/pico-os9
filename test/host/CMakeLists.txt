@@ -91,7 +91,12 @@ foreach(t ${PICO_OS9_HOST_TESTS})
     set_tests_properties(${t} PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
 
-# Its recordings, and where it draws a picture that differs.
+# It has a thread for each core.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(test_os9_win PRIVATE Threads::Threads)
+
+# test_gfx_oracle's recordings, and where it draws a picture that differs.
 set(PICO_OS9_GFX_DIFF_DIR "${CMAKE_CURRENT_BINARY_DIR}/gfx_diff")
 file(MAKE_DIRECTORY "${PICO_OS9_GFX_DIFF_DIR}")
 target_compile_definitions(test_gfx_oracle PRIVATE
