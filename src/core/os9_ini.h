@@ -32,6 +32,7 @@ typedef struct {
     os9_vm_cpu_mode_t  cpu_mode;          /* default OS9_VM_CPU_6309_NAT     */
     uint8_t            console_sty;       /* OS9_STY_PC_40/53/64/80X32       */
     bool               status_bar;        /* default true                    */
+    bool               subpixel;          /* view: default true, by sub-pixel */
     os9_ramdisk_mode_t ramdisk_mode;      /* default OS9_RAMDISK_PRESERVE    */
     char               ramdisk_path[OS9_INI_PATH_MAX];
     uint16_t           clock_mhz;         /* 0 = build default, 150, or 300  */

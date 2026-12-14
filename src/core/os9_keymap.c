@@ -178,6 +178,8 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
             return down ? res_hotkey(OS9_HOTKEY_MODE_80) : res_none();
         case 's': case 'S': case OS9_PCKEY_F5:
             return down ? res_hotkey(OS9_HOTKEY_STATUS_BAR) : res_none();
+        case 'v': case 'V':
+            return down ? res_hotkey(OS9_HOTKEY_VIEW) : res_none();
         case 'm': case 'M':
             return down ? res_hotkey(OS9_HOTKEY_MENU) : res_none();
         case OS9_PCKEY_UP:

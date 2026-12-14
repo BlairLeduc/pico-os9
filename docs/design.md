@@ -579,10 +579,10 @@ foreground onto the 320×320 RGB565 LCD.
 | `STy` | Mode | Dimensions | Colors | PicoCalc 320×320 Rendering |
 |---:|---|---|---:|---|
 | 1 | Text | 40×24 | 8 fg / 8 bg | 8×10 font (320×240 centered or top-aligned + status bar) |
-| 2 | Text | 80×24 | 8 fg / 8 bg | Crisp 4×10 font (320×240, 1:1 no blur!) |
-| 5 | Graphics | 640×192 | 2 | 2:1 horizontal average (or RGB-stripe subpixel toggle, CoCo3 M5) |
+| 2 | Text | 80×24 | 8 fg / 8 bg | Crisp 4×10 font (320×240, 1:1 no blur!), or 8×10 by sub-pixel (`Alt+V`) |
+| 5 | Graphics | 640×192 | 2 | 2:1 horizontal average, or by sub-pixel (`Alt+V`) |
 | 6 | Graphics | 320×192 | 4 | 1:1 exact pixel mapping (centered vertically) |
-| 7 | Graphics | 640×192 | 4 | 2:1 horizontal average / RGB-stripe subpixel |
+| 7 | Graphics | 640×192 | 4 | 2:1 horizontal average, or by sub-pixel (`Alt+V`) |
 | 8 | Graphics | 320×192 | 16 | 1:1 exact pixel mapping (centered vertically) |
 
 #### PicoCalc-native extended screen types (`STy >= 16`)
@@ -592,7 +592,7 @@ foreground onto the 320×320 RGB565 LCD.
 | 16 (`$10`) | Native Text | 40×32 | 16 fg / 16 bg | 8×10 font, full 320×320 (40×31 when 10 px status bar enabled) |
 | 17 (`$11`) | Native Text | 53×32 | 16 fg / 16 bg | 6×10 font, 318×320 |
 | 18 (`$12`) | Native Text | 64×32 | 16 fg / 16 bg | 5×10 font (from Starter), full 320×320 — default console |
-| 19 (`$13`) | Native Text | 80×32 | 16 fg / 16 bg | 4×10 font, full 320×320 |
+| 19 (`$13`) | Native Text | 80×32 | 16 fg / 16 bg | 4×10 font, full 320×320, or 8×10 by sub-pixel (`Alt+V`) |
 | 20 (`$14`) | Native Graphics | 320×320 | 16 (palette) | 4 bpp, 51,200 bytes in PSRAM |
 | 21 (`$15`) | Native Graphics | 320×320 | 256 (palette) | 8 bpp, 102,400 bytes in PSRAM |
 | 22 (`$16`) | Native Graphics | 320×320 | 65,536 (RGB565) | 16 bpp, 204,800 bytes in PSRAM |
@@ -609,6 +609,12 @@ foreground onto the 320×320 RGB565 LCD.
   into a 16-row SRAM RGB565 strip, and DMAs to the LCD (`HW §4`, §10).
   A text window is drawn from a copy made as the redraw begins, so a
   picture is of one moment however much is printed meanwhile.
+- **The sub-pixel view** (on by default; `Alt+V`, or `view = averaged` in `os9.ini`, for the other):
+  as in pico-coco3 (CoCo3 M5), what is 640 wide is drawn by the panel's red, green and
+  blue stripes, which run in that order from the left (CoCo3 §7). Each takes the third
+  of its panel pixel that it covers, filtered over five stripes (1, 2, 3, 2, 1). That is
+  types 5 and 7, the mapped 640-wide screens, and 80-column text, which then uses the
+  8×10 font made bold: an upright one pixel wide is half a panel pixel, and faint.
 - **Optional 10 px PicoCalc status bar:** Toggleable via **`Alt+S`** / **`Alt+F5`**
   (avoiding `Alt+B`, which the STM32 southbridge consumes internally per
   `HW §6.3`), displaying active window (`/term`, `/w1`–`/w7`), screen mode,

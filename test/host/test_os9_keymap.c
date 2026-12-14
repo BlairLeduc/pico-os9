@@ -102,6 +102,8 @@ int main(void) {
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MODE_80, "Alt+F4 mode hotkey failed");
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, 'S', false);
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_STATUS_BAR, "Alt+S status bar hotkey failed");
+    r = os9_keymap_feed(&km, OS9_KBD_PRESS, 'v', false);
+    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_VIEW, "Alt+V view hotkey failed");
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_F5, false);
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_STATUS_BAR, "Alt+F5 status bar hotkey failed");
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_UP, false);

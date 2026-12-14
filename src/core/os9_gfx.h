@@ -191,6 +191,22 @@ void os9_gfx_render_marks(const os9_gfx_surface_t *s, const os9_gfx_cursor_t *cu
                           const uint16_t pal16[16], const uint16_t pal256[256],
                           uint16_t panel_y, uint16_t out[OS9_PANEL_W]);
 
+/* The sub-pixel view of a line 640 wide, as pico-coco3's (panel.h there): the panel's
+ * red, green and blue stripes, in that order from the left, each take the third of
+ * their panel pixel that they cover, filtered over five stripes (1, 2, 3, 2, 1).
+ * `wide` is the line's 640 pixels as colours of `pal16`. */
+void os9_gfx_subpixel_row(const uint8_t wide[OS9_WIDE_W], const uint16_t pal16[16],
+                          uint16_t out[OS9_PANEL_W]);
+
+/* A line of 1 or 2 bits a pixel, as 640 colours. */
+void os9_gfx_widen(const uint8_t *row, uint8_t bpp, uint8_t wide[OS9_WIDE_W]);
+
+/* The line of a 640-wide screen at `panel_y` with the marks of
+ * os9_gfx_render_marks() in it, or false if this is not one or has no line there. */
+bool os9_gfx_wide_line(const os9_gfx_surface_t *s, const os9_gfx_cursor_t *cur,
+                       const os9_gfx_pointer_t *ptr, uint16_t panel_y,
+                       uint8_t wide[OS9_WIDE_W]);
+
 /* Render one 320-pixel RGB565 panel scanline `panel_y` (0..OS9_PANEL_H-1). */
 void os9_gfx_render_scanline(const os9_gfx_surface_t *s,
                              const uint16_t pal16[16],

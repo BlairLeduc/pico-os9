@@ -81,6 +81,7 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 | `Alt+F3` | Switch active window to **64×32** (5×10, default) |
 | `Alt+F4` | Switch active window to **80×32** (4×10) |
 | `Alt+S` / `Alt+F5` | Toggle 10 px status bar |
+| `Alt+V` | Show 640-wide graphics and 80-column text by sub-pixel, or averaged |
 | `Alt+Up` / `Alt+Down` | Adjust LCD backlight |
 | `Ctrl+Tab` | Turn OS-9's keyboard mouse on or off in this window (`Ctrl+Clear` on a CoCo 3); the status bar shows `M` |
 | `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, font, bar, VM speed, backlight, save INI, reboot) |
@@ -145,6 +146,7 @@ Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, 
 | `cpu` | `cpu_mode` | `6809`, `6309`, `6309_emu` | `6309` |
 | `console_sty` | `font`, `console` | `40` (`16`), `53` (`17`), `64` (`18`), `80` (`19`) | `64` |
 | `status_bar` | `bar` | `on` / `off` (`true`/`false`/`1`/`0`) | `on` |
+| `view` | — | `subpixel` to use the panel's red, green and blue stripes for what is 640 wide, or `averaged` | `subpixel` |
 | `ramdisk` | `r0` | `preserve`, `format`, or SD path to preload into `/r0` | `preserve` |
 | `clock_mhz` | `clock` | `150`, `300`, or `default` | `150` |
 | `vm_speed` | `speed` | `max` (`0`), `3.58`, `1.79` (`coco`), `0.89`, or `100`–`20000` (kHz) | `max` |

@@ -145,6 +145,7 @@ void os9_ini_defaults(os9_ini_t *cfg) {
     cfg->cpu_mode     = OS9_VM_CPU_6309_NAT;
     cfg->console_sty  = OS9_STY_PC_64X32;
     cfg->status_bar   = true;
+    cfg->subpixel     = true;
     cfg->ramdisk_mode = OS9_RAMDISK_PRESERVE;
     cfg->clock_mhz    = 0u; /* use build default (150 MHz unless built at 300) */
     cfg->lcd_bkl      = 0u; /* keep MCU default */
@@ -225,6 +226,12 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
             return true;
         }
         return false;
+    }
+    if (streq_ci(key, "view")) {
+        bool sub = streq_ci(val, "subpixel");
+        if (!sub && !streq_ci(val, "averaged")) return false;
+        cfg->subpixel = sub;
+        return true;
     }
     if (streq_ci(key, "ramdisk") || streq_ci(key, "r0")) {
         if (val[0] == '\0' || streq_ci(val, "preserve") || streq_ci(val, "auto")) {
@@ -491,6 +498,7 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     fmt_append(out, cap, &pos, "cpu = %s\n", os9_ini_cpu_name(cfg->cpu_mode));
     fmt_append(out, cap, &pos, "console_sty = %u\n", os9_ini_sty_cols(cfg->console_sty));
     fmt_append(out, cap, &pos, "status_bar = %s\n", cfg->status_bar ? "on" : "off");
+    fmt_append(out, cap, &pos, "view = %s\n", cfg->subpixel ? "subpixel" : "averaged");
 
     if (cfg->ramdisk_mode == OS9_RAMDISK_FORMAT) {
         fmt_append(out, cap, &pos, "ramdisk = format\n");
