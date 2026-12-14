@@ -4,6 +4,32 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Characters `$80` to `$FF`
+
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w` at `4e03ea1`).
+
+- Every byte from `$20` to `$FF` now shows what NitrOS-9 shows (`design.md` §8 #27): the
+  international characters for `$C1`-`$DA`, `$E1`-`$FA`, `$AA`-`$AF` and `$BA`-`$BF`, and a
+  full stop for most others. Text windows used to show nothing for them, and graphics
+  windows had `$80`-`$BF` the wrong way round.
+- The four built-in fonts have the GIME's 32 international characters, drawn after their
+  own letters, where they had control pictures and line pieces that nothing used.
+- What a font has no character for is a dot on the seventh line, not the fourth.
+- Two faults of ours with `PropSw`: a character is followed by a blank column even if it
+  is 8 wide, and one with a blank column in the middle ends there. `BoldSw` is applied
+  before a character is moved left, not after.
+- Four new recordings; all 82 cases match.
+
+Fifteen planted bugs each failed a test. On the PicoCalc it booted in 1,085 ms with
+nothing wrong in the log, and the owner found that the characters look great for a
+320-pixel display.
+
+**Differs on purpose:** a grave accent stays one in text windows. NitrOS-9 shows an
+apostrophe, as the GIME has no grave accent. A wide proportional character at the right
+edge is cut off there, where GrfDrv runs it on to the next line of pixels. And a font
+whose size is not a multiple of 32 ends where it ends: GrfDrv goes on into the rest of
+the buffer, which holds whatever was there.
+
 ## The text cursor, as NitrOS-9 shows it
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w` at `91f68a4`).
@@ -302,7 +328,7 @@ command can reach, did not.
 - `F$MapBlk` and `F$ClrBlk` are missing, and `SS.ScInf` is wrong for text
   windows.
 - Overlays nest 4 deep; GrfDrv took 7.
-- Characters `$80`-`$FF` differ, unknown escapes return no error, and
+- Characters `$80`-`$FF` differ (no longer; see "Characters `$80` to `$FF`"), unknown escapes return no error, and
   CoVDG-style windows are not there.
 
 ## Get/Put buffers share blocks (`gshell` text fault)

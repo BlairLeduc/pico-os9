@@ -829,7 +829,7 @@ void os9_gfx_draw_glyph(os9_gfx_surface_t *s, int32_t px, int32_t py,
                         const uint8_t *rows, uint8_t width, uint8_t height,
                         uint16_t fg, uint16_t bg,
                         bool opaque, bool bold, bool underline) {
-    if (s == NULL || !s->allocated || rows == NULL || width > 8u) return;
+    if (s == NULL || !s->allocated || rows == NULL || width > 9u) return;
     for (uint8_t ry = 0u; ry < height; ry++) {
         uint8_t bits = rows[ry];
         if (bold) {

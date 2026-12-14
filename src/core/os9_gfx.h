@@ -154,7 +154,8 @@ void os9_gfx_draw_char(os9_gfx_surface_t *s, int32_t px, int32_t py,
                        uint16_t fg, uint16_t bg,
                        bool opaque, bool bold, bool underline);
 
-/* Draw `rows[height]` MSB-aligned 1bpp glyph rows `width` (1..8) pixels wide.
+/* Draw `rows[height]` MSB-aligned 1bpp glyph rows `width` (1..9) pixels wide, the
+ * ninth always blank.
  * The last row becomes a solid rule when `underline` is set. */
 void os9_gfx_draw_glyph(os9_gfx_surface_t *s, int32_t px, int32_t py,
                         const uint8_t *rows, uint8_t width, uint8_t height,
