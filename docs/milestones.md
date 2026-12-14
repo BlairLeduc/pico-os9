@@ -35,7 +35,8 @@ it much worse: a redraw took up to 369 ms, and text moved on in the middle of it
 benchmark had only read sectors near the start of the image, and did not time the redraw.
 
 Eight planted bugs each failed a test. The host tests cover the copy; what is between the two
-cores and on the card is the benchmark's. **Not checked:** how `dir -x -e` scrolls now, by eye.
+cores and on the card is the benchmark's. The owner then ran `dir -x -e` again, on a build
+that also had the sub-pixel view: much better.
 
 ## Characters `$80` to `$FF`
 
