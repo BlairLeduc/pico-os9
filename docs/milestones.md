@@ -6,7 +6,8 @@ file keeps the record (`EL §14.3`).
 
 ## Key events in batches
 
-2026-12-13, on the host only; not yet checked on the PicoCalc.
+2026-12-13, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with the PKB2
+keyboard firmware).
 
 - With the PKB2 keyboard firmware, a poll reads its count of events and then only
   those, in one transaction, where it was one for each event and one more to find the
@@ -20,6 +21,14 @@ file keeps the record (`EL §14.3`).
 
 PKB2's own code (`4ea7df5`) gave every count from 0 to 31 events in order on the host,
 both ways.
+
+On the PicoCalc it booted in 1,086 ms and said `keys=batch`. The longest empty poll
+was 4,997 µs. The owner was given a list to try (fast typing, several keys at once, a
+held key, Shift with the arrows, and Koronis Rift or `gshell`) and reported that all
+was well; the items were not reported one by one. In that time, 331 s from boot,
+1,028 events were read and the longest poll was 53.7 ms, with `sb_err=0 kbd_ovf=0
+aud_late=0 log_drop=0`. Not tried on the board with the stock keyboard firmware, and
+the old way was not timed under the same typing.
 
 ## OS-9's keyboard mouse
 

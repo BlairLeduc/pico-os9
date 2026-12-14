@@ -1805,8 +1805,11 @@ is the same 4.5 ms. The Pico SDK's read wants its length in advance, so this tak
 small loop on the I²C block's own registers (`pico-os9`, `southbridge.c`). Read the
 version first and the four-byte signature at `0x12` only if it says `0x20`: a slave
 with two bytes to give may hold the clock low when asked for more. The estimates are
-from the bit rate, and the early stop is from the source of the firmware's I²C
-library (STM32duino 2.10.0), **not yet measured on the board**.
+from the bit rate. **Measured on a Plus 2 W, 2026-12-13:** the longest empty poll
+was 4,997 µs; the longest while a few keys were pressed 7,643 µs (two events by the
+estimate, 7.2 ms); the longest in heavy typing 53,671 µs (about three full batches).
+Stopping early did the firmware no harm: 1,028 events in 331 s, with no failed
+transaction. The number of events in each poll was not logged.
 
 ---
 
