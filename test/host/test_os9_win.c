@@ -1555,6 +1555,70 @@ static int test_keyboard_mouse(void) {
     return 0;
 }
 
+/* Characters of `row` in the window displayed that show anything but background. */
+static unsigned shown_cells(os9_win_mgr_t *wm, const os9_win_t *w, unsigned row) {
+    uint16_t line[OS9_PANEL_W];
+    uint8_t  lit[OS9_TEXT_MAX_COLS] = { 0 };
+    unsigned gw = w->text.font->width, gh = w->text.font->height, n = 0u;
+    for (unsigned y = 0; y < gh; y++) {
+        unsigned top = (OS9_PANEL_H - w->text.rows * gh) / 2u;
+        os9_win_render_panel_scanline(wm, NULL, (uint16_t)(top + row * gh + y), line);
+        for (unsigned x = 0; x < w->text.cols * gw; x++) {
+            if (line[x] != w->scr->text.palette[w->text.bg]) lit[x / gw] = 1u;
+        }
+    }
+    for (unsigned c = 0; c < w->text.cols; c++) n += lit[c];
+    return n;
+}
+
+/* Blinking text goes and comes back at the GIME's rate, and only its rows are drawn. */
+static int test_text_blink(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    bool is_text, full, status;
+
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    os9_win_set_status_bar(&wm, false);
+    os9_win_t *w = os9_win_get(&wm, 1u), *o = os9_win_get(&wm, 2u);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0, 0x1B, 0x21, 0x05, 0x20 }, 14u);
+    /* Row 3: "AB" blinks, underlined, and "C" does not. Row 4: "D". Row 20: "E" blinks. */
+    win_send(w, (const uint8_t[]){ 0x02, 0x20, 0x23, 0x1F, 0x24, 0x1F, 0x22, 'A', 'B', 0x1F, 0x23,
+                                   0x1F, 0x25, 'C', 0x0D, 0x0A, 'D' }, 17u);
+    win_send(w, (const uint8_t[]){ 0x02, 0x20, 0x34, 0x1F, 0x24, 'E' }, 6u);
+
+    os9_win_blink_tick(&wm, 0u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(shown_cells(&wm, w, 3u) == 3u && shown_cells(&wm, w, 20u) == 1u, "all of it shows at first");
+    os9_win_blink_tick(&wm, 146000u);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) == 0u, "nothing changes for 146 ms");
+
+    os9_win_blink_tick(&wm, 147000u);
+    uint32_t mask = os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(is_text && !full && mask == ((1u << 3) | (1u << 20)), "rows 3 and 20 change (0x%08X)", (unsigned)mask);
+    CHECK(shown_cells(&wm, w, 3u) == 1u, "\"AB\" and its underline are hidden, and \"C\" is not");
+    CHECK(shown_cells(&wm, w, 4u) == 1u && shown_cells(&wm, w, 20u) == 0u, "\"D\" stays and \"E\" goes");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) == 0u, "and only once");
+
+    /* The cursor is still seen on a hidden character. */
+    win_send(w, (const uint8_t[]){ 0x02, 0x20, 0x34, 0x05, 0x21 }, 5u);
+    CHECK(shown_cells(&wm, w, 20u) == 1u, "the cursor does not blink");
+    win_send(w, (const uint8_t[]){ 0x05, 0x20 }, 2u);
+
+    /* A window selected later is at the same point as any other. */
+    win_send(o, (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0, 0x05, 0x20, 0x1F, 0x24, 'F',
+                                   0x1B, 0x21 }, 17u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(full && shown_cells(&wm, o, 0u) == 0u, "\"F\" is hidden as well");
+    os9_win_blink_tick(&wm, 294000u);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) == 1u, "and comes back");
+    win_send(w, (const uint8_t[]){ 0x1B, 0x21 }, 2u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(shown_cells(&wm, w, 3u) == 3u, "as \"AB\" does, though not displayed at the time");
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -1563,6 +1627,7 @@ int main(void) {
     if (test_overlays_and_lines() != 0) return 1;
     if (test_ascrn_montr_joy_unit() != 0) return 1;
     if (test_gp_capacity() != 0) return 1;
+    if (test_text_blink() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);

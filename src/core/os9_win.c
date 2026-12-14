@@ -969,6 +969,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->prop         = w->prop;
     ov->reverse      = w->text.reverse;
     ov->underline    = w->text.underline;
+    ov->blink        = w->text.blink;
     ov->dp_x         = w->dp_x;
     ov->dp_y         = w->dp_y;
     ov->mv_wtype     = w->mv_wtype;
@@ -1095,6 +1096,7 @@ static uint8_t exec_owend(os9_win_t *w) {
     w->prop         = ov->prop;
     w->text.reverse   = ov->reverse;
     w->text.underline = ov->underline;
+    w->text.blink     = ov->blink;
     w->dp_x         = ov->dp_x;
     w->dp_y         = ov->dp_y;
     w->mv_wtype     = ov->mv_wtype;
@@ -3845,6 +3847,11 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
     mgr_unlock(mgr);
 }
 
+void os9_win_blink_tick(os9_win_mgr_t *mgr, uint64_t now_us) {
+    if (mgr == NULL) return;
+    mgr->blink_off = ((now_us / OS9_BLINK_US) & 1u) != 0u;
+}
+
 uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
                                bool *out_full, bool *out_status) {
     if (mgr == NULL) {
@@ -3879,6 +3886,7 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
         is_text = true;
         mask = w->scr->text.dirty_rows;
         w->scr->text.dirty_rows = 0u;
+        mask |= os9_cfb_set_blink_off(&w->scr->text, mgr->blink_off);
     } else {
         is_text = false;
         for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {

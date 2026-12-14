@@ -48,17 +48,24 @@ static inline void mark_row(os9_console_fb_t *fb, uint8_t row) {
     }
 }
 
-static inline void set_ul(os9_console_fb_t *fb, uint8_t row, uint8_t col, bool on) {
+static inline void set_bit(uint8_t *bits, uint8_t col, bool on) {
     uint8_t mask = (uint8_t)(1u << (col & 7u));
     if (on) {
-        fb->scr->ul[row][col >> 3] |= mask;
+        bits[col >> 3] |= mask;
     } else {
-        fb->scr->ul[row][col >> 3] &= (uint8_t)~mask;
+        bits[col >> 3] &= (uint8_t)~mask;
     }
 }
 
-static inline bool get_ul(const os9_console_fb_t *fb, uint8_t row, uint8_t col) {
-    return (fb->scr->ul[row][col >> 3] & (uint8_t)(1u << (col & 7u))) != 0u;
+static inline bool get_bit(const uint8_t *bits, uint8_t col) {
+    return (bits[col >> 3] & (uint8_t)(1u << (col & 7u))) != 0u;
+}
+
+/* Underline and blink, as they go with a character. */
+static inline void set_flags(os9_console_fb_t *fb, uint8_t row, uint8_t col,
+                             bool underline, bool blink) {
+    set_bit(fb->scr->ul[row], col, underline);
+    set_bit(fb->scr->bl[row], col, blink);
 }
 
 static const os9_font_t *font_for_mode(os9_cfb_mode_t mode) {
@@ -92,6 +99,18 @@ void os9_cfb_mark_all_dirty(os9_console_fb_t *fb) {
     } else {
         fb->scr->dirty_rows = (1u << fb->rows) - 1u;
     }
+}
+
+uint32_t os9_cfb_set_blink_off(os9_cfb_screen_t *scr, bool off) {
+    if (scr->blink_off == off) return 0u;
+    scr->blink_off = off;
+    uint32_t rows = 0u;
+    for (unsigned r = 0; r < OS9_TEXT_MAX_ROWS; r++) {
+        for (unsigned i = 0; i < sizeof(scr->bl[r]); i++) {
+            if (scr->bl[r][i] != 0u) rows |= 1u << r;
+        }
+    }
+    return rows;
 }
 
 void os9_cfb_init(os9_console_fb_t *fb, os9_cfb_screen_t *scr, const os9_font_t *font) {
@@ -143,7 +162,7 @@ void os9_cfb_set_geometry(os9_console_fb_t *fb, const os9_font_t *font,
             memset(&fb->scr->ch[r][old_cols], ' ', (size_t)(cols - old_cols));
             memset(&fb->scr->attr[r][old_cols], a, (size_t)(cols - old_cols));
             for (uint8_t c = old_cols; c < cols; c++) {
-                set_ul(fb, r, c, false);
+                set_flags(fb, r, c, false, false);
             }
         }
     }
@@ -152,6 +171,7 @@ void os9_cfb_set_geometry(os9_console_fb_t *fb, const os9_font_t *font,
             memset(fb->scr->ch[r], ' ', cols);
             memset(fb->scr->attr[r], a, cols);
             memset(fb->scr->ul[r], 0, sizeof(fb->scr->ul[r]));
+            memset(fb->scr->bl[r], 0, sizeof(fb->scr->bl[r]));
         }
     }
     if (fb->cx >= cols) fb->cx = (uint8_t)(cols - 1u);
@@ -195,6 +215,7 @@ void os9_cfb_clear_all(os9_console_fb_t *fb) {
         memset(fb->scr->ch[r], ' ', fb->cols);
         memset(fb->scr->attr[r], a, fb->cols);
         memset(fb->scr->ul[r], 0, sizeof(fb->scr->ul[r]));
+        memset(fb->scr->bl[r], 0, sizeof(fb->scr->bl[r]));
         mark_row(fb, r);
     }
     fb->cx = fb->cw_x;
@@ -209,7 +230,7 @@ void os9_cfb_clear(os9_console_fb_t *fb) {
         memset(&fb->scr->ch[r][fb->cw_x], ' ', fb->cw_w);
         memset(&fb->scr->attr[r][fb->cw_x], a, fb->cw_w);
         for (uint8_t c = fb->cw_x; c < c1; c++) {
-            set_ul(fb, r, c, false);
+            set_flags(fb, r, c, false, false);
         }
         mark_row(fb, r);
     }
@@ -237,7 +258,8 @@ static void copy_cw_row(os9_console_fb_t *fb, uint8_t dst_r, uint8_t src_r) {
     memcpy(&fb->scr->ch[dst_r][x0], &fb->scr->ch[src_r][x0], w);
     memcpy(&fb->scr->attr[dst_r][x0], &fb->scr->attr[src_r][x0], w);
     for (uint8_t c = x0; c < (uint8_t)(x0 + w); c++) {
-        set_ul(fb, dst_r, c, get_ul(fb, src_r, c));
+        set_flags(fb, dst_r, c, get_bit(fb->scr->ul[src_r], c),
+                  get_bit(fb->scr->bl[src_r], c));
     }
     mark_row(fb, dst_r);
 }
@@ -251,7 +273,7 @@ static void clear_cw_row(os9_console_fb_t *fb, uint8_t row, uint8_t start_abs_co
     memset(&fb->scr->ch[row][start_abs_col], ' ', n);
     memset(&fb->scr->attr[row][start_abs_col], a, n);
     for (uint8_t c = start_abs_col; c < c1; c++) {
-        set_ul(fb, row, c, false);
+        set_flags(fb, row, c, false, false);
     }
     mark_row(fb, row);
 }
@@ -291,7 +313,9 @@ void os9_cfb_save_rect(const os9_console_fb_t *fb, uint8_t x, uint8_t y,
             bool on = r < fb->rows && c < fb->cols;
             out[0] = on ? fb->scr->ch[r][c] : (uint8_t)' ';
             out[1] = on ? fb->scr->attr[r][c] : 0u;
-            out[2] = on && get_ul(fb, (uint8_t)r, (uint8_t)c);
+            out[2] = 0u;
+            if (on && get_bit(fb->scr->ul[r], (uint8_t)c)) out[2] |= 1u;
+            if (on && get_bit(fb->scr->bl[r], (uint8_t)c)) out[2] |= 2u;
         }
     }
 }
@@ -303,7 +327,7 @@ void os9_cfb_restore_rect(os9_console_fb_t *fb, uint8_t x, uint8_t y,
             if (r >= fb->rows || c >= fb->cols) continue;
             fb->scr->ch[r][c]   = in[0];
             fb->scr->attr[r][c] = in[1];
-            set_ul(fb, (uint8_t)r, (uint8_t)c, in[2] != 0u);
+            set_flags(fb, (uint8_t)r, (uint8_t)c, (in[2] & 1u) != 0u, (in[2] & 2u) != 0u);
         }
         if (r < fb->rows) mark_row(fb, (uint8_t)r);
     }
@@ -334,7 +358,7 @@ void os9_cfb_put_printable(os9_console_fb_t *fb, uint8_t uc) {
     if (fb->cy < fb->rows && fb->cx < fb->cols) {
         fb->scr->ch[fb->cy][fb->cx]   = uc;
         fb->scr->attr[fb->cy][fb->cx] = current_attr(fb);
-        set_ul(fb, fb->cy, fb->cx, fb->underline);
+        set_flags(fb, fb->cy, fb->cx, fb->underline, fb->blink);
         mark_row(fb, fb->cy);
     }
     if ((uint8_t)(fb->cx + 1u) < cw_right(fb)) {
@@ -361,7 +385,7 @@ void os9_cfb_putc(os9_console_fb_t *fb, char c) {
             fb->cx--;
             fb->scr->ch[fb->cy][fb->cx] = ' ';
             fb->scr->attr[fb->cy][fb->cx] = pack_attr(fb->fg, fb->bg);
-            set_ul(fb, fb->cy, fb->cx, false);
+            set_flags(fb, fb->cy, fb->cx, false, false);
         }
         return;
     }
@@ -597,11 +621,15 @@ void os9_cfb_render_scanline(const os9_console_fb_t *fb, uint8_t row,
             fg_px = bg_px;
             bg_px = tmp;
         }
+        /* The underline goes too, but not the cursor, which is in the background. */
+        if (fb->scr->blink_off && get_bit(fb->scr->bl[row], c)) {
+            fg_px = bg_px;
+        }
         uint8_t bits = 0;
         if (ch < fb->font->count) {
             bits = fb->font->glyphs[(unsigned)ch * gh + y_in_row];
         }
-        if (y_in_row == gh - 2u && get_ul(fb, row, c)) {
+        if (y_in_row == gh - 2u && get_bit(fb->scr->ul[row], c)) {
             bits = 0xFFu;
         }
         /* Font glyphs store pixels in the lowest `gw` bits (MSB on left). */

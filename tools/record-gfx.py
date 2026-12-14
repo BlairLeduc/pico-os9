@@ -575,10 +575,28 @@ def cases():
         c.follow(0)
         c.shut(1, 2)
 
-    # A known gap when recorded; the test's table says if it is still open.
+    # Blink, like underline, is a bit of each character's attribute: what moves the
+    # character moves it, what clears one drops it, and an overlay starts with it.
     c = new('tblink', 2, fore=2, back=0)
     c.w(b'\x1f\x24Blink\x1f\x25 steady')
     c.dump()
+    for name, sty in (('tblink40', 1), ('tblink80', 2)):
+        c = new(name, sty, fore=2, back=0)
+        for i in range(6):
+            c.w(b'%d' % i, b' \x1f\x24blink\x1f\x25 \x1f\x24\x1f\x22both\x1f\x23 one\x1f\x25 none\r\n')
+        c.w(b'\x1f\x24a\x1f\x20inverse\x1f\x21', fg(4), b'fore', bg(1), b'back', b' wraps at the edge' * 5)
+        c.dump()
+        c.w(xy(3, 1), INS, b'INS', xy(0, 4), DEL, xy(9, 3), b'\x04', xy(0, 5), b'\x03', xy(0, 12), lines(13))
+        c.dump()
+        c.w(b'\x1f\x22', esc(0x22, 1, 4, 2, 14, 5, 3, 0), b'overlay \x1f\x23blinks \x1f\x25and not')
+        c.dump()
+        c.w(b'\x1b\x23still both \x1f\x23blink', esc(0x22, 0, 4, 2, 14, 5, 3, 0), b'\x1f\x25no save')
+        c.w(b'\x1b\x23blink', xy(0, 20), b'\x0bend')
+        c.dump()
+        c.w(cwarea(2, 2, 20, 8), CLS, b'in the area \x1f\x25' * 2)
+        c.dump()
+        c.w(b'\x1f\x24', esc(0x24), dwset(sty, 0, 0, COLS[sty], 24, 2, 0, 0), b'\x1b\x21\x05\x20anew')
+        c.dump()
     for c in out:
         c.use(0)
         c.w(b'\x1b\x24')                        # DWEnd

@@ -527,6 +527,7 @@ static void core1_main(void) {
         } else if (!g_bench_pause_lcd) {
             uint64_t now = time_us_64();
             if ((now - last_flush_us) >= 16000u || s_win_mgr.panel_dirty) {
+                os9_win_blink_tick(&s_win_mgr, now);
                 if (lcd_flush_active_window()) {
                     last_flush_us = time_us_64();
                     busy = true;
