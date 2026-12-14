@@ -15,7 +15,7 @@ per-process VM whose `SWI2` system calls trap directly into ARM.
 
 **Status: M0–M9 complete (2026-12-11)** (`docs/design.md` §7,
 `docs/milestones.md`; all 14 rows of `docs/design.md` §8 settled). Host CTest
-(24/24, including the CPU and window-driver oracles against XRoar, real NitrOS-9 3.3.0
+(25/25, including the CPU and window-driver oracles against XRoar, real NitrOS-9 3.3.0
 6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
 `display`, `setime`, `date`, concurrent multi-window + `/t1` shells,
 `F$Alarm`/`F$TimAlm`/`F$VIRQ`, `SS.Tone`, keyboard `SS.Mouse`/`SS.MsSig`,

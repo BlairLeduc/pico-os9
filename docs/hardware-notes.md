@@ -1795,6 +1795,22 @@ FIFO, backlight and battery registers answer a program written for the stock
 firmware, with no failed transaction in 27 minutes. Support both, since a
 PicoCalc may have either.
 
+It can also give its events in batches, at register `0x11`: a count, then eight
+`[state, key]` pairs, zero-filled to 17 bytes. **Reading all 17 each poll is slower,
+not faster**: at 10 kHz a byte is 0.9 ms, so it is 18 ms whatever the count, against
+4.8 ms for an empty read of `0x09`. Read the count, then only its events, and end
+there with the NACK and the STOP. By the bus time, *n* events are then
+3.6 + 1.8*n* ms in one transaction, and not 4.5(*n* + 1) ms in *n* + 1; an empty poll
+is the same 4.5 ms. The Pico SDK's read wants its length in advance, so this takes a
+small loop on the I²C block's own registers (`pico-os9`, `southbridge.c`). Read the
+version first and the four-byte signature at `0x12` only if it says `0x20`: a slave
+with two bytes to give may hold the clock low when asked for more. The estimates are
+from the bit rate. **Measured on a Plus 2 W, 2026-12-13:** the longest empty poll
+was 4,997 µs; the longest while a few keys were pressed 7,643 µs (two events by the
+estimate, 7.2 ms); the longest in heavy typing 53,671 µs (about three full batches).
+Stopping early did the firmware no harm: 1,028 events in 331 s, with no failed
+transaction. The number of events in each poll was not logged.
+
 ---
 
 ## 7. Storage
