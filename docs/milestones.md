@@ -4,6 +4,28 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The mouse, against real CoWin
+
+2026-12-13, on the host. Tests and documents only: pico-os9 already did as NitrOS-9 does.
+
+- `tools/record-gfx.py` now boots the release's CoWin, which `gshell` uses. The
+  released disk boots CoGrf, a smaller one that does not follow the mouse. Recorded
+  again with CoWin, the 61 cases there were came out the same.
+- It can also set VTIO's mouse packet and call `I$SetStt`. Four new cases show the
+  pointer following the mouse, the arrow outside the working area, and clicks. 64
+  cases now match, and 1 gap is left: text windows do not keep the blink attribute.
+- A click on another window of a shared screen does not select it. CoWin has code
+  for that (`L1B8D`), and "The graphics pointer" below used to say that it worked. It
+  cannot: for each window it finds, it tests the one it is leaving again. Given the
+  missing `tfr x,y`, a scratch copy of CoWin does act on the same clicks. The owner
+  chose to stay as NitrOS-9 is.
+
+Eight planted bugs, one of which made a click select, each failed a test.
+
+**Differs on purpose:** when the mouse comes back into the working area, CoWin goes
+on showing the arrow until it moves again. Here the window's own pointer is back at
+once.
+
 ## Key events in batches
 
 2026-12-13, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with the PKB2
@@ -87,8 +109,8 @@ windows do not keep the blink attribute.
 in the window's memory. On a 640-pixel screen, where two pixels share one of the
 panel's, it is drawn at full strength and so looks a little heavier.
 
-**Not done:** a click outside the window does not select the window under it, as
-CoWin does with auto-follow on a shared screen.
+A click outside the window does nothing, as on a CoCo 3 (see "The mouse, against real
+CoWin" above).
 
 ## Windows that share a screen
 
