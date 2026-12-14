@@ -66,10 +66,15 @@ static const struct {
     { "pointer7", NULL },
     { "pointer8", NULL },
     { "pointer-win", NULL },
+    { "follow5", NULL },
+    { "follow6", NULL },
+    { "click5", NULL },
+    { "click6", NULL },
     { "tblink", "text windows do not keep the blink attribute" },
 };
 
-enum { OP_WRITE = 1, OP_GETSTT = 2, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6, OP_USE = 7 };
+enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
+       OP_USE = 7, OP_SETSTT = 9 };
 
 #define SCREEN_MAX (160u * 200u)
 
@@ -261,6 +266,15 @@ static int replay(const char *name, bool say) {
             w = os9_win_get(&wm, (uint8_t)(1u + pl[0]));
             continue;
         }
+        if (op == OP_MOUSE) { /* X, Y, button A, button B */
+            if (pl[4] == 0u) os9_win_mouse_button(&wm, 0u, false);
+            if (pl[5] == 0u) os9_win_mouse_button(&wm, 1u, false);
+            os9_win_mouse_move(&wm, (int16_t)((int)be16(&pl[0]) - wm.mouse.x),
+                               (int16_t)((int)be16(&pl[2]) - wm.mouse.y));
+            if (pl[4] != 0u) os9_win_mouse_button(&wm, 0u, true);
+            if (pl[5] != 0u) os9_win_mouse_button(&wm, 1u, true);
+            continue;
+        }
         uint8_t err = OS9_E_OK, want_err = rec[i++];
         switch (op) {
         case OP_WRITE:
@@ -287,6 +301,11 @@ static int replay(const char *name, bool say) {
             i += 6u;
             break;
         }
+        case OP_SETSTT:
+            proc.vm.cpu.x = (uint16_t)be16(&pl[1]);
+            proc.vm.cpu.y = (uint16_t)be16(&pl[3]);
+            err = os9_win_setstt(w, &proc, pl[0], &k);
+            break;
         case OP_DUMP: {
             size_t size = be16(pl), packed = be16(&rec[i]);
             dumps++;

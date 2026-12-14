@@ -4,22 +4,30 @@
 * A record is op, length (2), payload:
 *   1 write payload                    logs W, error
 *   2 I$GetStt: code, X (2), Y (2)     logs S, error, D, X, Y
+*   3 mouse: X (2), Y (2), buttons A and B, moved; logs nothing
 *   4 dump: byte count (2)             logs D, error, then the screen's bytes
 *   5 open: slot, path                 logs O, error
 *   6 close: slot                      logs O, error
 *   7 use the window in slot           logs nothing
 *   8 note where this window's screen starts, for op 4; logs nothing
+*   9 I$SetStt: code, X (2), Y (2)     logs S, error, D, X, Y
 * Each log entry is 8 bytes.
 I$Create equ    $83
 I$Open  equ     $84
 I$Read  equ     $89
 I$Write equ     $8A
 I$GetStt equ    $8D
+I$SetStt equ    $8E
 I$Close equ     $8F
+F$Sleep equ     $0A
 F$Exit  equ     $06
 F$MapBlk equ    $4F
 F$ClrBlk equ    $50
 SS.ScInf equ    $8F
+G.Mouse equ     $103C       VTIO's mouse packet, in system block 0 (cocovtio.d)
+Pt.CBSA equ     8
+Pt.AcX  equ     24
+G.MseMv equ     $1067
 
         org     0
 inp     rmb     1
@@ -70,9 +78,11 @@ loop    lda     inp
         os9     I$Read
 nopay   lda     op
         cmpa    #1
-        beq     dowr
+        lbeq    dowr
         cmpa    #2
         beq     dogs
+        cmpa    #3
+        lbeq    domous
         cmpa    #4
         lbeq    dodump
         cmpa    #5
@@ -83,6 +93,8 @@ nopay   lda     op
         lbeq    dosel
         cmpa    #8
         lbeq    doorg
+        cmpa    #9
+        beq     doss
 done    lda     outp
         os9     I$Close
         clrb
@@ -109,13 +121,12 @@ dowr    lda     cur
         bsr     wlog
         bra     loop
 
-dogs    ldy     buf+3
-        ldx     buf+1
-        lda     cur
-        ldb     buf
-        pshs    u
+dogs    bsr     stargs
         os9     I$GetStt
-        puls    u
+        bra     stlog
+doss    bsr     stargs
+        os9     I$SetStt
+stlog   puls    u
         pshs    cc,d
         std     log+2
         stx     log+4
@@ -125,6 +136,16 @@ dogs    ldy     buf+3
         lda     #'S
         bsr     wlog
         lbra    loop
+
+* A status call's registers, and U kept under them.
+stargs  puls    x
+        pshs    u
+        pshs    x
+        ldy     buf+3
+        ldx     buf+1
+        lda     cur
+        ldb     buf
+        rts
 
 doopen  lda     buf
         pshs    a
@@ -147,13 +168,41 @@ doclos  ldb     buf
         leax    slots,u
         lda     b,x
         os9     I$Close
-        bsr     seterr
+        lbsr    seterr
         bra     opl
 
 dosel   ldb     buf
         leax    slots,u
         lda     b,x
         sta     cur
+        lbra    loop
+
+* As VTIO would have left its packet, then time for CoWin to act on it.
+domous  ldb     #1
+        ldx     #0
+        pshs    u
+        os9     F$MapBlk
+        tfr     u,y
+        puls    u
+        lbcs    die
+        pshs    cc
+        orcc    #$50
+        ldd     buf+4
+        std     G.Mouse+Pt.CBSA,y
+        ldd     buf
+        std     G.Mouse+Pt.AcX,y
+        ldd     buf+2
+        std     G.Mouse+Pt.AcX+2,y
+        lda     buf+6
+        sta     G.MseMv,y
+        puls    cc
+        pshs    u
+        tfr     y,u
+        ldb     #1
+        os9     F$ClrBlk
+        puls    u
+        ldx     #10
+        os9     F$Sleep
         lbra    loop
 
 doorg   lda     cur

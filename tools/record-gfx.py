@@ -25,13 +25,15 @@ so cases keep clear of them, and of a negative radius, which it draws as noise:
 
 Needs xroar and lwasm on PATH, the disks (tools/setup.sh), and the CoCo 3 and
 disk ROMs, which are not this project's to distribute, in $XROAR_ROMS or
-~/.xroar/roms. Boots copies of the disks, in out/gfx/.
+~/.xroar/roms. Boots copies of the disks, in out/gfx/, with CoWin in place of
+the CoGrf that the released one boots, which does not follow the mouse.
 """
 import os
 import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, 'out', 'gfx')
@@ -79,6 +81,7 @@ class Case:
 
     def __init__(self, name, sty, fore=0, back=1, border=1, rows=24):
         self.name, self.sty, self.ops = name, sty, []
+        self.at = None
         self.w(esc(0x20, sty, 0, 0, COLS[sty], rows, fore, back, border))
         self.w(b'\x1b\x21')                     # Select
         self.w(b'\x05\x20')                     # cursor off
@@ -89,6 +92,14 @@ class Case:
 
     def getstat(self, code):
         self.ops.append((2, bytes([code, 0, 0, 0, 0])))
+
+    def follow(self, on):
+        """SS.Mouse: no reads of the joystick, no button timeout, and auto-follow."""
+        self.ops.append((9, struct.pack('>BHH', 0x89, 0, on)))
+
+    def mouse(self, x, y, a=0, b=0):
+        self.ops.append((3, struct.pack('>HHBBB', x, y, a, b, (x, y) != self.at)))
+        self.at = (x, y)
 
     def open(self, slot):
         self.ops.append((5, bytes([slot]) + b'/w\r'))
@@ -506,6 +517,64 @@ def cases():
     c.w(esc(0x21))
     c.shut(1)
 
+    # Auto-follow: the pointer is where the mouse is, and an arrow off the working area.
+    for name, sty in (('follow5', 5), ('follow6', 6)):
+        c = new(name, sty, fore=1, back=0, rows=20)
+        c.w(gcset(0xCA, 2), cwarea(4, 3, 20, 10))
+        c.follow(1)
+        for x, y in ((100, 50), (62, 50), (30, 50), (100, 24), (100, 23), (320, 100),
+                     (382, 103), (384, 103), (100, 104), (600, 180)):
+            c.mouse(x ^ 2, y)                   # twice: coming back in, the arrow stays a move
+            c.mouse(x, y)
+            c.dump()
+        c.w(gcset(0xCA, 4))                     # asked for out there, then back in
+        c.dump()
+        c.mouse(90, 60)
+        c.dump()
+        c.follow(0)
+        c.mouse(200, 90)
+        c.dump()
+        c.w(gcset(0, 0))
+
+    # A button down in another window of the screen does not select it, though CoWin
+    # means it to (L1B8D): it looks again for the mouse in the window it is leaving, as
+    # L1C19 takes that in Y and what was found is in X. Each has its own pointer.
+    for name, sty in (('click5', 5), ('click6', 6)):
+        half = COLS[sty] // 2
+        c = new(name, sty, fore=1, back=0, rows=10)
+        c.w(gcset(0xCA, 2), b'top')
+        c.follow(1)
+        c.open(1)
+        c.w(dwset(0xFF, 0, 10, half, 10, 0, 1), b'\x05\x20left', gcset(0xCA, 3))
+        c.follow(1)
+        c.open(2)
+        c.w(dwset(0xFF, half, 10, half, 10, 1, 0), b'\x05\x20right', gcset(0xCA, 4))
+        for x, y in ((100, 120), (400, 120), (100, 170)):
+            c.mouse(x, y)
+            c.mouse(x, y, 1)                    # button A
+            c.mouse(x, y)
+            c.dump()
+        c.mouse(102, 121, 0, 1)                 # button B, then a drag out of the window
+        c.mouse(200, 60)
+        c.mouse(200, 60, 1)
+        c.mouse(400, 90, 1)
+        c.mouse(400, 90)
+        c.dump()
+        c.use(1)                                # and the other way, from one selected
+        c.w(esc(0x21))
+        c.mouse(200, 60)
+        c.mouse(200, 60, 1)
+        c.mouse(200, 60)
+        c.dump()
+        c.w(gcset(0, 0))
+        c.follow(0)
+        c.use(2)
+        c.w(gcset(0, 0))
+        c.use(0)
+        c.w(esc(0x21), gcset(0, 0))
+        c.follow(0)
+        c.shut(1, 2)
+
     # A known gap when recorded; the test's table says if it is still open.
     c = new('tblink', 2, fore=2, back=0)
     c.w(b'\x1f\x24Blink\x1f\x25 steady')
@@ -580,8 +649,41 @@ def make_disk(files):
     return bytes(img)
 
 
+def cowin(cpu):
+    """The release's CoWin, which is on its second disk, not the one that boots."""
+    with zipfile.ZipFile(os.path.join(ROOT, 'out', 'os9-dl', 'nos9%dl2v030300coco3.zip' % cpu)) as z:
+        img = z.read('nos9%dl2v030300coco3_40d_2.dsk' % cpu)
+    for at in range(0, len(img), 256):
+        if img[at:at + 2] == b'\x87\xcd':
+            name = at + be(img[at + 4:at + 6])
+            if img[name:name + 5] == b'CoWi\xee':
+                return img[at:at + be(img[at + 2:at + 4])]
+    sys.exit('record-gfx.py: no CoWin on the second disk')
+
+
+def swap_cogrf(img, cowin):
+    """Boot CoWin for CoGrf. The boot file grows, so it moves: over commands from dcheck
+    to disasm, which the recorder does not run."""
+    at, size = be(img[0x15:0x18]) * 256, be(img[0x18:0x1A])
+    boot = bytes(img[at:at + size])
+    i = next(i for i in range(size) if boot[i:i + 2] == b'\x87\xcd' and
+             boot[i + be(boot[i + 4:i + 6]):][:5] == b'CoGr\xe6')
+    boot = boot[:i] + cowin + boot[i + be(boot[i + 2:i + 4]):]
+
+    def sectors(name):
+        e = img.find((name[:-1] + chr(ord(name[-1]) | 0x80)).encode('latin-1').ljust(29, b'\0'))
+        fd = be(img[e + 29:e + 32])
+        return fd, be(img[fd * 256 + 16:fd * 256 + 19]) + be(img[fd * 256 + 19:fd * 256 + 21])
+    to, end = sectors('dcheck')[0], sectors('disasm')[1]
+    if (end - to) * 256 < len(boot):
+        sys.exit('record-gfx.py: no room on the boot disk for CoWin')
+    img[to * 256:to * 256 + len(boot)] = boot
+    img[0x15:0x1A] = to.to_bytes(3, 'big') + struct.pack('>H', len(boot))
+
+
 def boot_disk(cpu):
-    """The released disk, its startup replaced in place by ours."""
+    """The released disk, its startup replaced in place by ours, and CoWin for its
+    CoGrf: only CoWin moves the pointer with the mouse."""
     name = 'nos9%dl2v030300coco3_40d_1.dsk' % cpu
     img = bytearray(open(os.path.join(ROOT, 'roms', name), 'rb').read())
     old = read_file(img, 'startup')
@@ -591,6 +693,7 @@ def boot_disk(cpu):
     if i < 0 or len(old) < len(new) + 1:
         sys.exit('record-gfx.py: no startup to replace on ' + name)
     img[i:i + len(old)] = new + b'*' * (len(old) - len(new) - 1) + b'\r'
+    swap_cogrf(img, cowin(cpu))
     return bytes(img)
 
 
@@ -676,12 +779,12 @@ def save(log, batch, dest):
     for c in batch:
         out = b'PGFX' + bytes([c.sty])
         for op, pl in c.ops:
-            if op in (7, 8):
-                if op == 7:
+            if op in (3, 7, 8):
+                if op != 8:
                     out += struct.pack('>BH', op, len(pl)) + pl
                 continue
             res = log[pos:pos + 8]
-            kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O'}[op]
+            kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O', 9: b'S'}[op]
             if len(res) < 8 or res[:1] != kind:
                 sys.exit('record-gfx.py: the log stops in %s: %r' % (c.name, res))
             pos += 8
