@@ -230,6 +230,8 @@ dodump  lda     cur
         puls    u
         bcs     dmperr
         sty     mapu
+        ldx     #10             for the cursors to be back on the screen
+        os9     F$Sleep
         clrb
         stb     log+1
         lda     #'D

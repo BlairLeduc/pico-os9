@@ -69,6 +69,7 @@ def putgc(x, y): return esc(0x4E, w16(x, y))
 
 FFILL = b'\x1b\x4f'
 CLS = b'\x0c'
+CURSON, CURSOFF = b'\x05\x21', b'\x05\x20'
 NOSCALE = b'\x1b\x35\x00'
 INS, DEL = b'\x1f\x30', b'\x1f\x31'
 FBRGS = 0x96                                      # SS.FBRgs: the window's and border's colours
@@ -597,6 +598,80 @@ def cases():
         c.dump()
         c.w(b'\x1f\x24', esc(0x24), dwset(sty, 0, 0, COLS[sty], 24, 2, 0, 0), b'\x1b\x21\x05\x20anew')
         c.dump()
+
+    # The text cursor: a font's cell turned over, in the window selected and no other.
+    for sty in (5, 7, 8):
+        c = new('gcursor%d' % sty, sty, fore=1, back=0)
+        c.w(CURSON, b'the first line\r\nand')
+        c.dump()
+        c.w(xy(4, 0), fg(0))
+        c.dump()
+    c = new('gcursor6', 6, fore=2, back=0)
+    c.w(CURSON, b'under, \x1f\x22line')
+    c.dump()
+    c.w(b'\x1f\x23', xy(0, 2), b'm' * 40)        # on the next line already
+    c.dump()
+    c.w(xy(39, 23), b'Z')
+    c.dump()
+    c.w(CURSOFF)
+    c.dump()
+    c.w(xy(3, 22), b'\x1f\x20inverse\x1f\x21', xy(5, 22), CURSON)
+    c.dump()
+    c = new('gcursor-font', 6, fore=2, back=0)  # its width is the font's, even for PropSw
+    c.w(CURSON, esc(0x3A, 0xC8, 2), b'six wide')
+    c.dump()
+    c.w(b'\r\n', esc(0x3F, 1), b'proportional')
+    c.dump()
+    c.w(xy(0, 4), esc(0x3F, 0), b'i' * 53)
+    c.dump()
+    c.w(esc(0x3A, 0xC8, 1), esc(0x3F, 1), b'fill it')
+    c.dump()
+    c = new('gcursor-move', 6, fore=2, back=0)
+    c.w(CURSON, cwarea(4, 4, 12, 6), b'\x08')      # left of the first column
+    c.dump()
+    c.w(b'H', xy(0, 2), b'\x08')
+    c.dump()
+    c.w(b'L', xy(1, 3), b'\x08')
+    c.dump()
+    c.w(b'M', xy(11, 4), b'\x06')                 # right of the last
+    c.dump()
+    c.w(b'R', xy(5, 0), b'\x09U', xy(11, 5), b'\x06')
+    c.dump()
+    c.w(xy(3, 2), b'\x0d')
+    c.dump()
+    c = new('gcursor-tmove', 1, fore=2, back=0)  # the same moves in a text window
+    c.w(cwarea(4, 4, 12, 6), b'\x08H', xy(0, 2), b'\x08L', xy(1, 3), b'\x08M')
+    c.w(xy(11, 4), b'\x06R', xy(5, 0), b'\x09U')
+    c.dump()
+    c = new('gcursor-ov', 6, fore=2, back=0)    # an overlay starts with its window's
+    c.w(CURSON, b'window', esc(0x22, 1, 5, 5, 20, 10, 1, 3), b'in')
+    c.dump()
+    c.w(CURSOFF)
+    c.dump()
+    c.w(b'\x1b\x23')                             # and leaves the window's alone
+    c.dump()
+    c.w(CURSOFF, esc(0x22, 0, 5, 5, 20, 10, 1, 3), b'no save', CURSON)
+    c.dump()
+    c.w(b'\x1b\x23')
+    c.dump()
+    c = new('gcursor-win', 6, fore=2, back=0, rows=10)
+    c.w(CURSON, b'one')
+    c.open(1)
+    c.w(dwset(0xFF, 0, 12, 20, 10, 1, 3), b'two')  # a new window's is on
+    c.dump()
+    c.w(b'\x1b\x21')
+    c.dump()
+    c.use(0)
+    c.w(b' more')                               # not while the other is selected
+    c.dump()
+    c.use(1)
+    c.w(gcset(0xCA, 1), putgc(50, 100))         # the pointer over the cursor
+    c.dump()
+    c.w(gcset(0, 0))
+    c.use(0)
+    c.w(b'\x1b\x21')
+    c.dump()
+    c.shut(1)
     for c in out:
         c.use(0)
         c.w(b'\x1b\x24')                        # DWEnd

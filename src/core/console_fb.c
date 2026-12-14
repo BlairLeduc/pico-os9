@@ -451,6 +451,11 @@ void os9_cfb_ctrl(os9_console_fb_t *fb, uint8_t ch) {
         if (fb->cx > fb->cw_x) {
             mark_row(fb, fb->cy);
             fb->cx--;
+        } else if (fb->cy > fb->cw_y) { /* to the end of the line above (L11F9) */
+            mark_row(fb, fb->cy);
+            fb->cy--;
+            fb->cx = (uint8_t)(fb->cw_x + fb->cw_w - 1u);
+            mark_row(fb, fb->cy);
         }
         break;
     case 0x09u: /* Cursor up */
