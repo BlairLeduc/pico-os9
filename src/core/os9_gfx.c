@@ -961,29 +961,52 @@ uint16_t os9_gfx_pointer_bits(const os9_gfx_pointer_t *ptr, const os9_gfx_surfac
     return v & color_mask_for_bpp(s->bpp);
 }
 
-void os9_gfx_render_pointer(const os9_gfx_surface_t *s, const os9_gfx_pointer_t *ptr,
-                            const uint16_t pal16[16], const uint16_t pal256[256],
-                            uint16_t panel_y, uint16_t out[OS9_PANEL_W]) {
-    int32_t y = (int32_t)panel_y - (int32_t)s->y_offset;
-    if (y < 0 || y >= (int32_t)s->height ||
-        y < ptr->y || y >= ptr->y + (int32_t)ptr->pic.height) {
-        return;
+uint16_t os9_gfx_cursor_bits(const os9_gfx_cursor_t *cur, const os9_gfx_surface_t *s,
+                             int32_t x, int32_t y) {
+    bool in = x >= cur->x && x < cur->x + (int32_t)cur->w &&
+              y >= cur->y && y < cur->y + (int32_t)cur->h;
+    return in ? color_mask_for_bpp(s->bpp) : 0u;
+}
+
+void os9_gfx_render_marks(const os9_gfx_surface_t *s, const os9_gfx_cursor_t *cur,
+                          const os9_gfx_pointer_t *ptr,
+                          const uint16_t pal16[16], const uint16_t pal256[256],
+                          uint16_t panel_y, uint16_t out[OS9_PANEL_W]) {
+    const int32_t y = (int32_t)panel_y - (int32_t)s->y_offset;
+    if (y < 0 || y >= (int32_t)s->height) return;
+    if (cur != NULL && (y < cur->y || y >= cur->y + (int32_t)cur->h)) cur = NULL;
+    if (ptr != NULL && (y < ptr->y || y >= ptr->y + (int32_t)ptr->pic.height)) ptr = NULL;
+
+    int32_t x0 = (int32_t)s->width, x1 = -1; /* from the first pixel of either to the last */
+    if (cur != NULL) {
+        x0 = cur->x;
+        x1 = cur->x + (int32_t)cur->w - 1;
+    }
+    if (ptr != NULL) {
+        int32_t end = ptr->x + (int32_t)ptr->pic.width - 1;
+        if (ptr->x < x0) x0 = ptr->x;
+        if (end > x1) x1 = end;
     }
     const int32_t step = (s->width > OS9_PANEL_W) ? (int32_t)(s->width / OS9_PANEL_W) : 1;
-    int32_t x0 = (ptr->x > 0) ? ptr->x / step : 0;
-    int32_t x1 = (ptr->x + (int32_t)ptr->pic.width - 1) / step;
+    x0 = (x0 > 0) ? x0 / step : 0;
+    x1 = (x1 < 0) ? -1 : x1 / step;
     if (x1 >= (int32_t)OS9_PANEL_W) x1 = (int32_t)OS9_PANEL_W - 1;
     for (int32_t px = x0; px <= x1; px++) {
-        /* Where a panel pixel is two of the screen's, either turns over both, or
-         * half of a pointer's lines would be half as strong. */
-        uint16_t bits = 0u, rgb[2];
-        for (int32_t i = 0; i < step; i++) bits |= os9_gfx_pointer_bits(ptr, s, px * step + i, y);
-        if (bits == 0u) continue;
+        /* Where a panel pixel is two of the screen's, the pointer turns over both if
+         * either, or half of its lines would be half as strong. */
+        uint16_t pbits = 0u, rgb[2] = { 0u, 0u };
+        bool     any   = false;
+        for (int32_t i = 0; ptr != NULL && i < step; i++) {
+            pbits |= os9_gfx_pointer_bits(ptr, s, px * step + i, y);
+        }
         for (int32_t i = 0; i < step && i < 2; i++) {
+            uint16_t bits = pbits;
+            if (cur != NULL) bits ^= os9_gfx_cursor_bits(cur, s, px * step + i, y);
+            any = any || bits != 0u;
             uint16_t v = os9_gfx_get_pixel(s, px * step + i, y) ^ bits;
             rgb[i] = (s->bpp == 16u) ? v : (s->bpp == 8u) ? pal256[v] : pal16[v];
         }
-        out[px] = (step == 1) ? rgb[0] : avg_rgb565(rgb[0], rgb[1]);
+        if (any) out[px] = (step == 1) ? rgb[0] : avg_rgb565(rgb[0], rgb[1]);
     }
 }
 

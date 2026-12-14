@@ -173,10 +173,22 @@ typedef struct {
 uint16_t os9_gfx_pointer_bits(const os9_gfx_pointer_t *ptr, const os9_gfx_surface_t *s,
                               int32_t x, int32_t y);
 
-/* Put the pointer on a scanline that os9_gfx_render_scanline() has rendered. */
-void os9_gfx_render_pointer(const os9_gfx_surface_t *s, const os9_gfx_pointer_t *ptr,
-                            const uint16_t pal16[16], const uint16_t pal256[256],
-                            uint16_t panel_y, uint16_t out[OS9_PANEL_W]);
+/* The text cursor: a font's cell with every pixel turned over, whatever is in it
+ * (grfdrv.asm L10FA). Like the pointer it is only in what is shown. */
+typedef struct {
+    int32_t x, y;
+    uint8_t w, h;   /* 0 for no cursor */
+} os9_gfx_cursor_t;
+
+uint16_t os9_gfx_cursor_bits(const os9_gfx_cursor_t *cur, const os9_gfx_surface_t *s,
+                             int32_t x, int32_t y);
+
+/* Put the cursor and the pointer, NULL for none, on a scanline that
+ * os9_gfx_render_scanline() has rendered. */
+void os9_gfx_render_marks(const os9_gfx_surface_t *s, const os9_gfx_cursor_t *cur,
+                          const os9_gfx_pointer_t *ptr,
+                          const uint16_t pal16[16], const uint16_t pal256[256],
+                          uint16_t panel_y, uint16_t out[OS9_PANEL_W]);
 
 /* Render one 320-pixel RGB565 panel scanline `panel_y` (0..OS9_PANEL_H-1). */
 void os9_gfx_render_scanline(const os9_gfx_surface_t *s,

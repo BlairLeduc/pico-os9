@@ -541,6 +541,7 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
     w->fg_rgb565     = w->scr->pal256[fcol];
     w->bg_rgb565     = w->scr->pal256[bcol];
 
+    w->text.cursor_on = true;
     if (info->is_gfx) {
         update_gfx_y_offset(w);
         os9_gfx_surface_set_clip(&w->gfx,
@@ -563,7 +564,6 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
         w->text.reverse   = false;
         w->text.underline = false;
         w->text.blink     = false;
-        w->text.cursor_on = true;
         (void)os9_cfb_set_cwarea(&w->text, cpx, cpy, szx, szy);
         os9_cfb_clear(&w->text);
     }
@@ -739,6 +739,19 @@ static void gfx_text_newline(os9_win_t *w) {
     }
 }
 
+bool os9_win_gfx_cursor(const os9_win_mgr_t *mgr, os9_gfx_cursor_t *out) {
+    const os9_win_t *w = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
+    if (!w->defined || !w->is_gfx || !w->text.cursor_on || ascrn_shown(w)) return false;
+    /* CoWin's menu is an overlay of its own, with no cursor (cowin.asm L181D). */
+    if (mgr->mv_dd.active && mgr->mv_dd.win_id == w->win_id) return false;
+    const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+    out->w = gfx_font_width(w);
+    out->h = info ? info->cell_h : 8u;
+    out->x = (int32_t)w->gfx.clip_x0 + (int32_t)w->gfx_px;
+    out->y = (int32_t)w->gfx.clip_y0 + (int32_t)w->gfx_cy * out->h;
+    return true;
+}
+
 /* Advance the text cursor by one `cell_w`-pixel cell (grfdrv.asm L121A). */
 static void gfx_advance(os9_win_t *w, uint8_t cell_w) {
     w->gfx_px = (uint16_t)(w->gfx_px + cell_w);
@@ -826,7 +839,14 @@ static void gfx_ctrl(os9_win_t *w, uint8_t ch) {
         }
         break;
     case 0x08u: /* CurLft */
-        w->gfx_px = (w->gfx_px > cell_w) ? (uint16_t)(w->gfx_px - cell_w) : 0u;
+        if (w->gfx_px >= cell_w) {
+            w->gfx_px = (uint16_t)(w->gfx_px - cell_w);
+        } else if (w->gfx_cy > 0u) { /* to the end of the line above (L11F9) */
+            w->gfx_px = (gfx_clip_w(w) > cell_w) ? (uint16_t)(gfx_clip_w(w) - cell_w) : 0u;
+            w->gfx_cy--;
+        } else {
+            w->gfx_px = 0u;
+        }
         break;
     case 0x09u: /* CurUp */
         if (w->gfx_cy > 0u) w->gfx_cy--;
@@ -970,6 +990,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->reverse      = w->text.reverse;
     ov->underline    = w->text.underline;
     ov->blink        = w->text.blink;
+    ov->cursor_on    = w->text.cursor_on;
     ov->dp_x         = w->dp_x;
     ov->dp_y         = w->dp_y;
     ov->mv_wtype     = w->mv_wtype;
@@ -1097,6 +1118,7 @@ static uint8_t exec_owend(os9_win_t *w) {
     w->text.reverse   = ov->reverse;
     w->text.underline = ov->underline;
     w->text.blink     = ov->blink;
+    w->text.cursor_on = ov->cursor_on;
     w->dp_x         = ov->dp_x;
     w->dp_y         = ov->dp_y;
     w->mv_wtype     = ov->mv_wtype;
@@ -3841,8 +3863,11 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
         }
     }
     os9_gfx_pointer_t ptr;
-    if (os9_win_pointer(mgr, &ptr)) {
-        os9_gfx_render_pointer(&w->gfx, &ptr, w->scr->text.palette, w->scr->pal256, panel_y, out);
+    os9_gfx_cursor_t  cur;
+    bool has_ptr = os9_win_pointer(mgr, &ptr), has_cur = os9_win_gfx_cursor(mgr, &cur);
+    if (has_ptr || has_cur) {
+        os9_gfx_render_marks(&w->gfx, has_cur ? &cur : NULL, has_ptr ? &ptr : NULL,
+                             w->scr->text.palette, w->scr->pal256, panel_y, out);
     }
     mgr_unlock(mgr);
 }
@@ -3889,6 +3914,14 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
         mask |= os9_cfb_set_blink_off(&w->scr->text, mgr->blink_off);
     } else {
         is_text = false;
+        /* Whatever moved the cursor, it goes from where it was drawn last. */
+        os9_gfx_cursor_t cur = { 0 }, *was = &mgr->cursor_shown;
+        (void)os9_win_gfx_cursor(mgr, &cur);
+        if (cur.x != was->x || cur.y != was->y || cur.w != was->w || cur.h != was->h) {
+            if (was->h != 0u) os9_gfx_surface_mark_rows(&w->gfx, was->y, was->y + was->h - 1);
+            if (cur.h != 0u) os9_gfx_surface_mark_rows(&w->gfx, cur.y, cur.y + cur.h - 1);
+            *was = cur;
+        }
         for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
             os9_win_t *on = &mgr->wins[i];
             if (on->scr == w->scr) {

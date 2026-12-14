@@ -73,6 +73,17 @@ static const struct {
     { "tblink", NULL },
     { "tblink40", NULL },
     { "tblink80", NULL },
+    { "tcursor40", NULL },
+    { "tcursor80", NULL },
+    { "gcursor5", NULL },
+    { "gcursor6", NULL },
+    { "gcursor7", NULL },
+    { "gcursor8", NULL },
+    { "gcursor-font", NULL },
+    { "gcursor-move", NULL },
+    { "gcursor-tmove", NULL },
+    { "gcursor-ov", NULL },
+    { "gcursor-win", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
@@ -131,8 +142,8 @@ static int load_buffers(os9_win_t *w) {
 
 /* ---- Replay ------------------------------------------------------------ */
 
-/* The window's screen as a CoCo 3 holds it: packed pixels with the pointer in
- * them, which pico-os9 puts on only as it displays them, or a character and
+/* The window's screen as a CoCo 3 holds it: packed pixels with the pointer and
+ * the text cursor in them, which pico-os9 puts on only as it displays them, or a character and
  * a GIME attribute (blink, underline, 3 bits each of colour) for each cell. */
 static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
     if (w->is_gfx) {
@@ -148,15 +159,29 @@ static size_t screen_bytes(const os9_win_t *w, uint8_t *out, size_t size) {
                 out[bit >> 3] ^= (uint8_t)(v << (8u - w->gfx.bpp - (bit & 7u)));
             }
         }
+        os9_gfx_cursor_t cur;
+        if (w->scr == os9_win_active(w->mgr)->scr && os9_win_gfx_cursor(w->mgr, &cur)) {
+            for (size_t bit = 0; bit < size * 8u; bit += w->gfx.bpp) {
+                size_t   px = bit / w->gfx.bpp;
+                unsigned v  = os9_gfx_cursor_bits(&cur, &w->gfx, (int32_t)(px % w->gfx.width),
+                                                  (int32_t)(px / w->gfx.width));
+                out[bit >> 3] ^= (uint8_t)(v << (8u - w->gfx.bpp - (bit & 7u)));
+            }
+        }
         return size;
     }
-    size_t n = 0u;
+    size_t           n    = 0u;
+    const os9_win_t *on   = os9_win_active(w->mgr);
+    const bool       here = w->scr == on->scr;
     for (unsigned r = 0; r < w->text.rows; r++) {
         for (unsigned c = 0; c < w->text.cols && n + 2u <= size; c++) {
             uint8_t a  = w->scr->text.attr[r][c];
             bool    ul = ((w->scr->text.ul[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
             out[n++] = w->scr->text.ch[r][c];
             bool    bl = ((w->scr->text.bl[r][c >> 3] >> (c & 7u)) & 1u) != 0u;
+            if (here && on->text.cursor_on && r == on->text.cy && c == on->text.cx) {
+                a = (uint8_t)((a >> 4) | (a << 4));
+            }
             out[n++] = (uint8_t)((bl ? 0x80u : 0u) | (ul ? 0x40u : 0u) | ((a & 7u) << 3) | ((a >> 4) & 7u));
         }
     }

@@ -451,6 +451,11 @@ void os9_cfb_ctrl(os9_console_fb_t *fb, uint8_t ch) {
         if (fb->cx > fb->cw_x) {
             mark_row(fb, fb->cy);
             fb->cx--;
+        } else if (fb->cy > fb->cw_y) { /* to the end of the line above (L11F9) */
+            mark_row(fb, fb->cy);
+            fb->cy--;
+            fb->cx = (uint8_t)(fb->cw_x + fb->cw_w - 1u);
+            mark_row(fb, fb->cy);
         }
         break;
     case 0x09u: /* Cursor up */
@@ -616,7 +621,8 @@ void os9_cfb_render_scanline(const os9_console_fb_t *fb, uint8_t row,
         uint8_t a  = fb->scr->attr[row][c];
         uint16_t fg_px = fb->scr->palette[a & 0x0Fu];
         uint16_t bg_px = fb->scr->palette[(a >> 4) & 0x0Fu];
-        if (fb->cursor_on && row == fb->cy && c == fb->cx && y_in_row >= gh - 2u) {
+        /* The cursor is the whole cell, its colours changed over (grfdrv.asm L158B). */
+        if (fb->cursor_on && row == fb->cy && c == fb->cx) {
             uint16_t tmp = fg_px;
             fg_px = bg_px;
             bg_px = tmp;

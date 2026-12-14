@@ -47,7 +47,7 @@ typedef struct {
     uint8_t       pat_grp, pat_buf;
     uint8_t       gc_grp, gc_buf;
     uint8_t       logic;
-    bool          scale_on, tchar_opaque, bold, prop, reverse, underline, blink;
+    bool          scale_on, tchar_opaque, bold, prop, reverse, underline, blink, cursor_on;
     int32_t       dp_x, dp_y;
     uint8_t       save_grp;
     uint8_t       save_buf;
@@ -265,6 +265,7 @@ typedef struct os9_win_mgr {
      * selecting another window does not move it (grfdrv.asm <$3D, <$3F). */
     uint16_t            gc_x;
     uint16_t            gc_y;
+    os9_gfx_cursor_t    cursor_shown;    /* the text cursor as last displayed   */
 
     /* Optional explicit joystick override (host tests / external gamepad). */
     bool                joy_override;
@@ -363,6 +364,10 @@ void os9_win_mouse_tick(os9_win_mgr_t *mgr);
 /* The graphics pointer (GCSet, PutGC) as the display has it, or false if there is
  * none. It belongs to the window displayed, and goes anywhere on its screen. */
 bool os9_win_pointer(const os9_win_mgr_t *mgr, os9_gfx_pointer_t *out);
+
+/* The text cursor of the window displayed, if that is a graphics window with one
+ * on. No other window on the screen shows its own (grfdrv.asm L157B). */
+bool os9_win_gfx_cursor(const os9_win_mgr_t *mgr, os9_gfx_cursor_t *out);
 
 /* Explicit joystick override for SS.Joy ($13) (disable to use keyboard/mouse). */
 void os9_win_set_joy_override(os9_win_mgr_t *mgr, bool enabled,

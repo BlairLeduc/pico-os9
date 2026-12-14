@@ -1349,7 +1349,7 @@ static int test_pointer(void) {
         0x1B, 0x2B, 0xCA, 1, 5, 0, 8, 0, 2, 0, 2, 0xA0, 0xFF,
         0x1B, 0x2B, 0xCA, 2, 5, 0, 4, 0, 4, 0, 4, 0xF0, 0x90, 0x90, 0xF0,
     };
-    win_send(w, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 }, 12u);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21, 0x05, 0x20 }, 14u);
     win_send(w, k_pics, sizeof(k_pics));
     const uint16_t *pal = w->scr->text.palette;
     const uint16_t  y0  = w->gfx.y_offset;
@@ -1429,7 +1429,7 @@ static int test_pointer(void) {
     /* It is the program's to show: the keyboard mouse brings none of its own. */
     win_send(w, k_hide, 4u);
     os9_win_mouse_set_enabled(&wm, true);
-    win_send(o, (const uint8_t[]){ 0x1B, 0x20, 7, 0, 0, 80, 24, 0, 1, 3, 0x1B, 0x21 }, 12u);
+    win_send(o, (const uint8_t[]){ 0x1B, 0x20, 7, 0, 0, 80, 24, 0, 1, 3, 0x1B, 0x21, 5, 0x20 }, 14u);
     pal = o->scr->text.palette;
     for (unsigned y = 0; y < 192u; y++) {
         os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + y), line);
@@ -1619,6 +1619,99 @@ static int test_text_blink(void) {
     return 0;
 }
 
+/* The text cursor on the panel (where it is and how big, test_gfx_oracle checks
+ * against NitrOS-9): what it turns over, and which bands are drawn for it. */
+static int test_gfx_cursor(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    uint16_t line[OS9_PANEL_W];
+    bool     is_text, full, status;
+    os9_gfx_cursor_t cur;
+
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    os9_win_t *w = os9_win_get(&wm, 1u), *o = os9_win_get(&wm, 2u);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 }, 12u);
+    const uint16_t *pal = w->scr->text.palette;
+    const uint16_t  y0  = w->gfx.y_offset;
+
+    win_send(w, (const uint8_t[]){ 0x02, 0x22, 0x23 }, 3u); /* column 2, row 3 */
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    for (unsigned y = 23u; y <= 32u; y++) {
+        bool in = y >= 24u && y < 32u;
+        os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + y), line);
+        CHECK(line[16] == pal[in ? 2 : 1] && line[23] == pal[in ? 2 : 1] && line[15] == pal[1] &&
+              line[24] == pal[1], "line %u of a cursor on colour 1", y);
+    }
+    CHECK(os9_gfx_get_pixel(&w->gfx, 16, 24) == 1u, "the window is as it was");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) == 0u, "nothing to draw again");
+
+    /* Moving it, or turning it off, draws where it was as well as where it is. */
+    uint32_t was = (1u << ((y0 + 24u) >> 4)) | (1u << ((y0 + 31u) >> 4));
+    uint32_t to  = (1u << ((y0 + 160u) >> 4)) | (1u << ((y0 + 167u) >> 4));
+    win_send(w, (const uint8_t[]){ 0x02, 0x22, 0x34 }, 3u);
+    uint32_t mask = os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(!full && mask == (was | to), "a move drew bands 0x%05X", (unsigned)mask);
+    win_send(w, (const uint8_t[]){ 0x05, 0x20 }, 2u);
+    mask = os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(mask == to, "and off, 0x%05X", (unsigned)mask);
+    CHECK(!os9_win_gfx_cursor(&wm, &cur), "it is off");
+    win_send(w, (const uint8_t[]){ 0x05, 0x21 }, 2u);
+    mask = os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(mask == to && os9_win_gfx_cursor(&wm, &cur), "and on, 0x%05X", (unsigned)mask);
+
+    /* The pointer turns it back over, whichever of the two is further left. */
+    static const uint8_t k_bar[] = { 0x1B, 0x2B, 0xCA, 1, 5, 0, 8, 0, 1, 0, 1, 0xFF,
+                                     0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 12, 0, 160 };
+    win_send(w, k_bar, sizeof(k_bar));
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 160u), line);
+    CHECK(line[11] == pal[1] && line[12] == pal[0] && line[15] == pal[0] && line[16] == pal[3] &&
+          line[19] == pal[3] && line[20] == pal[2] && line[23] == pal[2] && line[24] == pal[1],
+          "the pointer over the cursor");
+    win_send(w, (const uint8_t[]){ 0x1B, 0x4E, 0, 20, 0, 160 }, 6u);
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 160u), line);
+    CHECK(line[16] == pal[2] && line[20] == pal[3] && line[24] == pal[0] && line[28] == pal[1],
+          "and to its right");
+
+    /* Not while a menu is down, nor on a direct screen. */
+    wm.mv_dd.active = true;
+    wm.mv_dd.win_id = 1u;
+    CHECK(!os9_win_gfx_cursor(&wm, &cur), "none with a menu down");
+    wm.mv_dd.active = false;
+    w->ascrns[0].in_use = true;
+    w->ascrn_active     = 1u;
+    CHECK(!os9_win_gfx_cursor(&wm, &cur), "none on a direct screen");
+    w->ascrn_active     = 0u;
+    w->ascrns[0].in_use = false;
+
+    /* 640 wide, it is half as wide on the panel; and DWSet turns it on again. */
+    win_send(o, (const uint8_t[]){ 0x1B, 0x20, 7, 0, 0, 80, 24, 0, 1, 3, 0x05, 0x20, 0x1B, 0x24 }, 14u);
+    win_send(o, (const uint8_t[]){ 0x1B, 0x20, 7, 0, 0, 80, 24, 0, 1, 3, 0x1B, 0x21, 0x20 }, 13u);
+    pal = o->scr->text.palette;
+    os9_win_render_panel_scanline(&wm, NULL, o->gfx.y_offset, line);
+    CHECK(line[3] == pal[1] && line[4] == pal[2] && line[7] == pal[2] && line[8] == pal[1], "at 640");
+
+    /* Our own types: every bit of the pixel, and a cell 10 lines high. */
+    win_send(o, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 21, 0, 0, 40, 31, 15, 0, 0, 0x1B, 0x21 }, 14u);
+    os9_win_render_panel_scanline(&wm, NULL, o->gfx.y_offset, line);
+    CHECK(line[0] == o->scr->pal256[255] && line[7] == o->scr->pal256[255] &&
+          line[8] == o->scr->pal256[0], "in 256 colours");
+    os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(o->gfx.y_offset + 9u), line);
+    CHECK(line[0] == o->scr->pal256[255], "10 lines high");
+
+    /* In a text window, all of a cell. */
+    os9_win_set_status_bar(&wm, false);
+    win_send(o, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 1, 0, 0, 40, 24, 2, 0, 0, 0x1B, 0x21, 0x20 }, 15u);
+    pal = o->scr->text.palette;
+    for (unsigned y = 0; y < 11u; y++) {
+        os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(40u + y), line);
+        CHECK(line[7] == pal[0] && line[8] == pal[(y < 10u) ? 2 : 0] &&
+              line[15] == pal[(y < 10u) ? 2 : 0] && line[16] == pal[0], "line %u in text", y);
+    }
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -1628,6 +1721,7 @@ int main(void) {
     if (test_ascrn_montr_joy_unit() != 0) return 1;
     if (test_gp_capacity() != 0) return 1;
     if (test_text_blink() != 0) return 1;
+    if (test_gfx_cursor() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);
