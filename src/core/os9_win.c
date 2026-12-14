@@ -3858,8 +3858,10 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
         os9_gfx_render_scanline(&w->gfx, w->scr->text.palette, w->scr->pal256,
                                 bdr, panel_y, out);
     } else {
-        uint16_t gh      = w->text.font->height;
-        uint16_t text_h  = (uint16_t)w->text.rows * gh;
+        const os9_console_fb_t *t = (mgr->frozen && mgr->frozen_win == w->win_id) ? &mgr->frozen_text
+                                                                                 : &w->text;
+        uint16_t gh      = t->font->height;
+        uint16_t text_h  = (uint16_t)t->rows * gh;
         uint16_t avail_h = mgr->status_bar
                                ? (uint16_t)(OS9_PANEL_H - OS9_STATUS_BAR_H)
                                : (uint16_t)OS9_PANEL_H;
@@ -3870,7 +3872,7 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
             uint16_t ty  = (uint16_t)(panel_y - y_off);
             uint8_t  row = (uint8_t)(ty / gh);
             uint8_t  yin = (uint8_t)(ty % gh);
-            os9_cfb_render_scanline(&w->text, row, yin, out);
+            os9_cfb_render_scanline(t, row, yin, out);
         }
     }
     os9_gfx_pointer_t ptr;
@@ -3881,6 +3883,36 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
                              w->scr->text.palette, w->scr->pal256, panel_y, out);
     }
     mgr_unlock(mgr);
+}
+
+/* Long enough to outlast any scroll; the window is drawn live if not. */
+#define FREEZE_TRIES 10000u
+
+uint32_t os9_win_freeze(os9_win_mgr_t *mgr) {
+    uint32_t rows = 0u;
+    if (mgr == NULL) return rows;
+    mgr->frozen = false;
+    for (unsigned i = 0; i < FREEZE_TRIES && !mgr->frozen; i++) {
+        mgr_lock(mgr);
+        const os9_win_t *w = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
+        if (w->is_gfx || !w->defined) {
+            mgr_unlock(mgr);
+            break;
+        }
+        if (os9_cfb_snapshot(&w->scr->text, &mgr->frozen_scr)) {
+            mgr->frozen_text     = w->text;
+            mgr->frozen_text.scr = &mgr->frozen_scr;
+            mgr->frozen_win      = w->win_id;
+            mgr->frozen          = true;
+            rows                 = mgr->frozen_scr.dirty_rows;
+        }
+        mgr_unlock(mgr);
+    }
+    return rows;
+}
+
+void os9_win_thaw(os9_win_mgr_t *mgr) {
+    if (mgr != NULL) mgr->frozen = false;
 }
 
 void os9_win_blink_tick(os9_win_mgr_t *mgr, uint64_t now_us) {

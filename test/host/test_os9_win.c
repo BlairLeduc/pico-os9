@@ -1712,6 +1712,65 @@ static int test_gfx_cursor(void) {
     return 0;
 }
 
+/* A redraw of a text window is of one moment, whatever is printed meanwhile. */
+static bool s_still_moving;
+static void done_moving(void *ctx) { /* the other core, done by the second try */
+    os9_cfb_screen_t *scr = ctx;
+    if (s_still_moving) s_still_moving = false;
+    else                scr->moves &= ~1u;
+}
+
+static int test_freeze(void) {
+    static os9_win_mgr_t wm;
+    static os9_mem_t     mem;
+    os9_mem_init(&mem, NULL, 0u);
+    os9_win_mgr_init(&wm, &mem, NULL, OS9_STY_PC_53X32);
+    os9_win_t *w = os9_win_get(&wm, 0u);
+    bool text, full, st;
+    for (unsigned r = 0; r < w->text.rows; r++) win_send(w, (const uint8_t[]){ 'A', 13, 10 }, 3u);
+    (void)os9_win_consume_dirty(&wm, &text, &full, &st);
+    CHECK(text && os9_win_freeze(&wm) == 0u && wm.frozen, "nothing changed in between");
+    uint32_t was = fnv1a_panel(&wm, NULL);
+
+    win_send(w, (const uint8_t[]){ 'B', 13, 10, 'C', 13, 10, 'D' }, 7u);
+    CHECK(fnv1a_panel(&wm, NULL) == was, "the redraw goes on as it was");
+    os9_win_thaw(&wm);
+    CHECK(fnv1a_panel(&wm, NULL) != was, "and the next is of now");
+    uint32_t rows = os9_win_consume_dirty(&wm, &text, &full, &st);
+    CHECK(rows == (uint32_t)(((uint64_t)1u << w->text.rows) - 1u), "which draws every row");
+
+    /* Printed after its rows were taken: in the copy, so to be drawn with it, and the
+     * next time too. */
+    win_send(w, (const uint8_t[]){ 1, 'E' }, 2u);
+    CHECK((os9_win_freeze(&wm) & 1u) != 0u, "a row changed in between");
+    CHECK((os9_win_consume_dirty(&wm, &text, &full, &st) & 1u) != 0u, "it stays marked");
+
+    /* No copy while rows move: it waits, and counts each kind of move. */
+    static os9_cfb_screen_t copy;
+    uint32_t moves = w->scr->text.moves;
+    win_send(w, (const uint8_t[]){ 0x1F, 0x30, 0x1F, 0x31, 2, 0x20, 0x20 + 30, 10, 10 }, 9u);
+    CHECK(w->scr->text.moves >= moves + 6u && (w->scr->text.moves & 1u) == 0u, "moves %u to %u",
+          (unsigned)moves, (unsigned)w->scr->text.moves);
+    w->scr->text.moves |= 1u;
+    CHECK(!os9_cfb_snapshot(&w->scr->text, &copy), "none in the middle of a move");
+    s_still_moving = true;
+    os9_win_mgr_set_lock(&wm, done_moving, NULL, &w->scr->text);
+    (void)os9_win_freeze(&wm);
+    CHECK(wm.frozen && !s_still_moving && (wm.frozen_scr.moves & 1u) == 0u, "it tries again");
+    os9_win_mgr_set_lock(&wm, NULL, NULL, NULL);
+    was = fnv1a_panel(&wm, NULL);
+
+    /* The copy is of one window. */
+    win_send(os9_win_get(&wm, 1u), (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0, 'Z' }, 11u);
+    (void)os9_win_select(&wm, 1u);
+    CHECK(fnv1a_panel(&wm, NULL) != was, "another window is not drawn from it");
+    (void)os9_win_select(&wm, 0u);
+    w->scr->text.moves |= 1u;
+    (void)os9_win_freeze(&wm);
+    CHECK(!wm.frozen, "a move that never ends does not hold up the screen");
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -1722,6 +1781,7 @@ int main(void) {
     if (test_gp_capacity() != 0) return 1;
     if (test_text_blink() != 0) return 1;
     if (test_gfx_cursor() != 0) return 1;
+    if (test_freeze() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);

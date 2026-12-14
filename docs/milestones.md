@@ -4,6 +4,40 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Even scrolling, and a large disk image read quickly
+
+2026-12-14, on the PicoCalc (Plus 2 W, `dev-w` with the benchmark at boot), with a 134 MB
+`/h0` that is in 79 pieces on its card.
+
+The owner found that `dir -x -e` scrolls unevenly. Three things made it so:
+
+- **A read of an earlier part of the image took 28 ms.** FatFs followed the file's cluster
+  chain from its start each time. It now has a map of each image's pieces (its fast seek),
+  with room for 255. The boot log gives the number of pieces, and says if there are more.
+- **A read waited for the redraw to end,** as Core 1 does both and looked for a request only
+  in between. It now looks every 16 lines, for up to 15 ms of a redraw.
+- **Text moved while it was drawn.** A text window is now drawn from a copy, so that the top
+  and the bottom of a picture are of the same moment. Graphics windows are drawn as before.
+
+Also, redraws are timed from start to start, so there is no 16 ms pause after a long one.
+
+| One 256-byte sector, 64 reads alternately near the start and the end of `/h0` | Panel idle | Panel redrawn all the time |
+|---|---|---|
+| before: mean, worst | 28.0 ms, 51.2 ms | 54.4 ms, 79.8 ms |
+| after: mean, worst | 0.64 ms, 5.2 ms | 1.3 ms, 5.0 ms |
+
+`pcalc bench` gives this line. With those reads going on, a redraw takes 38.6 ms, and 29 ms
+without them. The VM's speeds are as they were and no audio refill was late. Mapping adds
+about 20 ms to the boot.
+
+A first try looked for a request after every line and changed nothing else. The owner found
+it much worse: a redraw took up to 369 ms, and text moved on in the middle of it. The
+benchmark had only read sectors near the start of the image, and did not time the redraw.
+
+Eight planted bugs each failed a test. The host tests cover the copy; what is between the two
+cores and on the card is the benchmark's. The owner then ran `dir -x -e` again, on a build
+that also had the sub-pixel view: much better.
+
 ## Characters `$80` to `$FF`
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w` at `4e03ea1`).

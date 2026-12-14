@@ -267,6 +267,12 @@ typedef struct os9_win_mgr {
     uint16_t            gc_y;
     os9_gfx_cursor_t    cursor_shown;    /* the text cursor as last displayed   */
 
+    /* A text window as it was when its redraw began (os9_win_freeze). */
+    bool                frozen;
+    uint8_t             frozen_win;
+    os9_console_fb_t    frozen_text;
+    os9_cfb_screen_t    frozen_scr;
+
     /* Optional explicit joystick override (host tests / external gamepad). */
     bool                joy_override;
     uint8_t             joy_x;           /* 0..63 (31=center, 0=left, 63=right) */
@@ -384,6 +390,13 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
 /* Render one panel scanline `panel_y` (0..OS9_PANEL_H-1) of the foreground
  * window (plus optional 10 px status bar) into `out[OS9_PANEL_W]`.
  * Acquires mgr->lock briefly if configured. */
+/* A redraw takes as long as a program takes to print several lines, so draw a text
+ * window from a copy, or its top and bottom are from different moments. Call freeze
+ * after os9_win_consume_dirty(): it returns the rows that changed in between, which
+ * are to be drawn too. */
+uint32_t os9_win_freeze(os9_win_mgr_t *mgr);
+void     os9_win_thaw(os9_win_mgr_t *mgr);
+
 void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
                                    const os9_win_status_info_t *status,
                                    uint16_t panel_y,

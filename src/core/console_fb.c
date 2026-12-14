@@ -278,32 +278,52 @@ static void clear_cw_row(os9_console_fb_t *fb, uint8_t row, uint8_t start_abs_co
     mark_row(fb, row);
 }
 
+/* Before and after moving rows, for a reader on the other core. */
+static void moving(os9_console_fb_t *fb) {
+    __atomic_store_n(&fb->scr->moves, fb->scr->moves + 1u, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+bool os9_cfb_snapshot(const os9_cfb_screen_t *scr, os9_cfb_screen_t *out) {
+    uint32_t before = __atomic_load_n(&scr->moves, __ATOMIC_ACQUIRE);
+    if ((before & 1u) != 0u) return false;
+    memcpy(out, scr, sizeof(*out));
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return __atomic_load_n(&scr->moves, __ATOMIC_ACQUIRE) == before;
+}
+
 static void scroll_up(os9_console_fb_t *fb) {
     uint8_t y0 = fb->cw_y;
     uint8_t y1 = cw_bottom(fb);
+    moving(fb);
     for (uint8_t r = (uint8_t)(y0 + 1u); r < y1; r++) {
         copy_cw_row(fb, (uint8_t)(r - 1u), r);
     }
     clear_cw_row(fb, (uint8_t)(y1 - 1u), fb->cw_x);
+    moving(fb);
 }
 
 /* Neither moves the cursor, not even to column 0 (grfdrv.asm L1291, L12C5). */
 void os9_cfb_insert_line(os9_console_fb_t *fb) {
     uint8_t y1 = cw_bottom(fb);
     if (fb->cy < fb->cw_y || fb->cy >= y1) return;
+    moving(fb);
     for (uint8_t r = (uint8_t)(y1 - 1u); r > fb->cy; r--) {
         copy_cw_row(fb, r, (uint8_t)(r - 1u));
     }
     clear_cw_row(fb, fb->cy, fb->cw_x);
+    moving(fb);
 }
 
 void os9_cfb_delete_line(os9_console_fb_t *fb) {
     uint8_t y1 = cw_bottom(fb);
     if (fb->cy < fb->cw_y || fb->cy >= y1) return;
+    moving(fb);
     for (uint8_t r = fb->cy; (uint8_t)(r + 1u) < y1; r++) {
         copy_cw_row(fb, r, (uint8_t)(r + 1u));
     }
     clear_cw_row(fb, (uint8_t)(y1 - 1u), fb->cw_x);
+    moving(fb);
 }
 
 void os9_cfb_save_rect(const os9_console_fb_t *fb, uint8_t x, uint8_t y,

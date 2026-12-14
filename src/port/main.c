@@ -184,9 +184,13 @@ static void build_status_info(os9_win_status_info_t *st) {
     st->free_kb     = g_free_kb;
 }
 
+#define LCD_LINES_PER_CARD 16u    /* 1.5 ms of a redraw */
+#define LCD_CARD_MAX_US    15000u /* of a redraw, about half as long again */
+
 static void lcd_blit_span(const os9_win_status_info_t *st, uint16_t y0, uint16_t h) {
     if (y0 >= OS9_PANEL_H || h == 0u) return;
     if (y0 + h > OS9_PANEL_H) h = (uint16_t)(OS9_PANEL_H - y0);
+    uint32_t card_us = 0u;
     lcd_blit_begin(0u, y0, OS9_PANEL_W, h);
     for (uint16_t dy = 0; dy < h; dy++) {
         uint16_t  y   = (uint16_t)(y0 + dy);
@@ -195,11 +199,20 @@ static void lcd_blit_span(const os9_win_status_info_t *st, uint16_t y0, uint16_t
         /* M1/L10: composites from pre-formatted snapshot under internal lock. */
         os9_overlay_composite_scanline(&s_overlay, y, buf);
         lcd_blit_row(buf, OS9_PANEL_W);
+        /* Core 0 stands still while it waits for the card, and a whole redraw is
+         * 30 ms. The card is on the other SPI, so the panel only waits between
+         * two lines. Only now and then, and for so long, or a program that reads
+         * all the time makes the redraw several times as long. */
+        if (dy % LCD_LINES_PER_CARD == LCD_LINES_PER_CARD - 1u && card_us < LCD_CARD_MAX_US) {
+            uint32_t t0 = time_us_32();
+            if (!sd_blk_core1_poll()) (void)sd_pcf_core1_poll();
+            card_us += time_us_32() - t0;
+        }
     }
     lcd_blit_end();
 }
 
-static bool lcd_flush_active_window(void) {
+static bool lcd_flush_dirty(void) {
     bool     is_text      = false;
     bool     full         = false;
     bool     status_dirty = false;
@@ -207,6 +220,8 @@ static bool lcd_flush_active_window(void) {
     if (!full && !status_dirty && dirty == 0u) {
         return false;
     }
+
+    if (is_text) dirty |= os9_win_freeze(&s_win_mgr);
 
     os9_win_status_info_t st;
     build_status_info(&st);
@@ -276,6 +291,12 @@ static bool lcd_flush_active_window(void) {
         lcd_blit_span(&st, (uint16_t)(OS9_PANEL_H - OS9_STATUS_BAR_H), OS9_STATUS_BAR_H);
     }
     return true;
+}
+
+static bool lcd_flush_active_window(void) {
+    bool drawn = lcd_flush_dirty();
+    os9_win_thaw(&s_win_mgr);
+    return drawn;
 }
 
 static void boot_banner_printf(os9_console_fb_t *fb, uint8_t fg, const char *fmt, ...)
@@ -400,10 +421,15 @@ static void core1_main(void) {
     }
     for (unsigned i = 0; i < SD_BLK_MAX_SLOTS; i++) {
         if (g_sd_boot.slots[i].mounted) {
-            log_core1("  disk slot %u  : %s (%lu sectors%s)\n",
+            log_core1("  disk slot %u  : %s (%lu sectors in %lu pieces%s)\n",
                       i, g_sd_boot.slots[i].path,
                       (unsigned long)g_sd_boot.slots[i].total_sectors,
+                      (unsigned long)g_sd_boot.slots[i].pieces,
                       g_sd_boot.slots[i].read_only ? ", ro" : "");
+            if (g_sd_boot.slots[i].pieces > SD_BLK_MAX_PIECES) {
+                log_core1("                 more than %u: slow to read, copy it to the card afresh\n",
+                          SD_BLK_MAX_PIECES);
+            }
         }
     }
     log_core1("  die temp     : ~%d C\n", temp_c);
@@ -529,7 +555,7 @@ static void core1_main(void) {
             if ((now - last_flush_us) >= 16000u || s_win_mgr.panel_dirty) {
                 os9_win_blink_tick(&s_win_mgr, now);
                 if (lcd_flush_active_window()) {
-                    last_flush_us = time_us_64();
+                    last_flush_us = now; /* from its start, or the rate is halved */
                     busy = true;
                 }
             }
@@ -959,6 +985,35 @@ static bench_meas_t measure_vm(os9_vm_cpu_mode_t mode, os9_bench_kind_t kind,
     return m;
 }
 
+/* What a program waits for a sector of the card's first disk, read one at a
+ * time as a directory listing reads them: all of them together, and the worst. */
+typedef struct {
+    uint32_t reads, mean_us, worst_us, redraw_us;
+} bench_sd_t;
+
+static bench_sd_t measure_sd(void) {
+    bench_sd_t      r = { 0u, 0u, 0u, 0u };
+    os9_block_dev_t dev;
+    if (!sd_blk_make_bdev(0u, &dev) || dev.total_sectors == 0u) return r;
+    uint64_t sum = 0u, start = time_us_64();
+    uint32_t drawn = g_bench_blit_cnt;
+    for (uint32_t i = 0u; i < 64u; i++) {
+        uint32_t t0 = time_us_32();
+        uint32_t lsn = (i * 9u) % dev.total_sectors;
+        if (i & 1u) lsn = dev.total_sectors - 1u - lsn; /* and back, as to a directory */
+        if (!dev.read_sector(dev.ctx, lsn, s_bench_sec)) break;
+        uint32_t dt = time_us_32() - t0;
+        sum += dt;
+        if (dt > r.worst_us) r.worst_us = dt;
+        r.reads++;
+        busy_wait_us_32(500u); /* a program does something with it */
+    }
+    drawn = g_bench_blit_cnt - drawn;
+    if (drawn > 0u) r.redraw_us = (uint32_t)((time_us_64() - start) / drawn);
+    if (r.reads > 0u) r.mean_us = (uint32_t)(sum / r.reads);
+    return r;
+}
+
 static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     (void)ctx;
     /* Allocate 4 contiguous 8 KB blocks (32 KB) in QSPI PSRAM for PSRAM tests. */
@@ -984,6 +1039,8 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     bench_meas_t w63_sram  = measure_vm(OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, s_bench_sram);
     bench_meas_t w63_psram = measure_vm(OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, psram32k);
 
+    bench_sd_t sd_idle = measure_sd();
+
     /* Core 1 continuous 320x320 LCD blit contention measurement. */
     g_bench_blit_cnt  = 0u;
     g_bench_pause_lcd = false;
@@ -998,6 +1055,7 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     bench_meas_t c63_w_psram = measure_vm(OS9_VM_CPU_6309_NAT, OS9_BENCH_SWEEP, psram32k);
     uint32_t blit_frames = g_bench_blit_cnt - blit_f0;
     uint64_t blit_us     = time_us_64() - blit_t0;
+    bench_sd_t sd_blit   = measure_sd();
     g_bench_force_blit = false;
     __dmb();
 
@@ -1067,6 +1125,11 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
                (unsigned)(c63_t_psram.eff_khz / 1000u), (unsigned)((c63_t_psram.eff_khz % 1000u) / 10u),
                (unsigned)(c63_w_sram.eff_khz / 1000u),  (unsigned)((c63_w_sram.eff_khz % 1000u) / 10u),
                (unsigned)(c63_w_psram.eff_khz / 1000u), (unsigned)((c63_w_psram.eff_khz % 1000u) / 10u));
+    log_printf("bench: SD sector  idle=%luus worst=%luus(%lu) | +LCD=%luus worst=%luus(%lu) redraw=%luus\n",
+               (unsigned long)sd_idle.mean_us, (unsigned long)sd_idle.worst_us,
+               (unsigned long)sd_idle.reads, (unsigned long)sd_blit.mean_us,
+               (unsigned long)sd_blit.worst_us, (unsigned long)sd_blit.reads,
+               (unsigned long)sd_blit.redraw_us);
     log_printf("bench: /r0 boot W=%lu R=%lu KB/s | live R=%lu KB/s\n",
                (unsigned long)g_carrier.write_kbps,
                (unsigned long)g_carrier.read_kbps,
