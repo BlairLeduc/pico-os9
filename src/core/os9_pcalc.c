@@ -354,11 +354,10 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
             char wname[8];
             if (aw->win_id == 0u) snprintf(wname, sizeof(wname), "/term");
             else                  snprintf(wname, sizeof(wname), "/w%u", (unsigned)aw->win_id);
-            out_append(out, cap, len, "Win: %s STy=%u (%ux%u) Bar=%s Mouse=%s\n",
+            out_append(out, cap, len, "Win: %s STy=%u (%ux%u) Bar=%s\n",
                        wname,
                        (unsigned)aw->sty, (unsigned)aw->cw_w, (unsigned)aw->cw_h,
-                       pc->win_mgr->status_bar ? "ON" : "OFF",
-                       os9_win_mouse_is_enabled(pc->win_mgr) ? "ON" : "OFF");
+                       pc->win_mgr->status_bar ? "ON" : "OFF");
         }
         out_append(out, cap, len, "RAM: %luKB free  BKL:%u  KBKL:%u",
                    (unsigned long)free_kb,
@@ -385,7 +384,7 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
     if (streq_ci(tok1, "-?") || streq_ci(tok1, "help")) {
         out_append(out, cap, len, "Usage: pcalc                 status\n");
         out_append(out, cap, len, "  mode 40|53|64|80           font\n");
-        out_append(out, cap, len, "  bar|mouse on|off           toggles\n");
+        out_append(out, cap, len, "  bar on|off                 status bar\n");
         out_append(out, cap, len, "  bkl 16..240 | kbkl 0..240  lights\n");
         out_append(out, cap, len, "  cpu 6809|6309              CPU\n");
         out_append(out, cap, len, "  speed max|3.58|1.79|0.89   VM speed\n");
@@ -424,20 +423,6 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         }
         os9_win_set_status_bar(pc->win_mgr, on);
         out_append(out, cap, len, "Status bar %s\n", on ? "ON" : "OFF");
-        return OS9_E_OK;
-    }
-
-    if (streq_ci(tok1, "mouse")) {
-        if (pc->win_mgr == NULL) return OS9_E_NOTRDY;
-        bool on;
-        if (streq_ci(tok2, "on") || strcmp(tok2, "1") == 0)       on = true;
-        else if (streq_ci(tok2, "off") || strcmp(tok2, "0") == 0) on = false;
-        else {
-            out_append(out, cap, len, "pcalc mouse: use on or off\n");
-            return OS9_E_ILLARG;
-        }
-        os9_win_mouse_set_enabled(pc->win_mgr, on);
-        out_append(out, cap, len, "Mouse mode %s\n", on ? "ON" : "OFF");
         return OS9_E_OK;
     }
 

@@ -1426,22 +1426,18 @@ static int test_pointer(void) {
     os9_win_mouse_move(&wm, 0, 30);
     CHECK(os9_win_pointer(&wm, &ptr) && ptr.pic.buf_id == 1u, "until an arrow, which stays");
 
-    /* Mouse mode's own arrow is for windows that have no say in it. */
+    /* It is the program's to show: the keyboard mouse brings none of its own. */
     win_send(w, k_hide, 4u);
-    wm.mouse.enabled = true;
-    uint16_t my = (uint16_t)(y0 + wm.mouse.y + 2u), mx = (uint16_t)(wm.mouse.x / 2u + 1u);
-    os9_win_render_panel_scanline(&wm, NULL, my, line);
-    CHECK(line[mx] == pal[1], "nor does mouse mode show it");
+    os9_win_mouse_set_enabled(&wm, true);
     win_send(o, (const uint8_t[]){ 0x1B, 0x20, 7, 0, 0, 80, 24, 0, 1, 3, 0x1B, 0x21 }, 12u);
-    os9_win_render_panel_scanline(&wm, NULL, my, line);
-    CHECK(line[mx] == 0xFFFFu && line[mx - 1u] == 0u, "a window that never asked has one");
-    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
-    win_send(o, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 100, 0, 20 }, 10u);
-    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
-    CHECK(full, "its place is drawn again when the program's takes over");
     pal = o->scr->text.palette;
-    os9_win_render_panel_scanline(&wm, NULL, my, line);
-    CHECK(line[mx] == pal[1], "one pointer at a time");
+    for (unsigned y = 0; y < 192u; y++) {
+        os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + y), line);
+        for (unsigned x = 0; x < OS9_PANEL_W; x++) {
+            CHECK(line[x] == pal[1], "an arrow at %u, %u", x, y);
+        }
+    }
+    win_send(o, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 100, 0, 20 }, 10u);
 
     /* Two screen pixels to one of the panel's: either turns it over, 10 10 00 00. */
     os9_win_render_panel_scanline(&wm, NULL, (uint16_t)(y0 + 20u), line);
@@ -1458,21 +1454,109 @@ static int test_pointer(void) {
     CHECK(!os9_win_pointer(&wm, &ptr), "DWSet leaves no pointer");
     os9_win_mouse_move(&wm, 2, 0);
     CHECK(!os9_win_pointer(&wm, &ptr), "nor the one it had, to follow the mouse with");
-    my = (uint16_t)(y0 + wm.mouse.y + 2u);
-    mx = (uint16_t)(wm.mouse.x / 2u + 1u);
-    os9_win_render_panel_scanline(&wm, NULL, my, line);
-    CHECK(line[mx] == 0xFFFFu, "so mouse mode shows its own");
-
     /* On our own direct-colour screen a pointer inverts. */
     win_send(o, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 22, 0, 0, 40, 32, 1, 0, 0, 0x1B, 0x21,
                                    0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 100, 0, 20 }, 24u);
-    wm.mouse.enabled = false;
     os9_win_render_panel_scanline(&wm, NULL, 20u, line);
     CHECK(o->sty == 22u && line[100] == (uint16_t)~line[99] && line[101] == line[99], "RGB565");
     return 0;
 }
 
+/* OS-9's keyboard mouse (vtio.asm L0160, L017E; cowin.asm L03F9). */
+static int test_keyboard_mouse(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static const uint8_t k_gfx[] = { 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 };
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    os9_win_t  *w = os9_win_get(&wm, 1u);
+    os9_proc_t *p = &k.procs[1];
+    bool        is_text, full, status;
+
+    win_send(w, k_gfx, sizeof(k_gfx));
+    CHECK(!os9_win_mouse_is_enabled(&wm), "off to begin with");
+
+    /* Off, the arrows are the joystick, Ctrl and Shift its buttons, and the
+     * pointer's place and buttons are not. */
+    wm.mouse.x = 639u;
+    wm.mouse.y = 0u;
+    wm.mouse.btn_a = wm.mouse.btn_b = 1u;
+    #define JOY(a_, x_, y_) (p->vm.cpu.x = 0u, \
+        os9_win_getstt(w, p, OS9_SS_JOY) == OS9_E_OK && \
+        p->vm.cpu.a == (a_) && p->vm.cpu.x == (x_) && p->vm.cpu.y == (y_))
+    w->scf.kysns_bits = 0u;
+    CHECK(JOY(0u, 31u, 31u), "centred");
+    w->scf.kysns_bits = OS9_KYSNS_LEFT | OS9_KYSNS_UP | OS9_KYSNS_CTRL;
+    CHECK(JOY(1u, 0u, 63u), "left, up and fire");
+    w->scf.kysns_bits = OS9_KYSNS_RIGHT | OS9_KYSNS_DOWN | OS9_KYSNS_SHIFT;
+    CHECK(JOY(2u, 63u, 0u), "right, down and the other");
+    wm.mouse.btn_a = wm.mouse.btn_b = 0u;
+
+    /* On, it is the pointer; the keys that move it are not the stick as well. */
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_TOGGLE, 0u) && os9_win_mouse_is_enabled(&wm), "on");
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(status, "which the status bar shows");
+    w->scf.kysns_bits = OS9_KYSNS_LEFT | OS9_KYSNS_DOWN | OS9_KYSNS_CTRL | OS9_KYSNS_SHIFT;
+    CHECK(JOY(0u, 63u, 63u), "at the pointer");
+    (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_A_DN, 0u);
+    CHECK(JOY(1u, 63u, 63u) && wm.mouse.btn_a == 1u, "button A");
+    (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_B_DN, 0u);
+    (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_A_UP, 0u);
+    CHECK(JOY(2u, 63u, 63u) && wm.mouse.btn_b == 1u, "button B");
+    (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_B_UP, 0u);
+    CHECK(JOY(0u, 63u, 63u), "neither");
+
+    /* 8, 1, or all the way, and no further than the screen. */
+    static const struct { os9_hotkey_t hk; uint8_t step; uint16_t x, y; } k_moves[] = {
+        { OS9_HOTKEY_MOUSE_LEFT,  OS9_MOUSE_STEP, 92u,  100u },
+        { OS9_HOTKEY_MOUSE_UP,    OS9_MOUSE_STEP, 92u,  92u  },
+        { OS9_HOTKEY_MOUSE_RIGHT, OS9_MOUSE_FINE, 93u,  92u  },
+        { OS9_HOTKEY_MOUSE_DOWN,  OS9_MOUSE_FINE, 93u,  93u  },
+        { OS9_HOTKEY_MOUSE_LEFT,  OS9_MOUSE_FINE, 92u,  93u  },
+        { OS9_HOTKEY_MOUSE_UP,    OS9_MOUSE_FINE, 92u,  92u  },
+        { OS9_HOTKEY_MOUSE_RIGHT, OS9_MOUSE_STEP, 100u, 92u  },
+        { OS9_HOTKEY_MOUSE_DOWN,  OS9_MOUSE_STEP, 100u, 100u },
+        { OS9_HOTKEY_MOUSE_RIGHT, OS9_MOUSE_EDGE, 639u, 100u },
+        { OS9_HOTKEY_MOUSE_DOWN,  OS9_MOUSE_EDGE, 639u, 191u },
+        { OS9_HOTKEY_MOUSE_RIGHT, OS9_MOUSE_STEP, 639u, 191u },
+        { OS9_HOTKEY_MOUSE_LEFT,  OS9_MOUSE_EDGE, 0u,   191u },
+        { OS9_HOTKEY_MOUSE_UP,    OS9_MOUSE_EDGE, 0u,   0u   },
+        { OS9_HOTKEY_MOUSE_UP,    OS9_MOUSE_FINE, 0u,   0u   },
+    };
+    wm.mouse.x = wm.mouse.y = 100u;
+    for (unsigned i = 0; i < sizeof(k_moves) / sizeof(k_moves[0]); i++) {
+        (void)os9_win_mouse_hotkey(&wm, k_moves[i].hk, k_moves[i].step);
+        CHECK(wm.mouse.x == k_moves[i].x && wm.mouse.y == k_moves[i].y,
+              "move %u went to %u, %u", i, wm.mouse.x, wm.mouse.y);
+    }
+    CHECK(!os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MENU, 0u), "another hotkey is not its");
+
+    /* Each window has its own, and a new one starts as the one displayed is. */
+    (void)os9_win_select(&wm, 0u);
+    CHECK(!os9_win_mouse_is_enabled(&wm), "/term was there before");
+    win_send(os9_win_get(&wm, 2u), k_gfx, 10u);
+    (void)os9_win_select(&wm, 2u);
+    CHECK(!os9_win_mouse_is_enabled(&wm), "/w2 is as /term was");
+    (void)os9_win_select(&wm, 1u);
+    CHECK(os9_win_mouse_is_enabled(&wm), "/w1 still has it");
+    win_send(os9_win_get(&wm, 3u), k_gfx, 10u);
+    (void)os9_win_select(&wm, 3u);
+    CHECK(os9_win_mouse_is_enabled(&wm), "/w3 is as /w1 is");
+
+    /* Off lets go of the buttons, here and nowhere else. */
+    (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_A_DN, 0u);
+    (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_B_DN, 0u);
+    (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_TOGGLE, 0u);
+    CHECK(!os9_win_mouse_is_enabled(&wm) && wm.mouse.btn_a == 0u && wm.mouse.btn_b == 0u, "off");
+    (void)os9_win_select(&wm, 1u);
+    CHECK(os9_win_mouse_is_enabled(&wm), "not in /w1");
+    return 0;
+}
+
 int main(void) {
+    if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
     if (test_shared_screens() != 0) return 1;
     if (test_graphics_and_windows_unit() != 0) return 1;

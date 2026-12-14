@@ -14,9 +14,9 @@
 #define OV_PAD_X    8u
 #define OV_PAD_Y    8u
 #define OV_BOX_W    (OV_COLS * 6u + OV_PAD_X * 2u)   /* 268 px */
-#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 176 px */
+#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 186 px */
 #define OV_BOX_X    ((OS9_PANEL_W - OV_BOX_W) / 2u)  /* 26 px  */
-#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 72 px  */
+#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 67 px  */
 
 /* Main menu item indices. */
 enum {
@@ -27,13 +27,12 @@ enum {
     ITEM_FONT = 4,
     ITEM_SPEED = 5,
     ITEM_BAR = 6,
-    ITEM_MOUSE = 7,
-    ITEM_LCD_BKL = 8,
-    ITEM_KBD_BKL = 9,
-    ITEM_SAVE_INI = 10,
-    ITEM_REBOOT = 11,
-    ITEM_CLOSE = 12,
-    ITEM_COUNT = 13,
+    ITEM_LCD_BKL = 7,
+    ITEM_KBD_BKL = 8,
+    ITEM_SAVE_INI = 9,
+    ITEM_REBOOT = 10,
+    ITEM_CLOSE = 11,
+    ITEM_COUNT = 12,
 };
 
 #define PICKER_VISIBLE 10u
@@ -87,7 +86,7 @@ static const char *speed_label(uint32_t khz, char buf[24]) {
 static void refresh_state(os9_overlay_t *ov) {
     if (ov->ops.on_refresh != NULL) {
         ov->ops.on_refresh(ov->ops.ctx, ov->drives,
-                           &ov->font_idx, &ov->status_bar, &ov->mouse_mode,
+                           &ov->font_idx, &ov->status_bar,
                            &ov->lcd_bkl, &ov->kbd_bkl);
     }
     if (ov->ops.on_get_speed_khz != NULL) {
@@ -210,12 +209,6 @@ static void handle_main_adjust(os9_overlay_t *ov, int dir) {
         ov->status_bar = !ov->status_bar;
         if (ov->ops.on_set_bar != NULL) {
             ov->ops.on_set_bar(ov->ops.ctx, ov->status_bar);
-        }
-        break;
-    case ITEM_MOUSE:
-        ov->mouse_mode = !ov->mouse_mode;
-        if (ov->ops.on_set_mouse != NULL) {
-            ov->ops.on_set_mouse(ov->ops.ctx, ov->mouse_mode);
         }
         break;
     case ITEM_LCD_BKL: {
@@ -442,10 +435,6 @@ static void format_row(const os9_overlay_t *ov, uint8_t r,
             case ITEM_BAR:
                 snprintf(tmp, sizeof(tmp), "%s Status Bar: %s",
                          mark, ov->status_bar ? "ON" : "OFF");
-                break;
-            case ITEM_MOUSE:
-                snprintf(tmp, sizeof(tmp), "%s Mouse Mode: %s",
-                         mark, ov->mouse_mode ? "ON (Alt+Arr/Ent)" : "OFF");
                 break;
             case ITEM_LCD_BKL:
                 snprintf(tmp, sizeof(tmp), "%s LCD Bright: %3u / 240",

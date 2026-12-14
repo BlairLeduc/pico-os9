@@ -1784,6 +1784,17 @@ play, not logged.**
   `w` as strafe left and right, used together with the arrows and `p`.
   Nothing was reported lost or stuck.
 
+**2026-12-13, Plus 2 W, with a replacement MCU firmware**
+([picocalc-pkb2](https://github.com/BlairLeduc/picocalc-pkb2)), not the stock
+one the rest of §6 describes. The version register's second byte reads `0x20`,
+where the stock one reads `0x00`. It sends Shift with Left, Right, Space or
+Backspace as the key itself with Shift held, and its release, where the stock one
+sends nothing; a key keeps its press code until it is let go, so there is no
+retranslation (§6.2). That much is from its `PROTOCOL.md`; seen on the board: the
+FIFO, backlight and battery registers answer a program written for the stock
+firmware, with no failed transaction in 27 minutes. Support both, since a
+PicoCalc may have either.
+
 ---
 
 ## 7. Storage

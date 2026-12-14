@@ -473,7 +473,6 @@ static int test_real_nitros9_m8_suite(void) {
         "pcalc bkl 300\n"
         "pcalc mode 80\n"
         "pcalc bar off\n"
-        "pcalc mouse on\n"
         "pcalc bkl 192\n"
         "pcalc kbkl 64\n"
         "pcalc mkdisk bad.txt 160\n"
@@ -574,7 +573,6 @@ static int test_real_nitros9_m8_suite(void) {
     M8_CHECK(strstr(snk->buf, "Mode set to 80x31") != NULL ||
           strstr(snk->buf, "Mode set to 80x32") != NULL);
     M8_CHECK(!wm->status_bar);
-    M8_CHECK(os9_win_mouse_is_enabled(wm));
     M8_CHECK(mp.lcd_bkl == 192u);
     M8_CHECK(mp.kbd_bkl == 64u);
 
@@ -632,7 +630,7 @@ static int test_real_nitros9_m8_suite(void) {
 
 /* ---- Test 3: Keyboard-Driven SS.Mouse / SS.MsSig / SS.GIP / SS.Relea -- */
 
-static int test_keyboard_mouse_and_sprite(void) {
+static int test_keyboard_mouse(void) {
     char mod_path[256];
     snprintf(mod_path, sizeof(mod_path), "%s/mod_mouse.os9", PICO_OS9_TEST_BIN_DIR);
     uint8_t *mod_buf = NULL;
@@ -678,26 +676,19 @@ static int test_keyboard_mouse_and_sprite(void) {
         if (!injected && strstr(snk->buf, "READY") != NULL) {
             injected = true;
             /* Drive mouse strictly through os9_keymap_feed_ex(mouse_mode=true):
-             * Alt press -> Right x2 -> Down x2 -> Enter press (Button A). */
+             * Right -> Down -> F1 (Button A). */
             os9_key_result_t r;
-            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_ALT, false, true);
-            M8_CHECK(r.kind == OS9_KEY_NONE);
-
             r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false, true);
             M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_RIGHT);
-            os9_win_mouse_move(wm, +8, 0);
+            M8_CHECK(os9_win_mouse_hotkey(wm, r.hotkey, r.ch));
 
             r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false, true);
             M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_DOWN);
-            os9_win_mouse_move(wm, 0, +6);
+            M8_CHECK(os9_win_mouse_hotkey(wm, r.hotkey, r.ch));
 
-            /* Verify Alt+M always maps to OS9_HOTKEY_MENU even in mouse mode. */
-            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, 'M', false, true);
-            M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MENU);
-
-            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false, true);
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_F1, false, true);
             M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_A_DN);
-            os9_win_mouse_button(wm, 0u, true);
+            M8_CHECK(os9_win_mouse_hotkey(wm, r.hotkey, r.ch));
         }
     }
 
@@ -707,32 +698,6 @@ static int test_keyboard_mouse_and_sprite(void) {
     M8_CHECK(strstr(snk->buf, "MOUSE_OK") != NULL);
     /* Verify SS.Relea cleared ms_sig_pid. */
     M8_CHECK(wm->wins[0].ms_sig_pid == 0u);
-
-    /* Verify arrow pointer sprite renders white fill (0xFFFF) at (mouse.x, mouse.y+2). */
-    uint16_t row[OS9_PANEL_W];
-    os9_win_render_panel_scanline(wm, NULL, (uint16_t)(wm->mouse.y + 2u), row);
-    M8_CHECK(row[wm->mouse.x + 1u] == 0xFFFFu);
-
-    /* M4 test: release Alt BEFORE releasing Enter -> BTN_A_UP emitted on Alt release,
-     * and Alt+BS press/release -> BTN_B_DN / BTN_B_UP (no latched buttons). */
-    {
-        os9_keymap_t km2;
-        os9_keymap_init(&km2);
-        os9_key_result_t r;
-        (void)os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_ALT, false, true);
-        r = os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false, true);
-        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_A_DN);
-        r = os9_keymap_feed_ex(&km2, OS9_KBD_RELEASE, OS9_PCKEY_ALT, false, true);
-        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_A_UP);
-        r = os9_keymap_feed_ex(&km2, OS9_KBD_RELEASE, OS9_PCKEY_ENTER, false, true);
-        M8_CHECK(r.kind == OS9_KEY_NONE);
-
-        (void)os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_ALT, false, true);
-        r = os9_keymap_feed_ex(&km2, OS9_KBD_PRESS, OS9_PCKEY_BS, false, true);
-        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_B_DN);
-        r = os9_keymap_feed_ex(&km2, OS9_KBD_RELEASE, OS9_PCKEY_BS, false, true);
-        M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_B_UP);
-    }
 
     /* L4 test: switching window clears stale mouse.sig_pending. */
     wm->mouse.sig_pending = true;
@@ -754,7 +719,6 @@ typedef struct {
     char     d_path[4][96];
     uint8_t  font_idx;
     bool     bar;
-    bool     mouse;
     uint8_t  lcd_bkl;
     uint8_t  kbd_bkl;
     uint32_t speed_khz;
@@ -764,7 +728,7 @@ typedef struct {
 } ov_mock_t;
 
 static void ov_m_refresh(void *ctx, os9_ov_drive_info_t drv[OS9_OVERLAY_MAX_DRIVES],
-                         uint8_t *font_idx, bool *bar, bool *mouse,
+                         uint8_t *font_idx, bool *bar,
                          uint8_t *lcd, uint8_t *kbd) {
     ov_mock_t *m = (ov_mock_t *)ctx;
     for (unsigned i = 0; i < 4u; i++) {
@@ -773,7 +737,6 @@ static void ov_m_refresh(void *ctx, os9_ov_drive_info_t drv[OS9_OVERLAY_MAX_DRIV
     }
     *font_idx = m->font_idx;
     *bar      = m->bar;
-    *mouse    = m->mouse;
     *lcd      = m->lcd_bkl;
     *kbd      = m->kbd_bkl;
 }
@@ -803,7 +766,6 @@ static uint8_t ov_m_unmount(void *ctx, uint8_t d) {
 
 static void ov_m_font(void *ctx, uint8_t f)  { ((ov_mock_t *)ctx)->font_idx = f; }
 static void ov_m_bar(void *ctx, bool b)      { ((ov_mock_t *)ctx)->bar = b; }
-static void ov_m_mouse(void *ctx, bool ms)   { ((ov_mock_t *)ctx)->mouse = ms; }
 static void ov_m_lcd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->lcd_bkl = v; }
 static void ov_m_kbd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->kbd_bkl = v; }
 static uint32_t ov_m_get_spd(void *ctx)      { return ((ov_mock_t *)ctx)->speed_khz; }
@@ -826,7 +788,6 @@ static int test_overlay_menu(void) {
         .on_unmount     = ov_m_unmount,
         .on_set_font    = ov_m_font,
         .on_set_bar     = ov_m_bar,
-        .on_set_mouse   = ov_m_mouse,
         .on_set_lcd_bkl   = ov_m_lcd,
         .on_set_kbd_bkl   = ov_m_kbd,
         .on_get_speed_khz = ov_m_get_spd,
@@ -881,24 +842,19 @@ static int test_overlay_menu(void) {
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(!m.bar);
 
-    /* Down -> Mouse Mode (item 7), toggle -> true */
-    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
-    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
-    M8_CHECK(m.mouse);
-
-    /* Down -> LCD Bright (item 8), Right -> 144 */
+    /* Down -> LCD Bright (item 7), Right -> 144 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.lcd_bkl == 144u);
 
-    /* Down -> Key Bright (item 9), Right -> 48 */
+    /* Down -> Key Bright (item 8), Right -> 48 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.kbd_bkl == 48u);
 
-    /* Down -> Save /os9/os9.ini (item 10): NULL callback -> failed message. */
+    /* Down -> Save /os9/os9.ini (item 9): NULL callback -> failed message. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
-    M8_CHECK(ov.sel == 10u);
+    M8_CHECK(ov.sel == 9u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(strstr(ov.msg, "failed") != NULL);
 
@@ -912,16 +868,16 @@ static int test_overlay_menu(void) {
     M8_CHECK(m.saves == 2 && strstr(ov.msg, "failed") != NULL);
 
     /* Verify scanline compositing draws cyan border (0x07FF) inside modal box.
-     * Box height = 18*10 + 16 = 196 px -> OV_BOX_Y = (320 - 196) / 2 = 62. */
+     * Box height = 17*10 + 16 = 186 px -> OV_BOX_Y = (320 - 186) / 2 = 67. */
     uint16_t row[OS9_PANEL_W];
     memset(row, 0, sizeof(row));
-    os9_overlay_composite_scanline(&ov, 62u, row);
+    os9_overlay_composite_scanline(&ov, 67u, row);
     M8_CHECK(row[26] == 0x07FFu);
     M8_CHECK(row[0] == 0x0000u);
 
-    /* Down -> Soft Reboot (item 11): closes overlay and invokes on_reboot. */
+    /* Down -> Soft Reboot (item 10): closes overlay and invokes on_reboot. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
-    M8_CHECK(ov.sel == 11u);
+    M8_CHECK(ov.sel == 10u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(!ov.open && m.reboots == 1);
 
@@ -1045,7 +1001,7 @@ int main(void) {
     M8_CHECK(test_overlay_menu() == 0);
     M8_CHECK(test_pcalc_m9_subcommands() == 0);
 
-    int rc_mouse = test_keyboard_mouse_and_sprite();
+    int rc_mouse = test_keyboard_mouse();
     if (rc_mouse == 77) return 77;
     M8_CHECK(rc_mouse == 0);
 

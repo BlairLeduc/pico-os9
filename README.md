@@ -23,7 +23,7 @@ Instead of emulating a TRS-80 Color Computer 3's GIME/PIA hardware, `pico-os9` i
 - **Multi-window display & 2D graphics:**
   - 8 concurrent windows (`/term` + `/w1`–`/w7`) with a toggleable 10 px status bar.
   - 4 native PicoCalc 320×320 text modes: **64×32** (default, 5×10), **53×32** (6×10), **40×32** (8×10), **80×32** (4×10).
-  - CoCo 3 `WindInt`/`GrfDrv` graphics (`STy 1–8`) and PicoCalc native 320×320 graphics (`STy 16–22`) with `GFX2` support, Get/Put buffers, and the graphics pointer (`GCSet`, `PutGC`), and a keyboard-driven mouse (`SS.Mouse` / `SS.MsSig`).
+  - CoCo 3 `WindInt`/`GrfDrv` graphics (`STy 1–8`) and PicoCalc native 320×320 graphics (`STy 16–22`) with `GFX2` support, Get/Put buffers, and the graphics pointer (`GCSet`, `PutGC`), and OS-9's own keyboard mouse (`SS.Mouse` / `SS.MsSig`).
 - **Peripherals & built-in tools:**
   - Stereo PWM5 DMA audio (`36.6 kHz`, 11/12-bit) for `$07` BEL and `SS.Tone`.
   - PicoCalc USB-C CH340C serial port as OS-9 **`/t1`** (`115200 8N1` default, `SS.ComSt` baud/framing, optional auto-shell).
@@ -81,11 +81,27 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 | `Alt+F3` | Switch active window to **64×32** (5×10, default) |
 | `Alt+F4` | Switch active window to **80×32** (4×10) |
 | `Alt+S` / `Alt+F5` | Toggle 10 px status bar |
-| `Alt+Up` / `Alt+Down` | Adjust LCD backlight (or move mouse pointer when mouse mode is ON) |
-| `Alt+Left` / `Alt+Right` | Move mouse pointer horizontally (when mouse mode is ON) |
-| `Alt+Enter` / `Alt+Backspace` | Mouse Button A / Button B (when mouse mode is ON) |
-| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, font, bar, mouse, VM speed, backlight, save INI, reboot) |
+| `Alt+Up` / `Alt+Down` | Adjust LCD backlight |
+| `Ctrl+Tab` | Turn OS-9's keyboard mouse on or off in this window (`Ctrl+Clear` on a CoCo 3); the status bar shows `M` |
+| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, font, bar, VM speed, backlight, save INI, reboot) |
 | `Ctrl+Alt+Del` | Clean soft reboot (flushes caches; preserves `/r0` when `ramdisk = preserve`) |
+
+While the keyboard mouse is on, these keys are the mouse and not characters:
+
+| Key | Action |
+|---|---|
+| Arrows | Move the pointer by 8 |
+| `Ctrl` + arrow | Move it to the edge of the screen |
+| `Shift` + arrow | Move it by 1 |
+| `F1` / `F2` | Button A / button B |
+
+The PicoCalc's own keyboard firmware sends nothing for `Shift+Left` and
+`Shift+Right`: with it, use `Shift+Tab` and `Shift+Del`. With
+[picocalc-pkb2](https://github.com/BlairLeduc/picocalc-pkb2) either works.
+
+The program draws the pointer, as on a CoCo 3, so a shell window shows none.
+While it is off, the arrows are the joystick (`SS.Joy`), with `Ctrl` and `Shift`
+as its buttons.
 
 ## Resident OS-9 Utilities
 
@@ -103,10 +119,9 @@ Two small 6809 program modules (`mount` and `pcalc`, 149 B each) are preloaded a
 
 | Command | Description |
 |---|---|
-| `pcalc` | Show active window, font mode, bar/mouse state, free RAM, backlights, battery, CPU clock & default VM mode |
+| `pcalc` | Show active window, font mode, bar state, free RAM, backlights, battery, CPU clock & default VM mode |
 | `pcalc mode 40\|53\|64\|80` | Set active window native text font mode |
 | `pcalc bar on\|off` | Toggle 10 px status bar |
-| `pcalc mouse on\|off` | Toggle keyboard mouse mode (`SS.Mouse` / `SS.MsSig`) |
 | `pcalc bkl <16..240>` | Set LCD backlight level |
 | `pcalc kbkl <0..240>` | Set keyboard backlight level |
 | `pcalc cpu 6809\|6309\|6309_emu` | Set default VM CPU mode for newly forked processes |

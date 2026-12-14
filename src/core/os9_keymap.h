@@ -85,15 +85,22 @@ typedef enum {
     OS9_HOTKEY_BKL_DOWN,       /* Alt+Down: decrease LCD backlight            */
     OS9_HOTKEY_REBOOT,         /* Ctrl+Alt+Del: clean soft reboot             */
     OS9_HOTKEY_MENU,           /* Alt+M: toggle PicoCalc system overlay menu  */
-    OS9_HOTKEY_MOUSE_UP,       /* Alt+Up (mouse mode): move pointer up        */
-    OS9_HOTKEY_MOUSE_DOWN,     /* Alt+Down (mouse mode): move pointer down    */
-    OS9_HOTKEY_MOUSE_LEFT,     /* Alt+Left (mouse mode): move pointer left    */
-    OS9_HOTKEY_MOUSE_RIGHT,    /* Alt+Right (mouse mode): move pointer right  */
-    OS9_HOTKEY_MOUSE_BTN_A_DN, /* Alt+Enter press (mouse mode): button A down */
-    OS9_HOTKEY_MOUSE_BTN_A_UP, /* Alt+Enter rel (mouse mode): button A up     */
-    OS9_HOTKEY_MOUSE_BTN_B_DN, /* Alt+BS press (mouse mode): button B down    */
-    OS9_HOTKEY_MOUSE_BTN_B_UP, /* Alt+BS rel (mouse mode): button B up        */
+    /* OS-9's keyboard mouse (vtio.asm L017E); the moves have a step in `ch`. */
+    OS9_HOTKEY_MOUSE_TOGGLE,   /* Ctrl+Tab, for VTIO's Ctrl+Clear             */
+    OS9_HOTKEY_MOUSE_UP,       /* the arrows, while the keyboard mouse is on  */
+    OS9_HOTKEY_MOUSE_DOWN,
+    OS9_HOTKEY_MOUSE_LEFT,
+    OS9_HOTKEY_MOUSE_RIGHT,
+    OS9_HOTKEY_MOUSE_BTN_A_DN, /* F1 down, and up                             */
+    OS9_HOTKEY_MOUSE_BTN_A_UP,
+    OS9_HOTKEY_MOUSE_BTN_B_DN, /* F2 down, and up                             */
+    OS9_HOTKEY_MOUSE_BTN_B_UP,
 } os9_hotkey_t;
+
+/* How far a pointer move goes. */
+#define OS9_MOUSE_STEP  0u     /* an arrow: 8                                 */
+#define OS9_MOUSE_FINE  1u     /* Shift and an arrow: 1                       */
+#define OS9_MOUSE_EDGE  2u     /* Ctrl and an arrow: to the screen's edge     */
 
 typedef struct {
     os9_key_kind_t kind;
@@ -106,8 +113,9 @@ typedef struct {
     bool    shift_r;
     bool    ctrl;
     bool    alt;
-    bool    ms_btn_a_held;     /* M4: prevents latched button on Alt release  */
+    bool    ms_btn_a_held;     /* F1 is down as a button, until it comes up   */
     bool    ms_btn_b_held;
+    bool    ms_toggle_held;    /* Ctrl+Tab is down: a repeat is not another   */
     uint8_t kysns;             /* live SS.KySns bitmask                       */
 } os9_keymap_t;
 
@@ -118,8 +126,8 @@ void os9_keymap_clear_transient(os9_keymap_t *km);
 /* Process one southbridge `[state, code]` event.
  * If `kysns_mode` is true (SS.KySns SetStat X!=0), arrows and Space update
  * `km->kysns` without emitting an OS-9 SCF character.
- * If `mouse_mode` is true, Alt+Arrows move the emulated OS-9 mouse pointer and
- * Alt+Enter / Alt+Space act as mouse buttons A / B (design.md §6.2). */
+ * If `mouse_mode` is true, OS-9's keyboard mouse is on in this window: the arrows
+ * move the pointer and F1 / F2 are the buttons, and none of them is a character. */
 os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
                                     uint8_t code, bool kysns_mode,
                                     bool mouse_mode);

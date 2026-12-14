@@ -3,7 +3,7 @@
  * Pure C11, zero Pico SDK headers, zero malloc/free (AGENTS.md).
  * Renders a centered modal menu on top of the active 320x320 RGB565 panel
  * scanlines for live /d0../d3 disk mount/swap, font mode, status bar,
- * keyboard mouse mode, LCD/keyboard backlight, and clean soft reboot.
+ * LCD/keyboard backlight, and clean soft reboot.
  */
 #ifndef PICO_OS9_OVERLAY_H
 #define PICO_OS9_OVERLAY_H
@@ -18,7 +18,7 @@
 #define OS9_OVERLAY_MAX_IMGS   16u
 #define OS9_OVERLAY_PATH_MAX   96u
 #define OS9_OVERLAY_COLS       42u
-#define OS9_OVERLAY_ROWS       18u
+#define OS9_OVERLAY_ROWS       17u
 
 typedef enum {
     OS9_OV_VIEW_MAIN   = 0,
@@ -36,7 +36,7 @@ typedef struct {
     void *ctx;
     /* Populate `drives[0..3]` (/d0../d3) and live display/hardware fields. */
     void (*on_refresh)(void *ctx, os9_ov_drive_info_t drives[OS9_OVERLAY_MAX_DRIVES],
-                       uint8_t *font_idx, bool *status_bar, bool *mouse_mode,
+                       uint8_t *font_idx, bool *status_bar,
                        uint8_t *lcd_bkl, uint8_t *kbd_bkl);
     /* Enumerate candidate `.dsk`/`.vhd` image paths into `paths[0..max-1]`. */
     unsigned (*on_list_imgs)(void *ctx, char paths[][OS9_OVERLAY_PATH_MAX],
@@ -48,7 +48,6 @@ typedef struct {
     /* Display & hardware setters. */
     void (*on_set_font)(void *ctx, uint8_t font_idx); /* 0=53,1=40,2=64,3=80 */
     void (*on_set_bar)(void *ctx, bool on);
-    void (*on_set_mouse)(void *ctx, bool on);
     void (*on_set_lcd_bkl)(void *ctx, uint8_t val);
     void (*on_set_kbd_bkl)(void *ctx, uint8_t val);
     uint32_t (*on_get_speed_khz)(void *ctx);
@@ -67,7 +66,6 @@ typedef struct {
     os9_ov_drive_info_t  drives[OS9_OVERLAY_MAX_DRIVES];
     uint8_t              font_idx;    /* 0=53x32, 1=40x32, 2=64x32, 3=80x32  */
     bool                 status_bar;
-    bool                 mouse_mode;
     uint8_t              lcd_bkl;     /* 16..240                             */
     uint8_t              kbd_bkl;     /* 0..240                              */
     uint32_t             speed_khz;   /* 0=Max, 3580, 1790 (CoCo 3), 895     */

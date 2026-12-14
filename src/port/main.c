@@ -684,32 +684,11 @@ static void handle_hotkey(os9_hotkey_t hk) {
         /* M4: release any held mouse buttons and transient kysns before overlay. */
         os9_win_mouse_button(&s_win_mgr, 0u, false);
         os9_win_mouse_button(&s_win_mgr, 1u, false);
+        /* The menu takes the keys' releases from here on. */
         os9_keymap_clear_transient(&s_keymap);
-        os9_overlay_toggle(&s_overlay);
-        break;
-    case OS9_HOTKEY_MOUSE_UP:
-        os9_win_mouse_move(&s_win_mgr, 0, -6);
-        break;
-    case OS9_HOTKEY_MOUSE_DOWN:
-        os9_win_mouse_move(&s_win_mgr, 0, +6);
-        break;
-    case OS9_HOTKEY_MOUSE_LEFT:
-        os9_win_mouse_move(&s_win_mgr, -8, 0);
-        break;
-    case OS9_HOTKEY_MOUSE_RIGHT:
-        os9_win_mouse_move(&s_win_mgr, +8, 0);
-        break;
-    case OS9_HOTKEY_MOUSE_BTN_A_DN:
-        os9_win_mouse_button(&s_win_mgr, 0u, true);
-        break;
-    case OS9_HOTKEY_MOUSE_BTN_A_UP:
         os9_win_mouse_button(&s_win_mgr, 0u, false);
-        break;
-    case OS9_HOTKEY_MOUSE_BTN_B_DN:
-        os9_win_mouse_button(&s_win_mgr, 1u, true);
-        break;
-    case OS9_HOTKEY_MOUSE_BTN_B_UP:
         os9_win_mouse_button(&s_win_mgr, 1u, false);
+        os9_overlay_toggle(&s_overlay);
         break;
     case OS9_HOTKEY_NONE:
     default:
@@ -1130,7 +1109,7 @@ static uint8_t active_font_idx(void) {
 }
 
 static void ov_on_refresh(void *ctx, os9_ov_drive_info_t drives[OS9_OVERLAY_MAX_DRIVES],
-                          uint8_t *font_idx, bool *status_bar, bool *mouse_mode,
+                          uint8_t *font_idx, bool *status_bar,
                           uint8_t *lcd_bkl, uint8_t *kbd_bkl) {
     (void)ctx;
     for (unsigned d = 0; d < OS9_OVERLAY_MAX_DRIVES; d++) {
@@ -1143,7 +1122,6 @@ static void ov_on_refresh(void *ctx, os9_ov_drive_info_t drives[OS9_OVERLAY_MAX_
     }
     *font_idx   = active_font_idx();
     *status_bar = s_win_mgr.status_bar;
-    *mouse_mode = os9_win_mouse_is_enabled(&s_win_mgr);
     *lcd_bkl    = s_backlight;
     *kbd_bkl    = s_kbd_bkl;
 }
@@ -1175,11 +1153,6 @@ static void ov_on_set_font(void *ctx, uint8_t font_idx) {
 static void ov_on_set_bar(void *ctx, bool on) {
     (void)ctx;
     os9_win_set_status_bar(&s_win_mgr, on);
-}
-
-static void ov_on_set_mouse(void *ctx, bool on) {
-    (void)ctx;
-    os9_win_mouse_set_enabled(&s_win_mgr, on);
 }
 
 static void ov_on_reboot(void *ctx) {
@@ -1216,7 +1189,7 @@ static void pump_keyboard(bool feed_os9) {
             os9_scf_set_kysns(&aw->scf, s_keymap.kysns);
         }
         if (res.kind == OS9_KEY_HOTKEY) {
-            handle_hotkey(res.hotkey);
+            if (!os9_win_mouse_hotkey(&s_win_mgr, res.hotkey, res.ch)) handle_hotkey(res.hotkey);
         } else if (res.kind == OS9_KEY_CHAR && feed_os9) {
             os9_io_scf_feed(&s_io, &s_kernel, &aw->scf, res.ch);
         }
@@ -1466,7 +1439,6 @@ int main(void) {
         .on_unmount       = ov_on_unmount,
         .on_set_font      = ov_on_set_font,
         .on_set_bar       = ov_on_set_bar,
-        .on_set_mouse     = ov_on_set_mouse,
         .on_set_lcd_bkl   = req_set_lcd_bkl,
         .on_set_kbd_bkl   = req_set_kbd_bkl,
         .on_get_speed_khz = get_vm_speed_khz,
