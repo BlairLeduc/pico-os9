@@ -23,8 +23,10 @@ Sixteen planted bugs each failed a test. The heartbeat in the boot log now gives
 longest redraw of the panel since the last one (`lcd=`), to measure what this costs.
 
 On the PicoCalc the owner found Rogue completely playable, and scrolling 80-column text
-good once the faults in the entry below were put right. **Not checked:** what the view adds to a
-redraw, and the PicoCalc with it on from the start.
+good once the faults in the entry below were put right. The PicoCalc starts in this view, and it
+looks good (`dev-w` at `27818ab`, booted in 1,105 ms). The longest redraw in 10 s while
+`dir -x -e` ran in 80 columns was 24 ms averaged and 39 to 51 ms by sub-pixel, the card's
+share included. One run of it keeps Core 0 busy for about 3.4 s. No audio refill was late.
 
 ## Even scrolling, and a large disk image read quickly
 
