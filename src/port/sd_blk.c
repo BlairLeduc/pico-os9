@@ -242,8 +242,14 @@ static bool open_slot_file(unsigned slot, const char *path) {
     fp->cltbl[0] = (DWORD)(sizeof(s_fp_map[idx]) / sizeof(s_fp_map[idx][0]));
     FRESULT  mr     = f_lseek(fp, CREATE_LINKMAP);
     uint32_t pieces = fp->cltbl[0] / 2u - 1u; /* also when they do not fit */
-    if (mr != FR_OK) {
-        fp->cltbl = NULL;
+    if (mr == FR_NOT_ENOUGH_CORE) {
+        fp->cltbl = NULL; /* in too many pieces to map: read along the chain */
+    } else if (mr != FR_OK) {
+        /* The card failed, or its FAT is bad: FatFs keeps the error, and would
+         * fail every read and write after it. */
+        (void)f_close(fp);
+        free_fp_idx(idx);
+        return false;
     }
 
     /* New file opened & verified: now safely close any previous image in slot. */

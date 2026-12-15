@@ -187,10 +187,19 @@ static void build_status_info(os9_win_status_info_t *st) {
 #define LCD_LINES_PER_CARD 16u    /* 1.5 ms of a redraw */
 #define LCD_CARD_MAX_US    15000u /* of a redraw, about half as long again */
 
+/* The card's turns are counted over a whole redraw, which may be many short spans:
+ * rows of text apart from each other are each a span shorter than 16 lines. */
+static uint16_t s_card_lines; /* lines drawn since the card's last turn */
+static uint32_t s_card_us;    /* the card's time in this redraw         */
+
+static void lcd_redraw_start(void) {
+    s_card_lines = 0u;
+    s_card_us    = 0u;
+}
+
 static void lcd_blit_span(const os9_win_status_info_t *st, uint16_t y0, uint16_t h) {
     if (y0 >= OS9_PANEL_H || h == 0u) return;
     if (y0 + h > OS9_PANEL_H) h = (uint16_t)(OS9_PANEL_H - y0);
-    uint32_t card_us = 0u;
     lcd_blit_begin(0u, y0, OS9_PANEL_W, h);
     for (uint16_t dy = 0; dy < h; dy++) {
         uint16_t  y   = (uint16_t)(y0 + dy);
@@ -203,10 +212,13 @@ static void lcd_blit_span(const os9_win_status_info_t *st, uint16_t y0, uint16_t
          * 30 ms. The card is on the other SPI, so the panel only waits between
          * two lines. Only now and then, and for so long, or a program that reads
          * all the time makes the redraw several times as long. */
-        if (dy % LCD_LINES_PER_CARD == LCD_LINES_PER_CARD - 1u && card_us < LCD_CARD_MAX_US) {
-            uint32_t t0 = time_us_32();
-            if (!sd_blk_core1_poll()) (void)sd_pcf_core1_poll();
-            card_us += time_us_32() - t0;
+        if (++s_card_lines >= LCD_LINES_PER_CARD) {
+            s_card_lines = 0u;
+            if (s_card_us < LCD_CARD_MAX_US) {
+                uint32_t t0 = time_us_32();
+                if (!sd_blk_core1_poll()) (void)sd_pcf_core1_poll();
+                s_card_us += time_us_32() - t0;
+            }
         }
     }
     lcd_blit_end();
@@ -225,6 +237,7 @@ static bool lcd_flush_dirty(void) {
 
     if (is_text) dirty |= os9_win_freeze(&s_win_mgr);
 
+    lcd_redraw_start();
     os9_win_status_info_t st;
     build_status_info(&st);
 
@@ -549,6 +562,7 @@ static void core1_main(void) {
         if (g_bench_force_blit) {
             os9_win_status_info_t st;
             build_status_info(&st);
+            lcd_redraw_start();
             lcd_blit_span(&st, 0u, OS9_PANEL_H);
             g_bench_blit_cnt++;
             busy = true;
