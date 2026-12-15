@@ -14,9 +14,9 @@
 #define OV_PAD_X    8u
 #define OV_PAD_Y    8u
 #define OV_BOX_W    (OV_COLS * 6u + OV_PAD_X * 2u)   /* 268 px */
-#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 186 px */
+#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 176 px */
 #define OV_BOX_X    ((OS9_PANEL_W - OV_BOX_W) / 2u)  /* 26 px  */
-#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 67 px  */
+#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 72 px  */
 
 /* Main menu item indices. */
 enum {
@@ -24,15 +24,14 @@ enum {
     ITEM_D1 = 1,
     ITEM_D2 = 2,
     ITEM_D3 = 3,
-    ITEM_FONT = 4,
-    ITEM_SPEED = 5,
-    ITEM_BAR = 6,
-    ITEM_LCD_BKL = 7,
-    ITEM_KBD_BKL = 8,
-    ITEM_SAVE_INI = 9,
-    ITEM_REBOOT = 10,
-    ITEM_CLOSE = 11,
-    ITEM_COUNT = 12,
+    ITEM_SPEED = 4,
+    ITEM_BAR = 5,
+    ITEM_LCD_BKL = 6,
+    ITEM_KBD_BKL = 7,
+    ITEM_SAVE_INI = 8,
+    ITEM_REBOOT = 9,
+    ITEM_CLOSE = 10,
+    ITEM_COUNT = 11,
 };
 
 #define PICKER_VISIBLE 10u
@@ -52,15 +51,6 @@ static const char *path_basename(const char *p) {
     if (p == NULL || p[0] == '\0') return "(empty)";
     const char *slash = strrchr(p, '/');
     return (slash != NULL && slash[1] != '\0') ? (slash + 1) : p;
-}
-
-static const char *font_mode_name(uint8_t idx) {
-    switch (idx & 3u) {
-    case 0u: return "53x32 (6x10)";
-    case 1u: return "40x32 (8x10)";
-    case 2u: return "64x32 (5x10)";
-    default: return "80x32 (4x10)";
-    }
 }
 
 static const uint32_t k_speed_presets[4] = { 0u, 3580u, 1790u, 895u };
@@ -86,7 +76,7 @@ static const char *speed_label(uint32_t khz, char buf[24]) {
 static void refresh_state(os9_overlay_t *ov) {
     if (ov->ops.on_refresh != NULL) {
         ov->ops.on_refresh(ov->ops.ctx, ov->drives,
-                           &ov->font_idx, &ov->status_bar,
+                           &ov->status_bar,
                            &ov->lcd_bkl, &ov->kbd_bkl);
     }
     if (ov->ops.on_get_speed_khz != NULL) {
@@ -188,14 +178,6 @@ static void open_picker(os9_overlay_t *ov, uint8_t drive_idx) {
 static void handle_main_adjust(os9_overlay_t *ov, int dir) {
     ov->msg[0] = '\0';
     switch (ov->sel) {
-    case ITEM_FONT: {
-        uint8_t next = (uint8_t)((ov->font_idx + (dir > 0 ? 1u : 3u)) & 3u);
-        ov->font_idx = next;
-        if (ov->ops.on_set_font != NULL) {
-            ov->ops.on_set_font(ov->ops.ctx, next);
-        }
-        break;
-    }
     case ITEM_SPEED: {
         uint8_t cur  = speed_preset_idx(ov->speed_khz);
         uint8_t next = (uint8_t)((cur + (dir > 0 ? 1u : 3u)) & 3u);
@@ -422,10 +404,6 @@ static void format_row(const os9_overlay_t *ov, uint8_t r,
                          (d->mounted && d->read_only) ? " [RO]" : "");
                 break;
             }
-            case ITEM_FONT:
-                snprintf(tmp, sizeof(tmp), "%s Font Mode : %s",
-                         mark, font_mode_name(ov->font_idx));
-                break;
             case ITEM_SPEED: {
                 char sbuf[24];
                 snprintf(tmp, sizeof(tmp), "%s VM Speed  : %s",

@@ -530,6 +530,20 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     CHECK(!wm->wins[4].defined && !wm->wins[5].defined, "the shells' windows are left behind");
     feed_cmd(io, k, &wm->wins[0].scf, "deiniz w1\r");
     CHECK(!wm->wins[1].defined, "deiniz took away what wcreate attached, but not the window");
+
+    /* A window's font is changed as NitrOS-9 changes a window's type: take it down
+     * and make it again, in the PicoCalc's own text types. */
+    feed_cmd(io, k, &wm->wins[0].scf, "wcreate /w1 -s=19 0 0 80 32 2 0 0\r");
+    CHECK(wm->wins[1].defined && wm->wins[1].sty == OS9_STY_PC_80X32 &&
+          wm->wins[1].text.cols == 80u, "wcreate /w1 -s=19 is not 80 columns");
+    feed_cmd(io, k, &wm->wins[0].scf, "deiniz w1\r");
+    CHECK(!wm->wins[1].defined, "deiniz left the 80-column /w1");
+    feed_cmd(io, k, &wm->wins[0].scf, "wcreate /w1 -s=16 0 0 40 32 2 0 0\r");
+    CHECK(wm->wins[1].defined && wm->wins[1].sty == OS9_STY_PC_40X32 &&
+          wm->wins[1].text.cols == 40u, "wcreate /w1 -s=16 is not 40 columns");
+    feed_cmd(io, k, &wm->wins[0].scf, "echo FORTY >/w1\r");
+    CHECK(memcmp(wm->wins[1].scr->text.ch[0], "FORTY", 5u) == 0, "/w1 does not take text");
+    feed_cmd(io, k, &wm->wins[0].scf, "deiniz w1\r");
     feed_cmd(io, k, &wm->wins[0].scf, "ex\r");
 
     os9_rbf_unmount(vol);
@@ -1344,8 +1358,6 @@ static int test_shared_screens(void) {
     for (unsigned i = 0; i < 80u * 15u; i++) win_send(a, (const uint8_t *)"t", 1u);
     win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 16, 80, 16, 15, 1 }, 9u);
     CHECK(a->scr->text.ch[14][79] == 't' && a->scr->text.ch[14][60] == 't', "/w1's text is kept");
-    os9_win_set_native_text_mode(b, OS9_CFB_40X32);
-    CHECK(b->sty == OS9_STY_PC_80X32 && b->win_y == 16u, "a shared screen's font stays");
     for (unsigned i = 0; i < 15u; i++) win_send(b, (const uint8_t *)"line\r\n", 6u);
     win_send(b, (const uint8_t *)"last", 4u);
     os9_win_set_status_bar(&wm, true);
