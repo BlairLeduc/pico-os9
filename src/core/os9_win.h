@@ -277,12 +277,6 @@ typedef struct os9_win_mgr {
     os9_console_fb_t    frozen_text;
     os9_cfb_screen_t    frozen_scr;
 
-    /* Optional explicit joystick override (host tests / external gamepad). */
-    bool                joy_override;
-    uint8_t             joy_x;           /* 0..63 (31=center, 0=left, 63=right) */
-    uint8_t             joy_y;           /* 0..63 (31=center, 0=down, 63=up)    */
-    uint8_t             joy_btn;         /* bit 0 = button 1, bit 1 = button 2  */
-
     os9_mv_dropdown_t   mv_dd;           /* active Multi-Vue pull-down menu     */
 
     os9_win_t           wins[OS9_MAX_WINDOWS];
@@ -384,10 +378,6 @@ bool os9_win_pointer(const os9_win_mgr_t *mgr, os9_gfx_pointer_t *out);
 /* The text cursor of the window displayed, if that is a graphics window with one
  * on. No other window on the screen shows its own (grfdrv.asm L157B). */
 bool os9_win_gfx_cursor(const os9_win_mgr_t *mgr, os9_gfx_cursor_t *out);
-
-/* Explicit joystick override for SS.Joy ($13) (disable to use keyboard/mouse). */
-void os9_win_set_joy_override(os9_win_mgr_t *mgr, bool enabled,
-                              uint8_t x, uint8_t y, uint8_t btn);
 
 /* Feed one OS-9 byte into window `w` (returns OS9_E_OK or OS-9 error code). */
 uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch);

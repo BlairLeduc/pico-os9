@@ -693,40 +693,27 @@ static int test_ascrn_montr_joy_unit(void) {
     CHECK(w0->ascrn_active == 0u && w0->ascrn_owner == 0u, "proc exit restores window");
     CHECK(mem.free_blocks == init_free, "proc exit releases leaked SS.AScrn blocks");
 
-    /* 5. SS.Joy ($13) GetStat: inactive window returns 0/0/0; active reflects kysns/override. */
+    /* 5. SS.Joy ($13): there is no joystick (design.md §7 M10). Every window has
+     * what vtio.asm L1263-1315 gives one not displayed, whatever keys are held:
+     * Ctrl as a fire button made Thexder throw away its Ctrl+Q. */
     p1->vm.cpu.x = 1u; /* left joystick */
     CHECK(os9_win_getstt(w1, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy inactive window");
     CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 0u && p1->vm.cpu.y == 0u,
           "inactive window SS.Joy returns 0/0/0");
-
-    /* Center when no keys held. */
+    static const uint8_t k_held[] = {
+        0u, OS9_KYSNS_CTRL, OS9_KYSNS_SHIFT,
+        OS9_KYSNS_LEFT | OS9_KYSNS_UP | OS9_KYSNS_CTRL | OS9_KYSNS_SHIFT,
+        OS9_KYSNS_RIGHT | OS9_KYSNS_DOWN,
+    };
+    for (unsigned i = 0; i < sizeof(k_held); i++) {
+        os9_scf_set_kysns(&w0->scf, k_held[i]);
+        p1->vm.cpu.x = (uint16_t)(i & 1u);
+        CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy %u", i);
+        CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 0u && p1->vm.cpu.y == 0u,
+              "SS.Joy with keys $%02X gave A=%u X=%u Y=%u", k_held[i],
+              p1->vm.cpu.a, p1->vm.cpu.x, p1->vm.cpu.y);
+    }
     os9_scf_set_kysns(&w0->scf, 0u);
-    p1->vm.cpu.x = 1u;
-    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy center");
-    CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 31u && p1->vm.cpu.y == 31u,
-          "SS.Joy center == (31, 31, btn=0)");
-
-    /* Left + Up + Ctrl (btn 1) + Shift (btn 2). */
-    os9_scf_set_kysns(&w0->scf, (uint8_t)(OS9_KYSNS_LEFT | OS9_KYSNS_UP |
-                                          OS9_KYSNS_CTRL | OS9_KYSNS_SHIFT));
-    p1->vm.cpu.x = 1u;
-    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy left+up+btns");
-    CHECK(p1->vm.cpu.a == 3u && p1->vm.cpu.x == 0u && p1->vm.cpu.y == 63u,
-          "SS.Joy left=0, up=63, ctrl|shift=3");
-
-    /* Right + Down + no buttons. */
-    os9_scf_set_kysns(&w0->scf, (uint8_t)(OS9_KYSNS_RIGHT | OS9_KYSNS_DOWN));
-    p1->vm.cpu.x = 0u;
-    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy right+down");
-    CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 63u && p1->vm.cpu.y == 0u,
-          "SS.Joy right=63, down=0, btn=0");
-
-    /* Explicit override. */
-    os9_win_set_joy_override(wm, true, 12u, 48u, 1u);
-    CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy override");
-    CHECK(p1->vm.cpu.a == 1u && p1->vm.cpu.x == 12u && p1->vm.cpu.y == 48u,
-          "SS.Joy override values");
-    os9_win_set_joy_override(wm, false, 31u, 31u, 0u);
 
     /* 6. Multi-Vue WindInt: SS.WnSet(WT.FSWin), SS.UMBar, SS.SBar, SS.MnSel. */
     {
@@ -1545,36 +1532,33 @@ static int test_keyboard_mouse(void) {
     win_send(w, k_gfx, sizeof(k_gfx));
     CHECK(!os9_win_mouse_is_enabled(&wm), "off to begin with");
 
-    /* Off, the arrows are the joystick, Ctrl and Shift its buttons, and the
-     * pointer's place and buttons are not. */
+    /* There is no joystick (design.md §7 M10): neither the keys held nor the
+     * pointer are one, with the keyboard mouse off or on. */
     wm.mouse.x = 639u;
     wm.mouse.y = 0u;
     wm.mouse.btn_a = wm.mouse.btn_b = 1u;
-    #define JOY(a_, x_, y_) (p->vm.cpu.x = 0u, \
+    #define JOY_NONE() (p->vm.cpu.x = 0u, \
         os9_win_getstt(w, p, OS9_SS_JOY) == OS9_E_OK && \
-        p->vm.cpu.a == (a_) && p->vm.cpu.x == (x_) && p->vm.cpu.y == (y_))
-    w->scf.kysns_bits = 0u;
-    CHECK(JOY(0u, 31u, 31u), "centred");
+        p->vm.cpu.a == 0u && p->vm.cpu.x == 0u && p->vm.cpu.y == 0u)
     w->scf.kysns_bits = OS9_KYSNS_LEFT | OS9_KYSNS_UP | OS9_KYSNS_CTRL;
-    CHECK(JOY(1u, 0u, 63u), "left, up and fire");
+    CHECK(JOY_NONE(), "the arrows and Ctrl are not a stick");
     w->scf.kysns_bits = OS9_KYSNS_RIGHT | OS9_KYSNS_DOWN | OS9_KYSNS_SHIFT;
-    CHECK(JOY(2u, 63u, 0u), "right, down and the other");
+    CHECK(JOY_NONE(), "nor are the arrows and Shift");
     wm.mouse.btn_a = wm.mouse.btn_b = 0u;
 
-    /* On, it is the pointer; the keys that move it are not the stick as well. */
     (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
     CHECK(os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_TOGGLE, 0u) && os9_win_mouse_is_enabled(&wm), "on");
     (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
     CHECK(status, "which the status bar shows");
     w->scf.kysns_bits = OS9_KYSNS_LEFT | OS9_KYSNS_DOWN | OS9_KYSNS_CTRL | OS9_KYSNS_SHIFT;
-    CHECK(JOY(0u, 63u, 63u), "at the pointer");
+    CHECK(JOY_NONE(), "the pointer is not a stick");
     (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_A_DN, 0u);
-    CHECK(JOY(1u, 63u, 63u) && wm.mouse.btn_a == 1u, "button A");
+    CHECK(JOY_NONE() && wm.mouse.btn_a == 1u, "button A is the mouse's alone");
     (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_B_DN, 0u);
     (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_A_UP, 0u);
-    CHECK(JOY(2u, 63u, 63u) && wm.mouse.btn_b == 1u, "button B");
+    CHECK(JOY_NONE() && wm.mouse.btn_b == 1u, "and button B");
     (void)os9_win_mouse_hotkey(&wm, OS9_HOTKEY_MOUSE_BTN_B_UP, 0u);
-    CHECK(JOY(0u, 63u, 63u), "neither");
+    #undef JOY_NONE
 
     /* 8, 1, or all the way, and no further than the screen. */
     static const struct { os9_hotkey_t hk; uint8_t step; uint16_t x, y; } k_moves[] = {
