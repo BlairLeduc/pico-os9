@@ -570,8 +570,9 @@ static int test_real_nitros9_m8_suite(void) {
     M8_CHECK(!mp.d_mounted[0]);
 
     M8_CHECK(strstr(snk->buf, "value out of range") != NULL); /* L7 */
-    M8_CHECK(strstr(snk->buf, "Mode set to 80x31") != NULL ||
-          strstr(snk->buf, "Mode set to 80x32") != NULL);
+    /* A window's type is its program's: pcalc has no font to set, and the shell's stays. */
+    M8_CHECK(strstr(snk->buf, "unknown subcommand 'mode'") != NULL);
+    M8_CHECK(strstr(snk->buf, "Mode set") == NULL);
     M8_CHECK(!wm->status_bar);
     M8_CHECK(mp.lcd_bkl == 192u);
     M8_CHECK(mp.kbd_bkl == 64u);
@@ -717,7 +718,6 @@ static int test_keyboard_mouse(void) {
 typedef struct {
     bool     d_mounted[4];
     char     d_path[4][96];
-    uint8_t  font_idx;
     bool     bar;
     uint8_t  lcd_bkl;
     uint8_t  kbd_bkl;
@@ -728,14 +728,13 @@ typedef struct {
 } ov_mock_t;
 
 static void ov_m_refresh(void *ctx, os9_ov_drive_info_t drv[OS9_OVERLAY_MAX_DRIVES],
-                         uint8_t *font_idx, bool *bar,
+                         bool *bar,
                          uint8_t *lcd, uint8_t *kbd) {
     ov_mock_t *m = (ov_mock_t *)ctx;
     for (unsigned i = 0; i < 4u; i++) {
         drv[i].mounted = m->d_mounted[i];
         snprintf(drv[i].path, sizeof(drv[i].path), "%s", m->d_path[i]);
     }
-    *font_idx = m->font_idx;
     *bar      = m->bar;
     *lcd      = m->lcd_bkl;
     *kbd      = m->kbd_bkl;
@@ -764,7 +763,6 @@ static uint8_t ov_m_unmount(void *ctx, uint8_t d) {
     return OS9_E_OK;
 }
 
-static void ov_m_font(void *ctx, uint8_t f)  { ((ov_mock_t *)ctx)->font_idx = f; }
 static void ov_m_bar(void *ctx, bool b)      { ((ov_mock_t *)ctx)->bar = b; }
 static void ov_m_lcd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->lcd_bkl = v; }
 static void ov_m_kbd(void *ctx, uint8_t v)   { ((ov_mock_t *)ctx)->kbd_bkl = v; }
@@ -786,7 +784,6 @@ static int test_overlay_menu(void) {
         .on_list_imgs   = ov_m_list,
         .on_mount       = ov_m_mount,
         .on_unmount     = ov_m_unmount,
-        .on_set_font    = ov_m_font,
         .on_set_bar     = ov_m_bar,
         .on_set_lcd_bkl   = ov_m_lcd,
         .on_set_kbd_bkl   = ov_m_kbd,
@@ -802,6 +799,18 @@ static int test_overlay_menu(void) {
     os9_overlay_toggle(&ov);
     M8_CHECK(ov.open);
     M8_CHECK(ov.view == OS9_OV_VIEW_MAIN);
+    /* The menu has no font: a window's type is its program's. */
+    {
+        bool speed = false;
+        for (unsigned r = 0; r < OS9_OVERLAY_ROWS; r++) {
+            const char *row = ov.snap_chars[r];
+            for (unsigned c = 0; c + 8u <= OS9_OVERLAY_COLS; c++) {
+                M8_CHECK(memcmp(&row[c], "Font", 4u) != 0);
+                if (memcmp(&row[c], "VM Speed", 8u) == 0) speed = (r == 6u);
+            }
+        }
+        M8_CHECK(speed); /* item 4, under the title and the rule */
+    }
 
     /* Press Enter on /d0 -> opens picker, move Down to /os9/alpha.dsk, Enter -> mounts! */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
@@ -823,38 +832,33 @@ static int test_overlay_menu(void) {
     /* Return selection to item 0 (/d0) for remaining checks. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_UP, false));
 
-    /* Navigate down 4 -> Font Mode (item 4), adjust Right -> font_idx=1 */
+    /* Navigate down 4 -> VM Speed (item 4), Right -> 3580, Right -> 1790 (CoCo 3) */
     for (int i = 0; i < 4; i++) {
         M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     }
-    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
-    M8_CHECK(m.font_idx == 1u);
-
-    /* Down -> VM Speed (item 5), Right -> 3580, Right -> 1790 (CoCo 3) */
-    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.speed_khz == 3580u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.speed_khz == 1790u);
 
-    /* Down -> Status Bar (item 6), toggle -> false */
+    /* Down -> Status Bar (item 5), toggle -> false */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(!m.bar);
 
-    /* Down -> LCD Bright (item 7), Right -> 144 */
+    /* Down -> LCD Bright (item 6), Right -> 144 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.lcd_bkl == 144u);
 
-    /* Down -> Key Bright (item 8), Right -> 48 */
+    /* Down -> Key Bright (item 7), Right -> 48 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.kbd_bkl == 48u);
 
-    /* Down -> Save /os9/os9.ini (item 9): NULL callback -> failed message. */
+    /* Down -> Save /os9/os9.ini (item 8): NULL callback -> failed message. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
-    M8_CHECK(ov.sel == 9u);
+    M8_CHECK(ov.sel == 8u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(strstr(ov.msg, "failed") != NULL);
 
@@ -868,16 +872,16 @@ static int test_overlay_menu(void) {
     M8_CHECK(m.saves == 2 && strstr(ov.msg, "failed") != NULL);
 
     /* Verify scanline compositing draws cyan border (0x07FF) inside modal box.
-     * Box height = 17*10 + 16 = 186 px -> OV_BOX_Y = (320 - 186) / 2 = 67. */
+     * Box height = 16*10 + 16 = 176 px -> OV_BOX_Y = (320 - 176) / 2 = 72. */
     uint16_t row[OS9_PANEL_W];
     memset(row, 0, sizeof(row));
-    os9_overlay_composite_scanline(&ov, 67u, row);
+    os9_overlay_composite_scanline(&ov, 72u, row);
     M8_CHECK(row[26] == 0x07FFu);
     M8_CHECK(row[0] == 0x0000u);
 
-    /* Down -> Soft Reboot (item 10): closes overlay and invokes on_reboot. */
+    /* Down -> Soft Reboot (item 9): closes overlay and invokes on_reboot. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
-    M8_CHECK(ov.sel == 10u);
+    M8_CHECK(ov.sel == 9u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(!ov.open && m.reboots == 1);
 

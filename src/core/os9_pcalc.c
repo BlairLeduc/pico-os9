@@ -383,7 +383,6 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
 
     if (streq_ci(tok1, "-?") || streq_ci(tok1, "help")) {
         out_append(out, cap, len, "Usage: pcalc                 status\n");
-        out_append(out, cap, len, "  mode 40|53|64|80           font\n");
         out_append(out, cap, len, "  bar on|off                 status bar\n");
         out_append(out, cap, len, "  bkl 16..240 | kbkl 0..240  lights\n");
         out_append(out, cap, len, "  cpu 6809|6309              CPU\n");
@@ -391,24 +390,6 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
         out_append(out, cap, len, "  clock 150|300              next MHz\n");
         out_append(out, cap, len, "  mkdisk <path> [KB|M]       blank disk\n");
         out_append(out, cap, len, "  save | bench | fault       tools\n");
-        return OS9_E_OK;
-    }
-
-    if (streq_ci(tok1, "mode")) {
-        if (pc->win_mgr == NULL) return OS9_E_NOTRDY;
-        os9_win_t *aw = os9_win_active(pc->win_mgr);
-        os9_cfb_mode_t m;
-        if (strcmp(tok2, "40") == 0)      m = OS9_CFB_40X32;
-        else if (strcmp(tok2, "53") == 0) m = OS9_CFB_53X32;
-        else if (strcmp(tok2, "64") == 0) m = OS9_CFB_64X32;
-        else if (strcmp(tok2, "80") == 0) m = OS9_CFB_80X32;
-        else {
-            out_append(out, cap, len, "pcalc mode: use 40, 53, 64, or 80\n");
-            return OS9_E_ILLARG;
-        }
-        os9_win_set_native_text_mode(aw, m);
-        out_append(out, cap, len, "Mode set to %ux%u\n",
-                   (unsigned)aw->cw_w, (unsigned)aw->cw_h);
         return OS9_E_OK;
     }
 

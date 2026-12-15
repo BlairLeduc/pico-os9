@@ -474,7 +474,7 @@ static void core1_main(void) {
         boot_banner_printf(fb0, 12u, "/dd (/h0): NOT FOUND (SD det=%d fat=%d)\n",
                            (int)g_sd_boot.card_present, g_sd_boot.fat_rc);
     }
-    boot_banner_printf(fb0, 8u, "Alt+1..8/Tab:Win  Alt+F1..4:Font  Alt+M:Menu\n");
+    boot_banner_printf(fb0, 8u, "Alt+1..8/Tab:Win  Alt+M:Menu\n");
     os9_cfb_set_color(fb0, 15u, 0u);
     s_win_mgr.panel_dirty = true;
     (void)lcd_flush_active_window();
@@ -673,7 +673,6 @@ static void trigger_clean_reboot(void) {
 }
 
 static void handle_hotkey(os9_hotkey_t hk) {
-    os9_win_t *aw = os9_win_active(&s_win_mgr);
     switch (hk) {
     case OS9_HOTKEY_WIN_0:
     case OS9_HOTKEY_WIN_1:
@@ -699,22 +698,6 @@ static void handle_hotkey(os9_hotkey_t hk) {
         log_printf("win: cycle -> %u\n", (unsigned)wid);
         break;
     }
-    case OS9_HOTKEY_MODE_53:
-        os9_win_set_native_text_mode(aw, OS9_CFB_53X32);
-        log_printf("mode: win %u -> 53x%u (6x10)\n", (unsigned)aw->win_id, (unsigned)aw->cw_h);
-        break;
-    case OS9_HOTKEY_MODE_40:
-        os9_win_set_native_text_mode(aw, OS9_CFB_40X32);
-        log_printf("mode: win %u -> 40x%u (8x10)\n", (unsigned)aw->win_id, (unsigned)aw->cw_h);
-        break;
-    case OS9_HOTKEY_MODE_64:
-        os9_win_set_native_text_mode(aw, OS9_CFB_64X32);
-        log_printf("mode: win %u -> 64x%u (5x10)\n", (unsigned)aw->win_id, (unsigned)aw->cw_h);
-        break;
-    case OS9_HOTKEY_MODE_80:
-        os9_win_set_native_text_mode(aw, OS9_CFB_80X32);
-        log_printf("mode: win %u -> 80x%u (4x10)\n", (unsigned)aw->win_id, (unsigned)aw->cw_h);
-        break;
     case OS9_HOTKEY_STATUS_BAR:
         os9_win_set_status_bar(&s_win_mgr, !s_win_mgr.status_bar);
         log_printf("bar: %s\n", s_win_mgr.status_bar ? "on" : "off");
@@ -1188,20 +1171,8 @@ static bool pcalc_run_bench(void *ctx, char *out, size_t cap, size_t *len) {
     return true;
 }
 
-static uint8_t active_font_idx(void) {
-    const os9_win_t *aw = os9_win_active(&s_win_mgr);
-    if (aw == NULL) return 0u;
-    switch (aw->sty) {
-    case OS9_STY_PC_40X32: return 1u;
-    case OS9_STY_PC_64X32: return 2u;
-    case OS9_STY_PC_80X32: return 3u;
-    default:               return 0u;
-    }
-}
-
 static void ov_on_refresh(void *ctx, os9_ov_drive_info_t drives[OS9_OVERLAY_MAX_DRIVES],
-                          uint8_t *font_idx, bool *status_bar,
-                          uint8_t *lcd_bkl, uint8_t *kbd_bkl) {
+                          bool *status_bar, uint8_t *lcd_bkl, uint8_t *kbd_bkl) {
     (void)ctx;
     for (unsigned d = 0; d < OS9_OVERLAY_MAX_DRIVES; d++) {
         os9_pcalc_drive_info_t di;
@@ -1211,7 +1182,6 @@ static void ov_on_refresh(void *ctx, os9_ov_drive_info_t drives[OS9_OVERLAY_MAX_
         drives[d].total_sectors = di.total_sectors;
         snprintf(drives[d].path, sizeof(drives[d].path), "%s", di.path);
     }
-    *font_idx   = active_font_idx();
     *status_bar = s_win_mgr.status_bar;
     *lcd_bkl    = s_backlight;
     *kbd_bkl    = s_kbd_bkl;
@@ -1231,14 +1201,6 @@ static uint8_t ov_on_mount(void *ctx, uint8_t drive_idx, const char *path) {
 static uint8_t ov_on_unmount(void *ctx, uint8_t drive_idx) {
     (void)ctx;
     return os9_pcalc_unmount_drive(&s_pcalc, drive_idx);
-}
-
-static void ov_on_set_font(void *ctx, uint8_t font_idx) {
-    (void)ctx;
-    static const os9_cfb_mode_t k_modes[4] = {
-        OS9_CFB_53X32, OS9_CFB_40X32, OS9_CFB_64X32, OS9_CFB_80X32
-    };
-    os9_win_set_native_text_mode(os9_win_active(&s_win_mgr), k_modes[font_idx & 3u]);
 }
 
 static void ov_on_set_bar(void *ctx, bool on) {
@@ -1529,7 +1491,6 @@ int main(void) {
         .on_list_imgs     = ov_on_list_imgs,
         .on_mount         = ov_on_mount,
         .on_unmount       = ov_on_unmount,
-        .on_set_font      = ov_on_set_font,
         .on_set_bar       = ov_on_set_bar,
         .on_set_lcd_bkl   = req_set_lcd_bkl,
         .on_set_kbd_bkl   = req_set_kbd_bkl,

@@ -638,13 +638,17 @@ system hotkeys — with zero CoCo keyboard matrix distortion:
 - **System hotkeys (intercepted by Core 1 / Window Manager):**
   - `Alt+Tab` / `Alt+1`–`Alt+8`: switch foreground OS-9 window
     (`/term`, `/w1`–`/w7`), sending `S$Window` if requested.
-  - `Alt+F1`–`Alt+F4`: switch active text window's native font mode
-    (`53`, `40`, `64`, `80` columns).
+  - There is no hotkey for a window's font. A window's type is its program's,
+    and is changed as NitrOS-9 changes it: `DWEnd` and `DWSet` (`display`,
+    `wcreate -s=16`…`19`), or `deiniz` and `iniz`. `Alt+F1`–`Alt+F4` once
+    switched it under the running program, and took a screen from under
+    Thexder; they now do nothing. The console's font at boot is `font` in
+    `/os9/os9.ini`.
   - `Alt+S` / `Alt+F5`: toggle PicoCalc 10 px status bar (`Alt+B` is consumed
     by the STM32 southbridge, `HW §6.3`).
   - `Alt+Up` / `Alt+Down`: adjust LCD backlight brightness via southbridge.
   - `Alt+M`: open/close PicoCalc system overlay menu (mount/swap `.dsk`/`.vhd`
-    on `/d0`–`/d3`, display mode, status bar, LCD/keyboard backlight,
+    on `/d0`–`/d3`, VM speed, status bar, LCD/keyboard backlight,
     reboot). Note: `Alt+M` is always intercepted by the menu and no longer
     reaches OS-9 applications as `'m'|$80`; `Ctrl+Alt+Del` remains active while
     the overlay is open.
