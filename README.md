@@ -76,15 +76,11 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 |---|---|
 | `Alt+1` – `Alt+8` | Switch active window (`/term`, `/w1`–`/w7`) |
 | `Alt+Tab` | Cycle to next active window |
-| `Alt+F1` | Switch active window to **53×32** (6×10) |
-| `Alt+F2` | Switch active window to **40×32** (8×10) |
-| `Alt+F3` | Switch active window to **64×32** (5×10, default) |
-| `Alt+F4` | Switch active window to **80×32** (4×10) |
 | `Alt+S` / `Alt+F5` | Toggle 10 px status bar |
 | `Alt+V` | Show 640-wide graphics and 80-column text by sub-pixel, or averaged |
 | `Alt+Up` / `Alt+Down` | Adjust LCD backlight |
 | `Ctrl+Tab` | Turn OS-9's keyboard mouse on or off in this window (`Ctrl+Clear` on a CoCo 3); the status bar shows `M` |
-| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, font, bar, VM speed, backlight, save INI, reboot) |
+| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, VM speed, bar, backlight, save INI, reboot) |
 | `Ctrl+Alt+Del` | Clean soft reboot (flushes caches; preserves `/r0` when `ramdisk = preserve`) |
 
 While the keyboard mouse is on, these keys are the mouse and not characters:
@@ -121,7 +117,6 @@ Two small 6809 program modules (`mount` and `pcalc`, 149 B each) are preloaded a
 | Command | Description |
 |---|---|
 | `pcalc` | Show active window, font mode, bar state, free RAM, backlights, battery, CPU clock & default VM mode |
-| `pcalc mode 40\|53\|64\|80` | Set active window native text font mode |
 | `pcalc bar on\|off` | Toggle 10 px status bar |
 | `pcalc bkl <16..240>` | Set LCD backlight level |
 | `pcalc kbkl <0..240>` | Set keyboard backlight level |

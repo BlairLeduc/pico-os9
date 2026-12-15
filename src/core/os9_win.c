@@ -95,16 +95,6 @@ static const os9_font_t *font_for_sty(uint8_t sty) {
     }
 }
 
-static uint8_t sty_for_cfb_mode(os9_cfb_mode_t mode) {
-    switch (mode) {
-    case OS9_CFB_40X32: return OS9_STY_PC_40X32;
-    case OS9_CFB_64X32: return OS9_STY_PC_64X32;
-    case OS9_CFB_80X32: return OS9_STY_PC_80X32;
-    case OS9_CFB_53X32:
-    default:            return OS9_STY_PC_53X32;
-    }
-}
-
 static bool is_native_text_sty(uint8_t sty) {
     return sty >= OS9_STY_PC_40X32 && sty <= OS9_STY_PC_80X32;
 }
@@ -3478,39 +3468,6 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
     mgr->panel_dirty  = true;
     mgr->status_dirty = true;
     mgr_unlock(mgr);
-}
-
-void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode) {
-    if (w == NULL || w->mgr == NULL) return;
-    uint8_t sty = sty_for_cfb_mode(mode);
-    const os9_sty_info_t *info = os9_sty_lookup(sty);
-    if (info == NULL || w->scr->refs > 1u) return; /* not under other windows */
-    uint8_t rows = effective_text_rows(w->mgr, sty, info->rows);
-
-    if (w->mgr->mv_dd.active && w->mgr->mv_dd.win_id == w->win_id) {
-        mv_dd_finish(w->mgr, 0u, 0u, OS9_E_OK);
-    }
-    mgr_lock(w->mgr);
-    leave_screen(w);
-    w->is_gfx    = false;
-    w->defined   = true;
-    w->sty       = sty;
-    w->scr->rows = rows;
-    w->full_cols = info->cols;
-    w->full_rows = rows;
-    w->win_x     = 0u;
-    w->win_y     = 0u;
-    w->win_w     = info->cols;
-    w->win_h     = rows;
-    w->cw_x      = 0u;
-    w->cw_y      = 0u;
-    w->cw_w      = info->cols;
-    w->cw_h      = rows;
-    os9_cfb_set_geometry(&w->text, font_for_sty(sty), info->cols, rows);
-    sync_scf_geometry(w);
-    w->mgr->panel_dirty  = true;
-    w->mgr->status_dirty = true;
-    mgr_unlock(w->mgr);
 }
 
 uint8_t os9_win_alloc_dynamic(os9_win_mgr_t *mgr) {

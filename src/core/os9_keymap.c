@@ -168,14 +168,12 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         case '8': return down ? res_hotkey(OS9_HOTKEY_WIN_7) : res_none();
         case OS9_PCKEY_TAB:
             return down ? res_hotkey(OS9_HOTKEY_WIN_NEXT) : res_none();
-        case OS9_PCKEY_F1:
-            return down ? res_hotkey(OS9_HOTKEY_MODE_53) : res_none();
-        case OS9_PCKEY_F2:
-            return down ? res_hotkey(OS9_HOTKEY_MODE_40) : res_none();
-        case OS9_PCKEY_F3:
-            return down ? res_hotkey(OS9_HOTKEY_MODE_64) : res_none();
-        case OS9_PCKEY_F4:
-            return down ? res_hotkey(OS9_HOTKEY_MODE_80) : res_none();
+        /* Alt+F1..F4 once changed the font of the window displayed, under the program
+         * using it. A window's type is the program's: DWEnd and DWSet (display,
+         * wcreate), or deiniz and iniz. */
+        case OS9_PCKEY_F1: case OS9_PCKEY_F2:
+        case OS9_PCKEY_F3: case OS9_PCKEY_F4:
+            return res_none();
         case 's': case 'S': case OS9_PCKEY_F5:
             return down ? res_hotkey(OS9_HOTKEY_STATUS_BAR) : res_none();
         case 'v': case 'V':

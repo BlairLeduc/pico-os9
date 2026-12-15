@@ -87,7 +87,7 @@ int main(void) {
     (void)os9_keymap_feed(&km, OS9_KBD_RELEASE, ' ', true);
     CHECK((km.kysns & OS9_KYSNS_SPACE) == 0u, "Space release must clear bit 7");
 
-    /* System hotkeys: Alt+1..8 (windows), Alt+Tab (cycle), Alt+F1..F4 (modes),
+    /* System hotkeys: Alt+1..8 (windows), Alt+Tab (cycle),
      * Alt+S / Alt+F5 (status bar), Alt+Up/Down (bkl), Ctrl+Alt+Del (reboot). */
     (void)os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_ALT, false);
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, '1', false);
@@ -96,10 +96,17 @@ int main(void) {
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_WIN_7, "Alt+8 window hotkey failed");
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_TAB, false);
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_WIN_NEXT, "Alt+Tab hotkey failed");
-    r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_F1, false);
-    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MODE_53, "Alt+F1 mode hotkey failed");
-    r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_F4, false);
-    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MODE_80, "Alt+F4 mode hotkey failed");
+    /* A window's type is its program's, and Alt+F1..F4 change nothing: not the font,
+     * and not what the program reads. */
+    {
+        static const uint8_t k_fkeys[4] = { OS9_PCKEY_F1, OS9_PCKEY_F2,
+                                            OS9_PCKEY_F3, OS9_PCKEY_F4 };
+        for (unsigned i = 0; i < 4u; i++) {
+            r = os9_keymap_feed(&km, OS9_KBD_PRESS, k_fkeys[i], false);
+            CHECK(r.kind == OS9_KEY_NONE, "Alt+F%u is a key (%d)", i + 1u, (int)r.kind);
+            (void)os9_keymap_feed(&km, OS9_KBD_RELEASE, k_fkeys[i], false);
+        }
+    }
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, 'S', false);
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_STATUS_BAR, "Alt+S status bar hotkey failed");
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, 'v', false);
@@ -243,7 +250,8 @@ int main(void) {
     KEY(OS9_KBD_PRESS, OS9_PCKEY_LEFT);
     CHECK(r.kind != OS9_KEY_HOTKEY, "Alt+Left is nothing of ours");
     KEY(OS9_KBD_PRESS, OS9_PCKEY_F2);
-    CHECK(IS_HK(OS9_HOTKEY_MODE_40, 0u), "Alt+F2 is the font");
+    CHECK(r.kind == OS9_KEY_NONE, "Alt+F2 is not the mouse's button");
+    KEY(OS9_KBD_RELEASE, OS9_PCKEY_F2);
     KEY(OS9_KBD_PRESS, OS9_PCKEY_TAB);
     CHECK(IS_HK(OS9_HOTKEY_WIN_NEXT, 0u), "Alt+Tab is the next window");
 

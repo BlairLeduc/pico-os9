@@ -2,7 +2,6 @@
 *
 * Usage:
 *   pcalc                     show display mode, bar, backlight, battery, RAM
-*   pcalc mode 40|53|64|80    switch active window native text mode
 *   pcalc bar on|off          toggle 10 px PicoCalc status bar
 *   pcalc bkl <16..240>       set LCD backlight brightness
 *   pcalc kbkl <0..240>       set keyboard backlight brightness

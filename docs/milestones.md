@@ -82,6 +82,25 @@ out a screen mapped twice. Thirteen planted bugs each failed a test. Not tested:
 `tools/test.sh --strict` and `--sanitize` pass, 25 of 25, and `tools/build.sh all`
 builds.
 
+## No hotkey for a window's font
+
+2026-12-15, on the host. Not yet on the PicoCalc.
+
+`Alt+F1`–`Alt+F4`, the System Menu's `Font Mode` and `pcalc mode` changed the font of the
+window displayed, under the program using it. On the PicoCalc, Thexder crashed when its
+window was changed so. A window's type is its program's, and is changed as NitrOS-9
+changes it: `DWEnd` and `DWSet` (`display`, `wcreate -s=16`…`19`), or `deiniz` and
+`iniz`. All three are gone, and `os9_win_set_native_text_mode` with them. `Alt+F1`–`Alt+F4`
+do nothing; the menu is a row shorter. The console's font at boot is still `font` in
+`/os9/os9.ini`, and the menu's `Save` still writes `/term`'s.
+
+- `test_os9_keymap`: `Alt+F1`–`Alt+F4` give nothing.
+- `test_os9_m8`: `pcalc mode 80` is an unknown subcommand, and the menu has no `Font` row.
+- `test_os9_win`: real `wcreate /w1 -s=19`, `deiniz w1`, `wcreate /w1 -s=16` give an 80-
+  and then a 40-column `/w1`, which takes text.
+
+Each was seen to fail with the old behaviour planted back.
+
 ## What the window driver draws, and NitrOS-9 does
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
