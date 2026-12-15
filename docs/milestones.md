@@ -4,6 +4,30 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## `F$MapBlk` and `F$ClrBlk`
+
+2026-12-15, on the host only; **not yet checked on the PicoCalc**.
+
+The two calls a program uses to map blocks of memory it names, such as a screen's, were
+missing and gave `E$UnkSvc`. They are there now, as NitrOS-9 3.3.0's kernel has them
+(`design.md` §8 row 28): `F$MapBlk` maps into the highest free slots, `F$ClrBlk` empties
+slots, and both give the same errors.
+
+Unlike NitrOS-9, a block that is mapped is held until its slot is emptied, as
+`SS.MpGPB`'s are, so a block mapped while free is not given to anyone else meanwhile. A
+slot is emptied by `F$ClrBlk`, `SS.FScrn`, `SS.ScInf`, `F$UnLink` or `F$Exit`, and each
+lets go of what it held.
+
+`test_os9_kernel` runs a 6809 program through both calls: their errors, its own data
+block mapped twice, a free block held and let go, a data block emptied, and a block
+still mapped when it exits. `test_os9_win` checks that `SS.FScrn` lets go of a screen
+mapped by `F$MapBlk`. Eight planted bugs each failed a test. Not tested: letting go of a
+held block when `F$UnLink` empties its slot, which needs a module mapped by `F$MapBlk`
+first.
+
+`tools/test.sh --strict` and `--sanitize` pass, 25 of 25, and `tools/build.sh all`
+builds.
+
 ## What the window driver draws, and NitrOS-9 does
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
@@ -488,8 +512,8 @@ command can reach, did not.
 - The graphics pointer a program selects (`GCSet`, `PutGC`) is not drawn (it
   is now; see "The graphics pointer" above), nor is a text cursor in graphics
   windows (nor that: see "The text cursor, as NitrOS-9 shows it").
-- `F$MapBlk` and `F$ClrBlk` are missing, and `SS.ScInf` is wrong for text
-  windows.
+- `F$MapBlk` and `F$ClrBlk` are missing (no longer; see "`F$MapBlk` and `F$ClrBlk`"),
+  and `SS.ScInf` is wrong for text windows.
 - Overlays nest 4 deep; GrfDrv took 7.
 - Characters `$80`-`$FF` differ (no longer; see "Characters `$80` to `$FF`"), unknown escapes return no error, and
   CoVDG-style windows are not there.

@@ -13,6 +13,10 @@
 *               F$PErr); exit 0 on pass
 *   'I'       : kernel inspection (F$GBlkMp, F$GModDr+F$CpyMem, F$GPrDsc+F$CpyMem)
 *               matching real mfree/mdir/procs; exit 0 on pass
+*   'B'       : F$MapBlk / F$ClrBlk (fmapblk.asm, fclrblk.asm): errors, mapping
+*               our own data block again, a free block held while mapped;
+*               a data block emptied; leaves one block mapped for F$Exit;
+*               exit 0 on pass
 *
         mod     eom,name,$11,$81,start,$0400
 name    fcs     /Worker6809/
@@ -46,6 +50,8 @@ start   sta     v_tmp,u         ; preserve initial A (hi byte of param_len D)
         lbeq    do_inspect
         cmpa    #'X'
         lbeq    do_extra
+        cmpa    #'B'
+        lbeq    do_blocks
         ldb     #99
         os9     $06
 
@@ -427,6 +433,200 @@ fail_i5_pop
 fail_i5 ldb     #165
         os9     $06
 fail_i6 ldb     #166
+        os9     $06
+
+* ---- 'B': F$MapBlk ($4F) / F$ClrBlk ($50) -------------------------------
+* Data is slot 0 (S is in it), this module slot 7.
+do_blocks
+        ldd     #$1200          ; room for the block map at $0400
+        os9     $07             ; F$Mem
+        lbcs    fail_b1
+
+        * 1. 0 and 9 blocks are E$IBA (219)
+        clrb
+        os9     $4F
+        lbcc    fail_b1
+        cmpb    #219
+        lbne    fail_b1
+        ldb     #9
+        os9     $4F
+        lbcc    fail_b1
+        cmpb    #219
+        lbne    fail_b1
+
+        * 2. our own data block, from P$DATImg, maps at the highest free slot
+        os9     $0C             ; F$ID -> A
+        ldx     #v_desc
+        os9     $18             ; F$GPrDsc
+        lbcs    fail_b2
+        ldx     v_desc+$40,u    ; P$DATImg slot 0
+        stx     v_tmp,u
+        ldb     #1
+        pshs    u
+        os9     $4F             ; F$MapBlk
+        tfr     u,y
+        puls    u
+        lbcs    fail_b2
+        cmpy    #$C000
+        lbne    fail_b2
+        lda     #$A5
+        sta     $C300           ; through the new mapping ...
+        cmpa    $0300           ; ... is our own data
+        lbne    fail_b2
+
+        * 3. a block past the pool is E$IBA
+        ldx     #$FFF0
+        ldb     #1
+        os9     $4F
+        lbcc    fail_b3
+        cmpb    #219
+        lbne    fail_b3
+
+        * 4. F$ClrBlk: not at a slot's start, or over the stack, is E$IBA;
+        *    past the eighth slot too; 0 blocks is nothing, whatever U is
+        pshs    u
+        ldu     #$C001
+        ldb     #1
+        os9     $50
+        puls    u
+        lbcc    fail_b4
+        cmpb    #219
+        lbne    fail_b4
+        pshs    u
+        ldu     #$0000
+        ldb     #1
+        os9     $50
+        puls    u
+        lbcc    fail_b4
+        cmpb    #219
+        lbne    fail_b4
+        pshs    u
+        ldu     #$E000
+        ldb     #2
+        os9     $50
+        puls    u
+        lbcc    fail_b4
+        cmpb    #219
+        lbne    fail_b4
+        pshs    u
+        ldu     #$1234
+        clrb
+        os9     $50
+        puls    u
+        lbcs    fail_b4
+        lda     $C300           ; still mapped
+        cmpa    #$A5
+        lbne    fail_b4
+
+        * 5. a free block (F$GBlkMp) is held while mapped, and let go after
+        ldx     #$0400
+        os9     $19             ; F$GBlkMp -> Y = blocks
+        lbcs    fail_b5
+        ldx     #$0400
+b_find  tst     ,x+
+        beq     b_found
+        leay    -1,y
+        lbeq    fail_b5
+        bra     b_find
+b_found leax    -$0401,x        ; X = its number
+        stx     v_tmp+2,u
+        ldb     #1
+        pshs    u
+        os9     $4F
+        tfr     u,y
+        puls    u
+        lbcs    fail_b5
+        cmpy    #$A000
+        lbne    fail_b5
+        ldx     #$0400
+        os9     $19
+        ldx     v_tmp+2,u
+        tst     $0400,x
+        lbeq    fail_b5         ; it is not free while mapped
+        pshs    u
+        ldu     #$A000
+        ldb     #1
+        os9     $50             ; F$ClrBlk
+        puls    u
+        lbcs    fail_b5
+        ldx     #$0400
+        os9     $19
+        ldx     v_tmp+2,u
+        tst     $0400,x
+        lbne    fail_b5         ; free again
+
+        * 6. slots 1-5 are free and 6 is not: 6 blocks do not fit, 5 go at $2000
+        ldx     #0
+        ldb     #6
+        os9     $4F
+        lbcc    fail_b6
+        cmpb    #207            ; E$MemFul
+        lbne    fail_b6
+        ldx     #0
+        ldb     #5
+        pshs    u
+        os9     $4F
+        tfr     u,y
+        puls    u
+        lbcs    fail_b6
+        cmpy    #$2000
+        lbne    fail_b6
+        pshs    u
+        ldu     #$2000
+        ldb     #5
+        os9     $50
+        puls    u
+        lbcs    fail_b6
+
+        * 7. emptied, slot 6 takes the next F$MapBlk; F$Exit lets it go
+        pshs    u
+        ldu     #$C000
+        ldb     #1
+        os9     $50
+        puls    u
+        lbcs    fail_b7
+        ldx     v_tmp,u
+        ldb     #1
+        pshs    u
+        os9     $4F
+        tfr     u,y
+        puls    u
+        lbcs    fail_b7
+        cmpy    #$C000
+        lbne    fail_b7
+        lda     $C300
+        cmpa    #$A5
+        lbne    fail_b7
+
+        * 8. a data block above the stack's may be emptied; it is let go
+        ldd     #$2400          ; data in slots 0-1
+        os9     $07
+        lbcs    fail_b8
+        pshs    u
+        ldu     #$2000
+        ldb     #1
+        os9     $50
+        puls    u
+        lbcs    fail_b8
+
+        clrb
+        os9     $06
+
+fail_b8 ldb     #188
+        os9     $06
+fail_b1 ldb     #181
+        os9     $06
+fail_b2 ldb     #182
+        os9     $06
+fail_b3 ldb     #183
+        os9     $06
+fail_b4 ldb     #184
+        os9     $06
+fail_b5 ldb     #185
+        os9     $06
+fail_b6 ldb     #186
+        os9     $06
+fail_b7 ldb     #187
         os9     $06
 
 * ---- 'X': F$CRC, F$SSWI (SWI3+RTI), F$SPrior, F$CRCMod, F$VModul ------

@@ -230,6 +230,18 @@ int main(void) {
           "memory leak after Worker6809(X): free=%u expected=%u",
           s_kernel.mem.free_blocks, baseline_free);
 
+    /* 5b. F$MapBlk and F$ClrBlk (fmapblk.asm, fclrblk.asm). The program exits
+     *     with a block still mapped: F$Exit lets it go, and the free block it
+     *     held and let go is free again. */
+    status = 0xFFu;
+    pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "B", 1u, &err);
+    CHECK(pid >= 2u && err == OS9_E_OK, "spawn Worker6809(B) failed: err=%u", err);
+    CHECK(run_until_idle(&s_kernel, 200u, pid, &status), "Worker6809(B) did not finish");
+    CHECK(status == 0u, "Worker6809(B) exit status=%u (expected 0)", status);
+    CHECK(s_kernel.mem.free_blocks == baseline_free,
+          "memory leak after Worker6809(B): free=%u expected=%u",
+          s_kernel.mem.free_blocks, baseline_free);
+
     /* 6. External hardware/kernel signal (Ctrl+C -> S$Intrpt) kills unintercepted
      *    sleeping process with exit status == OS9_S_INTRPT (3), and a second
      *    pending signal returns E$USigP (233). */

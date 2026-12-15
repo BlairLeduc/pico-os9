@@ -57,7 +57,9 @@ typedef struct {
     int              primary_mod_idx;     /* moddir index of primary mod   */
     uint16_t         slot_links[OS9_DAT_SLOTS]; /* P$Links per DAT slot    */
     uint8_t          held_slots;          /* bit per slot whose block is kept
-                                           * for this mapping (SS.MpGPB)   */
+                                           * for this mapping (SS.MpGPB,
+                                           * F$MapBlk): released once when
+                                           * the slot is emptied           */
 
     uint8_t          pending_sig;         /* P$Signal / zombie exit status */
     uint16_t         sig_vec;             /* P$SigVec                      */
