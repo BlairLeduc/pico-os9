@@ -760,6 +760,16 @@ def cases():
         c.w(esc(0x2A, 7, buf))
     c.dump()
 
+    # 25 rows on a graphics screen of 24 that is there already.
+    c = new('tall25', 6, fore=2, back=1, rows=12)
+    c.open(1)
+    c.w(dwset(0xFF, 0, 0, 40, 25, 3, 0))
+    c.w(dwset(0xFF, 0, 12, 40, 13, 3, 0))
+    c.w(dwset(0xFF, 0, 12, 40, 12, 3, 0), b'below')
+    c.use(0)
+    c.dump()
+    c.shut(1)
+
     # DefGPB, GPLoad and GetBlk on a buffer there already, and DefGPB's bytes as a pattern.
     c = new('gpdef', 6, fore=3, back=0)
     c.w(esc(0x29, 7, 1, w16(64)))

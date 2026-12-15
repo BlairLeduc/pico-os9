@@ -1340,6 +1340,13 @@ static int test_shared_screens(void) {
     win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 16, 80, 16, 15, 1 }, 9u);
     CHECK(b->win_h == 15u, "the half below the bar has a row less");
     os9_win_set_status_bar(&wm, false);
+    win_send(b, k_end, 2u);
+    win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 31, 80, 1, 15, 1 }, 9u);
+    os9_win_set_status_bar(&wm, true);
+    CHECK(b->win_y == 30u && b->win_h == 1u && b->cw_y == 30u, "one on the last row goes up");
+    CHECK(send_err(b, (const uint8_t[]){ 0x1B, 0x25, 0, 0, 10, 1 }, 6u) == OS9_E_OK,
+          "and is still a window");
+    os9_win_set_status_bar(&wm, false);
 
     /* /term goes back to a screen of its own. */
     win_send(t, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x36, 0 }, 5u);
@@ -1956,6 +1963,8 @@ static int test_freeze(void) {
     was = fnv1a_panel(&wm, NULL);
     win_send(w, (const uint8_t[]){ 'G' }, 1u);
     CHECK(wm.frozen && fnv1a_panel(&wm, NULL) == was, "the copy by sub-pixel");
+    win_send(w, (const uint8_t[]){ 0x1B, 0x31, 0, 0x24 }, 4u);
+    CHECK(fnv1a_panel(&wm, NULL) == was, "in the copy's colours");
 
     /* The copy is of one window. */
     win_send(os9_win_get(&wm, 1u), (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0, 'Z' }, 11u);

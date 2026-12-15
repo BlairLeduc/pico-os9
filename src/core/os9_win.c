@@ -486,8 +486,9 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
         return OS9_E_IWDEF;
     }
     /* Tolerate 25-row CoCo 3 scripts on 24-row CoCo 3 text modes and 32-row scripts
-     * when the 10 px status bar trims native text to 31 rows. */
-    if (szy == 25u && max_rows == 24u && cpy == 0u) szy = 24u;
+     * when the 10 px status bar trims native text to 31 rows. A graphics screen of 24
+     * rows has no 25th (grfdrv.asm L01C8). */
+    if (szy == 25u && max_rows == 24u && cpy == 0u && !info->is_gfx) szy = 24u;
     if ((unsigned)cpy + szy == 32u && max_rows == 31u && szy > 1u) szy--;
 
     if ((unsigned)cpx + szx > max_cols || (unsigned)cpy + szy > max_rows) {
@@ -3381,14 +3382,6 @@ uint8_t os9_win_cycle(os9_win_mgr_t *mgr) {
 
 /* Rows `*y`..`*y + *h` of a screen that goes from `old` rows to `rows`: one of
  * full height stays so, another is cut to fit. */
-static void fit_rows(uint8_t *y, uint8_t *h, uint8_t old, uint8_t rows) {
-    if (*y == 0u && *h == old) {
-        *h = rows;
-        return;
-    }
-    if (*y >= rows) *y = (uint8_t)(rows - 1u);
-    if ((unsigned)*y + *h > rows) *h = (uint8_t)(rows - *y);
-}
 
 void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled) {
     if (mgr == NULL || mgr->subpixel == enabled) return;
@@ -3396,6 +3389,15 @@ void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled) {
     mgr->subpixel    = enabled;
     mgr->panel_dirty = true;
     mgr_unlock(mgr);
+}
+
+static void fit_rows(uint8_t *y, uint8_t *h, uint8_t old, uint8_t rows) {
+    if (*y == 0u && *h == old) {
+        *h = rows;
+        return;
+    }
+    if (*y >= rows) *y = (uint8_t)(rows - 1u);
+    if ((unsigned)*y + *h > rows) *h = (uint8_t)(rows - *y);
 }
 
 void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
@@ -3423,11 +3425,8 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
                 os9_cfb_delete_line(&w->text);
                 saved_cy = (uint8_t)(new_rows - 1u);
             }
-            if (w->win_y == 0u && w->win_h == w->full_rows) {
-                w->win_h = new_rows;
-            } else if (w->win_y < new_rows && (unsigned)w->win_y + w->win_h > new_rows) {
-                w->win_h = (uint8_t)(new_rows - w->win_y);
-            }
+            /* One on the last row goes up one, not under the bar. */
+            fit_rows(&w->win_y, &w->win_h, w->full_rows, new_rows);
             for (unsigned o = 0; o < w->overlay_depth; o++) {
                 os9_win_overlay_t *ov = &w->overlays[o];
                 fit_rows(&ov->win_y, &ov->win_h, w->full_rows, new_rows);
@@ -3997,7 +3996,7 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
             uint8_t  row = (uint8_t)(ty / gh);
             uint8_t  yin = (uint8_t)(ty % gh);
             if (mgr->subpixel && os9_cfb_wide_line(t, row, yin, mgr->wide)) {
-                os9_gfx_subpixel_row(mgr->wide, w->scr->text.palette, out);
+                os9_gfx_subpixel_row(mgr->wide, t->scr->palette, out);
             } else {
                 os9_cfb_render_scanline(t, row, yin, out);
             }
@@ -4020,8 +4019,11 @@ uint32_t os9_win_freeze(os9_win_mgr_t *mgr) {
             mgr_unlock(mgr);
             break;
         }
-        if (os9_cfb_snapshot(&w->scr->text, &mgr->frozen_scr)) {
-            mgr->frozen_text     = w->text;
+        /* The cursor is taken first, so that a move that comes after it, while the
+         * copy is made, has the copy made again. */
+        uint32_t before  = __atomic_load_n(&w->scr->text.moves, __ATOMIC_ACQUIRE);
+        mgr->frozen_text = w->text;
+        if (os9_cfb_snapshot(&w->scr->text, &mgr->frozen_scr) && mgr->frozen_scr.moves == before) {
             mgr->frozen_text.scr = &mgr->frozen_scr;
             mgr->frozen_win      = w->win_id;
             mgr->frozen          = true;

@@ -89,7 +89,7 @@ static const struct {
     { "gcursor-tmove", NULL },
     { "gcursor-ov", NULL },
     { "gcursor-win", NULL },
-    { "gpbufs", NULL },     { "gpdef", NULL },
+    { "gpbufs", NULL },     { "gpdef", NULL },      { "tall25", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
