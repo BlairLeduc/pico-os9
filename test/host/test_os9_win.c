@@ -454,10 +454,13 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     CHECK(text_contains(&wm->wins[6].text, "Shell+ v2.2a"), "`shell i=/w6&` did not boot on /w6");
     feed_cmd(io, k, &wm->wins[6].scf, "echo DELTA_BG\r");
     CHECK(text_contains(&wm->wins[6].text, "DELTA_BG"), "/w6 background shell failed echo");
+    (void)os9_win_select(wm, 6u);
     feed_cmd(io, k, &wm->wins[6].scf, "ex\r");
-    /* Undefine /w6 so dynamic /w test below picks /w6 cleanly. */
-    const uint8_t dwend6[] = { 0x1B, 0x24 };
-    win_send(&wm->wins[6], dwend6, sizeof(dwend6));
+    /* Its window goes with its last path, as CoWin's Term does a DWEnd, and the next is
+     * displayed: /w7 is not there, so /term. */
+    CHECK(!wm->wins[6].defined && wm->wins[6].open_refs == 0u, "/w6 is left behind");
+    CHECK(wm->active_win == 0u && wm->wins[0].defined, "/term is not displayed (%u)",
+          wm->active_win);
 
     /* 3. Execute REAL NitrOS-9 `wcreate` binary from /term to create:
      *    - /w1 as CoCo 3 STy 8 (320x192 16-color)
@@ -521,6 +524,12 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     /* Cleanly exit all 3 shells. */
     feed_cmd(io, k, &wm->wins[4].scf, "ex\r");
     feed_cmd(io, k, &wm->wins[5].scf, "ex\r");
+    /* What wcreate made stays, as it attached the window; what a shell had does not. */
+    CHECK(wm->wins[1].defined && wm->wins[6].defined && wm->wins[7].defined,
+          "a window made by wcreate went when it ended");
+    CHECK(!wm->wins[4].defined && !wm->wins[5].defined, "the shells' windows are left behind");
+    feed_cmd(io, k, &wm->wins[0].scf, "deiniz w1\r");
+    CHECK(!wm->wins[1].defined, "deiniz took away what wcreate attached, but not the window");
     feed_cmd(io, k, &wm->wins[0].scf, "ex\r");
 
     os9_rbf_unmount(vol);
@@ -2159,6 +2168,37 @@ static int test_two_cores(void) {
     return 0;
 }
 
+/* A window goes when nothing uses it: no path, and no I$Attach (iniz, wcreate). */
+static int test_unused_windows(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    const uint16_t free0 = k.mem.free_blocks;
+    os9_win_t *t = os9_win_get(&wm, 0u), *a = os9_win_get(&wm, 2u), *b = os9_win_get(&wm, 5u);
+    os9_win_on_open(a);
+    os9_win_on_open(a);
+    win_send(a, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 }, 12u);
+    os9_win_on_open(b);
+    win_send(b, (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0 }, 10u);
+    os9_win_on_close(a);
+    CHECK(a->defined && wm.active_win == 2u, "one path is left");
+    os9_win_on_attach(a);
+    os9_win_on_close(a);
+    CHECK(a->defined, "and it is attached");
+    os9_win_on_detach(a);
+    CHECK(!a->defined && wm.active_win == 5u, "the next window is displayed, not %u", wm.active_win);
+    os9_win_on_close(b);
+    CHECK(!b->defined && wm.active_win == 0u && k.mem.free_blocks == free0, "and then /term");
+    win_send(t, (const uint8_t *)"\x0cK", 2u);
+    os9_win_on_open(t);
+    os9_win_on_close(t);
+    os9_win_on_detach(t);
+    CHECK(t->defined && t->text.scr->ch[0][0] == 'K', "/term stays as it was");
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -2174,6 +2214,7 @@ int main(void) {
     if (test_gp_rules() != 0) return 1;
     if (test_wide_pointer() != 0) return 1;
     if (test_two_cores() != 0) return 1;
+    if (test_unused_windows() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);

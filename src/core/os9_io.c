@@ -421,6 +421,15 @@ static const os9_win_t *find_win_for_dev(const os9_io_t *io, int dev_idx) {
     return NULL;
 }
 
+/* The window a device names: /term or /w1../w7, and not /w, which picks one. */
+static os9_win_t *named_win(const os9_io_t *io, int dev_idx) {
+    if (io == NULL || io->win_mgr == NULL) return NULL;
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        if (io->win_dev_idx[i] == dev_idx) return os9_win_get(io->win_mgr, (uint8_t)i);
+    }
+    return NULL;
+}
+
 static size_t build_dev_descriptor(const os9_io_t *io, int dev_idx,
                                    uint8_t *out, size_t cap,
                                    uint8_t *out_opt_len) {
@@ -1365,6 +1374,18 @@ static void io_attach(os9_io_t *io, os9_proc_t *p) {
     }
     p->vm.cpu.x = next_x;
     p->vm.cpu.u = (uint16_t)(0xE000u + (uint16_t)dev_idx);
+    os9_win_t *w = named_win(io, dev_idx);
+    if (w != NULL) os9_win_on_attach(w);
+    os9_sys_ok(p);
+}
+
+/* U is what I$Attach gave. */
+static void io_detach(os9_io_t *io, os9_proc_t *p) {
+    uint16_t u = p->vm.cpu.u;
+    if (u >= 0xE000u && u - 0xE000u < OS9_MAX_DEVS) {
+        os9_win_t *w = named_win(io, (int)(u - 0xE000u));
+        if (w != NULL) os9_win_on_detach(w);
+    }
     os9_sys_ok(p);
 }
 
@@ -1378,7 +1399,7 @@ static bool hook_on_io_call(os9_kernel_t *k, os9_proc_t *p, uint8_t func,
         io_attach(io, p);
         return true;
     case OS9_I_DETACH:
-        os9_sys_ok(p);
+        io_detach(io, p);
         return true;
     case OS9_I_DUP:
         io_dup(io, p);
