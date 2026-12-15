@@ -390,7 +390,8 @@ static uint8_t proc_map_module(os9_kernel_t *k, os9_proc_t *p, int mod_idx,
     if (!already_mapped) {
         /* Data modules, Device Descriptors (edited in place by `xmode`),
          * ModProt modules, and non-reentrant modules are R/W; shared
-         * reentrant code modules are write-protected R/O. */
+         * reentrant code modules are mapped R/O, so a write to one goes the slow
+         * way, where it still lands, as NitrOS-9 protects nothing (§8 #29). */
         uint8_t prot = OS9_DAT_PROT_RO;
         if ((e->type_lang & OS9_TYPE_MASK) == OS9_MT_DATA  ||
             (e->type_lang & OS9_TYPE_MASK) == OS9_MT_DEVIC ||
@@ -1548,12 +1549,24 @@ static void sys_gblkmp(os9_kernel_t *k, os9_proc_t *p) {
      *   D = OS9_BLOCK_SIZE ($2000)
      *   Y = number of blocks in system block map (up to 1024)
      *   [X] = Y status bytes
-     * Copy directly from k->mem.flags to keep 1 KB off Core 0's 4 KB stack. */
+     * Copied a piece at a time, to keep 1 KB off Core 0's 4 KB stack.
+     * A block of video RAM shows as RAM in use (os9_mem_blkmap_flag):
+     * NitrOS-9's GrfDrv allocates a window's screen with F$AlHRAM, which marks
+     * it $01 (fallram.asm), and EOU's Thexder finds its window's screen by
+     * looking for blocks that went from 0 to exactly $01 (thexs.asm L03A6). */
     uint16_t n = k->mem.num_blocks;
     if (n > OS9_MAX_BLOCKS) n = OS9_MAX_BLOCKS;
-    if (!os9_vm_copy_to_guest(&p->vm, p->vm.cpu.x, k->mem.flags, n)) {
-        os9_sys_err(p, OS9_E_BPADDR);
-        return;
+    uint8_t piece[64];
+    for (uint16_t off = 0; off < n; off = (uint16_t)(off + sizeof(piece))) {
+        uint16_t left = (uint16_t)(n - off);
+        uint16_t len  = (left < (uint16_t)sizeof(piece)) ? left : (uint16_t)sizeof(piece);
+        for (uint16_t i = 0; i < len; i++) {
+            piece[i] = os9_mem_blkmap_flag(&k->mem, (uint16_t)(off + i));
+        }
+        if (!os9_vm_copy_to_guest(&p->vm, (uint16_t)(p->vm.cpu.x + off), piece, len)) {
+            os9_sys_err(p, OS9_E_BPADDR);
+            return;
+        }
     }
     p->vm.cpu.a = (uint8_t)(OS9_BLOCK_SIZE >> 8);
     p->vm.cpu.b = (uint8_t)(OS9_BLOCK_SIZE & 0xFFu);

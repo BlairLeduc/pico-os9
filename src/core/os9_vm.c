@@ -81,6 +81,15 @@ void os9_vm_end_wait(os9_vm_t *vm) {
 /* ---- Trap and fault hooks called from mc6809.c / hd6309.c ------------- */
 
 uint8_t OS9_HOT1(os9_vm_fault_read)(os9_vm_t *vm, uint16_t addr) {
+    /* NitrOS-9 maps DAT.Free ($333E, coco.d) into an empty slot, which the
+     * GIME takes as a block of RAM: a program may read there and go on, and
+     * EOU's Thexder does (ThexS pulls 8 bytes with 7 left below $8000). Only
+     * a fetch, with the PC in the empty slot, stops it here, so a program that
+     * runs away still stops. What NitrOS-9 reads there is not settled; this
+     * reads $FF (design.md §8 #29). */
+    if (((uint16_t)(vm->cpu.pc - 1u) >> 13) != (addr >> 13)) {
+        return 0xFFu;
+    }
     if (vm->stop_reason == OS9_VM_STOP_SLICE) {
         vm->stop_reason = OS9_VM_STOP_FAULT_RD;
         vm->fault_addr  = addr;
@@ -90,11 +99,20 @@ uint8_t OS9_HOT1(os9_vm_fault_read)(os9_vm_t *vm, uint16_t addr) {
     return 0xFFu;
 }
 
-void OS9_HOT1(os9_vm_fault_write)(os9_vm_t *vm, uint16_t addr) {
+void OS9_HOT1(os9_vm_fault_write)(os9_vm_t *vm, uint16_t addr, uint8_t val) {
     /* The CoCo 3 decodes $FF00-$FFFF as I/O whatever the DAT maps there, so a
      * program's write never meets its own R/O module. There is no hardware
      * here to take it: drop it (design.md §4, §8 #19). */
     if (addr >= OS9_IO_PAGE) {
+        return;
+    }
+    /* NitrOS-9 protects no memory, and a program may change its own code:
+     * EOU's Thexder patches a branch in itself (Thexder+$247C). A module is
+     * mapped R/O so the write comes here, off the fast path, and lands
+     * (design.md §8 #29). Only a slot with nothing in it faults. */
+    uint8_t *p = vm->dat.ptr[addr >> 13];
+    if (p != NULL) {
+        p[addr & 0x1FFFu] = val;
         return;
     }
     if (vm->stop_reason == OS9_VM_STOP_SLICE) {

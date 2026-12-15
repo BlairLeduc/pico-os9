@@ -59,6 +59,11 @@ void os9_mem_free(os9_mem_t *mem, uint16_t blk);
 /* Return pointer to block's 8 KB storage, or NULL if `blk >= num_blocks`. */
 uint8_t *os9_mem_ptr(const os9_mem_t *mem, uint16_t blk);
 
+/* What F$GBlkMp shows for block `blk`: its flags, with video RAM shown as RAM
+ * in use, as NitrOS-9's GrfDrv allocates a screen with F$AlHRAM (design.md §8
+ * #5). Out of range is NotRAM. */
+uint8_t os9_mem_blkmap_flag(const os9_mem_t *mem, uint16_t blk);
+
 /* Copy up to `max_len` bytes of the system block map (for F$GBlkMp).
  * Returns total block count (`mem->num_blocks`). */
 uint16_t os9_mem_copy_blkmap(const os9_mem_t *mem, uint8_t *dst, size_t max_len);

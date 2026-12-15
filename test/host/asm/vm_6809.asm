@@ -87,10 +87,12 @@ sum_lp:
         bne     sum_lp
         puls    x,y,pc
 
-; Entry 1: fault read from unmapped slot 2 ($4000)
+; Entry 1: a read from unmapped slot 2 ($4000) goes on, as on a CoCo 3
+; (DAT.Free is RAM there); a jump there faults on the fetch
 fault_read:
         lda     $4000
-        nop
+        sta     $0020
+        jmp     $4000
 
 ; Entry 2: fault write to read-only code slot 7 ($E000)
 fault_write:

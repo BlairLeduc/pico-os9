@@ -72,7 +72,8 @@ int main(void) {
     uint16_t n = os9_mem_copy_blkmap(&mem, map, sizeof(map));
     CHECK(n == 32u, "expected map len 32, got %u", n);
     CHECK(map[0] == OS9_BLK_NOT_RAM, "map[0] mismatch");
-    CHECK(map[1] == OS9_BLK_VID_RAM, "map[1] mismatch");
+    CHECK(mem.flags[1] == OS9_BLK_VID_RAM && map[1] == OS9_BLK_RAM_IN_USE,
+          "video RAM should show as RAM in use, as F$AlHRAM leaves it: $%02X", map[1]);
     CHECK(map[2] == OS9_BLK_MOD_BLOCK, "map[2] mismatch");
     CHECK(map[8] == OS9_BLK_FREE, "map[8] should be free");
 

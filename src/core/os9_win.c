@@ -4056,6 +4056,21 @@ void os9_win_blink_tick(os9_win_mgr_t *mgr, uint64_t now_us) {
     mgr->blink_off = ((now_us / OS9_BLINK_US) & 1u) != 0u;
 }
 
+/* Whether a program has mapped the screen's memory with F$MapBlk, which holds
+ * its blocks (nothing else holds a screen's): it then draws without a write
+ * call, as Thexder does, and nothing marks what changed. */
+static bool surface_is_mapped(const os9_win_mgr_t *mgr, const os9_gfx_surface_t *s) {
+    if (mgr->mem == NULL || !s->allocated) return false;
+    for (uint16_t j = 0; j < s->num_blks; j++) {
+        uint16_t blk = (uint16_t)(s->first_blk + j);
+        if (blk < mgr->mem->num_blocks &&
+            __atomic_load_n(&mgr->mem->refcnt[blk], __ATOMIC_RELAXED) > 1u) {
+            return true;
+        }
+    }
+    return false;
+}
+
 uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
                                bool *out_full, bool *out_status) {
     if (mgr == NULL) {
@@ -4105,6 +4120,11 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
             if (on->scr == w->scr) {
                 mask |= __atomic_exchange_n(&on->gfx.dirty_bands, 0u, __ATOMIC_ACQUIRE);
             }
+        }
+        /* A screen a program writes to directly is drawn whole each time, as
+         * an SS.AScrn screen is. */
+        if (surface_is_mapped(mgr, &w->gfx)) {
+            mask |= 0x000FFFFFu;
         }
     }
     mgr_unlock(mgr);

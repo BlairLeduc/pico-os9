@@ -173,13 +173,24 @@ uint8_t *os9_mem_ptr(const os9_mem_t *mem, uint16_t blk) {
     return mem->base + (size_t)blk * OS9_BLOCK_SIZE;
 }
 
+uint8_t os9_mem_blkmap_flag(const os9_mem_t *mem, uint16_t blk) {
+    if (blk >= mem->num_blocks) {
+        return OS9_BLK_NOT_RAM;
+    }
+    uint8_t f = mem->flags[blk];
+    if ((f & OS9_BLK_VID_RAM) != 0u) {
+        f = (uint8_t)((f & (uint8_t)~OS9_BLK_VID_RAM) | OS9_BLK_RAM_IN_USE);
+    }
+    return f;
+}
+
 uint16_t os9_mem_copy_blkmap(const os9_mem_t *mem, uint8_t *dst, size_t max_len) {
     size_t n = mem->num_blocks;
     if (n > max_len) {
         n = max_len;
     }
-    if (dst != NULL && n > 0) {
-        memcpy(dst, mem->flags, n);
+    for (size_t i = 0; dst != NULL && i < n; i++) {
+        dst[i] = os9_mem_blkmap_flag(mem, (uint16_t)i);
     }
     return mem->num_blocks;
 }
