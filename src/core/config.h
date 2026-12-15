@@ -16,6 +16,8 @@
 #define OS9_MAX_PROCS         64u     /* concurrent OS-9 processes            */
 #define OS9_MAX_PATHS         128u    /* system-wide open path descriptors    */
 #define OS9_PROC_PATHS        16u     /* per-process open path table (NumPaths) */
+#define OS9_MAX_PARKED        8u      /* data blocks F$ClrBlk took out, kept
+                                       * until F$Exit/F$Chain (design.md §8 #28) */
 #define OS9_MAX_MODS          256u    /* Module Directory entries             */
 #define OS9_MAX_DEVS          32u     /* Device Table entries                 */
 #define OS9_MAX_PIPES         16u     /* active PipeMan pipes                 */

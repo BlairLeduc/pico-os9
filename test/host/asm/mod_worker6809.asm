@@ -15,7 +15,7 @@
 *               matching real mfree/mdir/procs; exit 0 on pass
 *   'B'       : F$MapBlk / F$ClrBlk (fmapblk.asm, fclrblk.asm): errors, mapping
 *               our own data block again, a free block held while mapped;
-*               a data block emptied; leaves one block mapped for F$Exit;
+*               a data block emptied and mapped back; leaves blocks for F$Exit;
 *               exit 0 on pass
 *
         mod     eom,name,$11,$81,start,$0400
@@ -599,16 +599,42 @@ b_found leax    -$0401,x        ; X = its number
         cmpa    #$A5
         lbne    fail_b7
 
-        * 8. a data block above the stack's may be emptied; it is let go
+        * 8. a data block above the stack's may be emptied. As in NitrOS-9
+        *    it stays ours, and maps back by number, as Thexder does
         ldd     #$2400          ; data in slots 0-1
         os9     $07
         lbcs    fail_b8
+        lda     #$5A
+        sta     $2100
+        os9     $0C             ; F$ID
+        ldx     #v_desc
+        os9     $18             ; F$GPrDsc
+        lbcs    fail_b8
+        ldx     v_desc+$42,u    ; P$DATImg slot 1
+        stx     v_tmp+4,u
         pshs    u
         ldu     #$2000
         ldb     #1
-        os9     $50
+        os9     $50             ; F$ClrBlk
         puls    u
         lbcs    fail_b8
+        ldx     #$0400
+        os9     $19             ; F$GBlkMp
+        ldx     v_tmp+4,u
+        tst     $0400,x
+        lbeq    fail_b8         ; it is still in use
+        ldx     v_tmp+4,u
+        ldb     #1
+        pshs    u
+        os9     $4F             ; F$MapBlk, at slot 5 now
+        tfr     u,y
+        puls    u
+        lbcs    fail_b8
+        cmpy    #$A000
+        lbne    fail_b8
+        lda     $A100
+        cmpa    #$5A
+        lbne    fail_b8
 
         clrb
         os9     $06

@@ -240,7 +240,35 @@ static void proc_drop_slot(os9_kernel_t *k, os9_proc_t *p, unsigned s) {
         os9_mem_release(&k->mem, p->vm.dat.block[s]);
         p->held_slots &= (uint8_t)~bit;
     }
+    p->data_slots &= (uint8_t)~bit;
     os9_vm_unmap_slot(&p->vm, s);
+}
+
+/* F$ClrBlk of a slot of the process's own data: NitrOS-9 frees nothing, and a
+ * program may map the block back by number (Thexder does). Keep the reference
+ * until F$Exit or F$Chain; one per block, and released if there is no room. */
+static void proc_park_slot(os9_kernel_t *k, os9_proc_t *p, unsigned s) {
+    uint16_t blk = p->vm.dat.block[s];
+    uint8_t  bit = (uint8_t)(1u << s);
+    bool     kept = false;
+    for (uint8_t i = 0; i < p->n_parked; i++) {
+        if (p->parked[i] == blk) kept = true;
+    }
+    if (!kept && p->n_parked < OS9_MAX_PARKED) {
+        p->parked[p->n_parked++] = blk;
+    } else {
+        os9_mem_release(&k->mem, blk);
+    }
+    p->held_slots &= (uint8_t)~bit;
+    p->data_slots &= (uint8_t)~bit;
+    os9_vm_unmap_slot(&p->vm, s);
+}
+
+static void proc_release_parked(os9_kernel_t *k, os9_proc_t *p) {
+    for (uint8_t i = 0; i < p->n_parked; i++) {
+        os9_mem_release(&k->mem, p->parked[i]);
+    }
+    p->n_parked = 0u;
 }
 
 /* Resize process data area to `req_pages` (256-byte pages, 0..224).
@@ -286,6 +314,7 @@ static uint8_t proc_resize_data(os9_kernel_t *k, os9_proc_t *p,
             os9_vm_map_slot(&p->vm, slot, added[i],
                             os9_mem_ptr(&k->mem, added[i]), OS9_DAT_PROT_RW);
             p->held_slots |= (uint8_t)(1u << slot);
+            p->data_slots |= (uint8_t)(1u << slot);
         }
     } else if (new_blks < old_blks) {
         for (uint8_t s = new_blks; s < old_blks; s++) {
@@ -557,6 +586,7 @@ static void proc_unmap_all(os9_kernel_t *k, os9_proc_t *p) {
         proc_drop_slot(k, p, s);
         p->slot_links[s] = 0;
     }
+    proc_release_parked(k, p);
 }
 
 static void proc_exit(os9_kernel_t *k, os9_proc_t *p, uint8_t exit_status) {
@@ -1680,10 +1710,12 @@ static void sys_clrblk(os9_kernel_t *k, os9_proc_t *p) {
      * start of one. B = 0 does nothing. It refuses (E$IBA) to empty the slot of
      * the stack, P$SP, when U is at or below it. The VM traps SWI2 before the
      * frame is pushed, so P$SP is S less the frame. Not copied: slots past the
-     * eighth are E$IBA, where NitrOS-9 writes past the DAT image. A data block
-     * is released here, where NitrOS-9 loses it until it reboots; a block the
-     * process does not hold (a module's, an SS.AScrn screen's) is only
-     * unmapped, wherever it is, as is a slot already empty. */
+     * eighth are E$IBA, where NitrOS-9 writes past the DAT image. As in
+     * NitrOS-9 nothing is freed: the process's own data block stays its own,
+     * to map back by number (Thexder does), until F$Exit or F$Chain, where
+     * NitrOS-9 loses it until it reboots. A block F$MapBlk or SS.MpGPB holds is
+     * let go, and one the process does not hold (a module's, an SS.AScrn
+     * screen's) is only unmapped, wherever it is. */
     uint8_t n = p->vm.cpu.b;
     if (n == 0u) {
         os9_sys_ok(p);
@@ -1707,7 +1739,11 @@ static void sys_clrblk(os9_kernel_t *k, os9_proc_t *p) {
         return;
     }
     for (unsigned s = slot; s < slot + n; s++) {
-        proc_drop_slot(k, p, s);
+        if ((p->data_slots & (1u << s)) != 0u) {
+            proc_park_slot(k, p, s);
+        } else {
+            proc_drop_slot(k, p, s);
+        }
         p->slot_links[s] = 0;
     }
     os9_sys_ok(p);

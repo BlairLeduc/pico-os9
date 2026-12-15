@@ -31,11 +31,17 @@ failed before it was put right:
 It also found that a block past the pool was `E$IBA` even with no room, where NitrOS-9
 gives `E$MemFul`; that is the order now.
 
+Reading EOU's Thexder (`/CMDS/thexs`, whose source is on the EOU disk) showed that the
+first version also released a data block that `F$ClrBlk` took out, where NitrOS-9 frees
+nothing. Thexder empties three of its data slots, maps its window's screen there, and
+maps its own blocks back by number when it ends. Such a block is now kept until `F$Exit`
+or `F$Chain`.
+
 `test_os9_kernel` runs a 6809 program through both calls: their errors, its own data
-block mapped twice, a free block held and let go, a data block emptied, and a block
-still mapped when it exits; and a screen's blocks mapped into a hole in the data area,
-then emptied. `test_os9_win` checks that `SS.FScrn` takes out a screen mapped twice.
-Eleven planted bugs each failed a test. Not tested: letting go of a held block when
+block mapped twice, a free block held and let go, a data block emptied and mapped back
+with what was in it, and blocks still mapped when it exits; and a screen's blocks mapped
+into a hole in the data area, then emptied. `test_os9_win` checks that `SS.FScrn` takes
+out a screen mapped twice. Thirteen planted bugs each failed a test. Not tested: letting go of a held block when
 `F$UnLink` empties its slot, which needs a module mapped by `F$MapBlk` first.
 
 `tools/test.sh --strict` and `--sanitize` pass, 25 of 25, and `tools/build.sh all`
