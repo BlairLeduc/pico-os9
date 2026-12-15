@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## Get/Put buffers, and what the two cores share
 
-2026-12-14, on the host. Not yet run on the PicoCalc.
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 A review of the window driver found these. Each was seen to fail, or found by reading,
 before it was put right:
@@ -32,6 +32,10 @@ before it was put right:
 The case `gpbufs` has the errors of 40 such commands, recorded from NitrOS-9. The tests'
 lock now checks that what Core 1 looks up changes only while it is held, in 83 recorded
 cases and seven of `test_os9_win`'s tests, and one test has a thread for each core.
+
+On the PicoCalc (`dev-w` at `bd9518c`, booted in 1,106 ms, the log clean) the owner found
+gshell, its menus, overlays and the pointer as they should be. Programs run in windows of
+their own left those windows up when they ended; that was so before, and is not this.
 
 ## The sub-pixel view
 
