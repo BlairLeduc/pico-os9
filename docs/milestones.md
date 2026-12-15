@@ -4,6 +4,16 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Alt+S is the program's
+
+2026-12-15, on the host. Not yet on the PicoCalc.
+
+`Alt+S` toggled the status bar, so a program never saw it. On a CoCo 3 it is `'s'|$80` with
+Alt in `SS.KySns`, and Thexder turns its sound off with it (`Ctrl+S` turns it on, and it
+starts on). It is now the program's; `Alt+F5` still toggles the bar.
+
+- `test_os9_keymap`: `Alt+S` gives `$F3`, with Alt in `SS.KySns`.
+
 ## No hotkey for a window's font
 
 2026-12-15, on the host. Not yet on the PicoCalc.
