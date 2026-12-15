@@ -91,6 +91,7 @@ typedef struct {
     bool                defined;      /* true once DWSet or auto-init ran    */
     bool                explicit_dw;  /* true if created via explicit DWSet  */
     uint16_t            open_refs;    /* active open paths to this window    */
+    uint16_t            attach_refs;  /* I$Attach without I$Detach (wcreate) */
 
     uint8_t             sty;          /* OS9_STY_*                           */
     bool                is_gfx;       /* true for STy 5..8, 20..22           */
@@ -349,9 +350,13 @@ void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode);
  * Returns win_id (1..7) or 0 on exhaustion. */
 uint8_t os9_win_alloc_dynamic(os9_win_mgr_t *mgr);
 
-/* Track path open/close refcounts on a window. */
+/* Track path open/close refcounts on a window. When neither a path nor an I$Attach
+ * is left the window goes, as CoWin's Term does a DWEnd, and if it was displayed
+ * the next window is. /term stays. */
 void os9_win_on_open(os9_win_t *w);
 void os9_win_on_close(os9_win_t *w);
+void os9_win_on_attach(os9_win_t *w);
+void os9_win_on_detach(os9_win_t *w);
 
 /* Clear per-window signal registrations held by an exiting process. */
 void os9_win_on_proc_exit(os9_win_mgr_t *mgr, uint8_t pid);

@@ -3504,6 +3504,16 @@ void os9_win_on_open(os9_win_t *w) {
     }
 }
 
+/* Nothing uses the window any more (cowin.asm Term). */
+static void win_unused(os9_win_t *w) {
+    if (w->open_refs != 0u || w->attach_refs != 0u || w->win_id == 0u || !w->defined) return;
+    os9_win_mgr_t *mgr = w->mgr;
+    (void)exec_dwend(w);
+    if (!mgr->wins[mgr->active_win % OS9_MAX_WINDOWS].defined) {
+        (void)os9_win_cycle(mgr);
+    }
+}
+
 void os9_win_on_close(os9_win_t *w) {
     if (w != NULL && w->open_refs > 0u) {
         w->open_refs--;
@@ -3512,7 +3522,19 @@ void os9_win_on_close(os9_win_t *w) {
             w->gpload_buf = NULL;
             w->gpload_rem = 0u;
             w->gpload_pos = 0u;
+            win_unused(w);
         }
+    }
+}
+
+void os9_win_on_attach(os9_win_t *w) {
+    if (w != NULL && w->attach_refs < 0xFFFFu) w->attach_refs++;
+}
+
+void os9_win_on_detach(os9_win_t *w) {
+    if (w != NULL && w->attach_refs > 0u) {
+        w->attach_refs--;
+        win_unused(w);
     }
 }
 

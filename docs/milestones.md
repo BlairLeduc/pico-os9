@@ -4,6 +4,32 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Windows that nothing uses any more
+
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+Programs that gshell ran in windows of their own left those windows on the screen when
+they ended, and the one displayed then took the keyboard, with nothing to read it. The
+owner took them for programs that had stopped.
+
+In NitrOS-9 a window goes when nothing uses it: CoWin's `Term` does a `DWEnd` when the
+last path to it closes and nothing has attached it (`wcreate` and `iniz` do, with
+`I$Attach`, and `deiniz` lets go, with `I$Detach`). pico-os9 now does the same.
+`I$Attach` and `I$Detach` are counted for windows, where before they did nothing. `/term`
+always stays.
+
+NitrOS-9 turns the screen black when the window displayed goes, until another is chosen.
+Here, as the owner chose, the next window is displayed, as `Alt+Tab` would show it.
+
+`test_os9_win` runs NitrOS-9's `shell`, `wcreate` and `deiniz` to check this, and six
+planted bugs each failed it.
+
+On the PicoCalc at `57ba046` it booted in 1,172 ms with a clean log. The owner ran
+programs from gshell, and each one's windows went away when it ended. A game that seemed
+stuck in one of them was not: the window had the keyboard mouse on, taken from gshell's
+window when it was made, as in NitrOS-9 (`design.md` §8 row 24), so the arrows moved the
+pointer.
+
 ## Get/Put buffers, and what the two cores share
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
