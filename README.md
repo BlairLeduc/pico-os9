@@ -76,7 +76,7 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 |---|---|
 | `Alt+1` – `Alt+8` | Switch active window (`/term`, `/w1`–`/w7`) |
 | `Alt+Tab` | Cycle to next active window |
-| `Alt+S` / `Alt+F5` | Toggle 10 px status bar |
+| `Alt+F5` | Toggle 10 px status bar |
 | `Alt+V` | Show 640-wide graphics and 80-column text by sub-pixel, or averaged |
 | `Alt+Up` / `Alt+Down` | Adjust LCD backlight |
 | `Ctrl+Tab` | Turn OS-9's keyboard mouse on or off in this window (`Ctrl+Clear` on a CoCo 3); the status bar shows `M` |

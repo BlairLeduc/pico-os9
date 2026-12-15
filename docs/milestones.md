@@ -100,6 +100,16 @@ joystick done properly is `design.md` §7 M10.
 - `test_os9_win`: `SS.Joy` with `Ctrl`, `Shift` and the arrows held, and with the keyboard
   mouse's pointer and buttons, gives nothing. It fails with `Ctrl` planted back as button 1.
 
+## Alt+S is the program's
+
+2026-12-15, on the host. Not yet on the PicoCalc.
+
+`Alt+S` toggled the status bar, so a program never saw it. On a CoCo 3 it is `'s'|$80` with
+Alt in `SS.KySns`, and Thexder turns its sound off with it (`Ctrl+S` turns it on, and it
+starts on). It is now the program's; `Alt+F5` still toggles the bar.
+
+- `test_os9_keymap`: `Alt+S` gives `$F3`, with Alt in `SS.KySns`.
+
 ## No hotkey for a window's font
 
 2026-12-15, on the host. Not yet on the PicoCalc.

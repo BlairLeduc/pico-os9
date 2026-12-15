@@ -76,7 +76,7 @@ typedef enum {
     OS9_HOTKEY_WIN_6,          /* Alt+7: switch to /w6                        */
     OS9_HOTKEY_WIN_7,          /* Alt+8: switch to /w7                        */
     OS9_HOTKEY_WIN_NEXT,       /* Alt+Tab: cycle to next active window        */
-    OS9_HOTKEY_STATUS_BAR,     /* Alt+S / Alt+F5: toggle 10 px status bar     */
+    OS9_HOTKEY_STATUS_BAR,     /* Alt+F5: toggle 10 px status bar             */
     OS9_HOTKEY_VIEW,           /* Alt+V: 640 wide by sub-pixel, or averaged   */
     OS9_HOTKEY_BKL_UP,         /* Alt+Up: increase LCD backlight              */
     OS9_HOTKEY_BKL_DOWN,       /* Alt+Down: decrease LCD backlight            */

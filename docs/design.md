@@ -620,9 +620,9 @@ foreground onto the 320×320 RGB565 LCD.
   of its panel pixel that it covers, filtered over five stripes (1, 2, 3, 2, 1). That is
   types 5 and 7, the mapped 640-wide screens, and 80-column text, which then uses the
   8×10 font made bold: an upright one pixel wide is half a panel pixel, and faint.
-- **Optional 10 px PicoCalc status bar:** Toggleable via **`Alt+S`** / **`Alt+F5`**
-  (avoiding `Alt+B`, which the STM32 southbridge consumes internally per
-  `HW §6.3`), displaying active window (`/term`, `/w1`–`/w7`), screen mode,
+- **Optional 10 px PicoCalc status bar:** Toggleable via **`Alt+F5`**
+  (not `Alt+S`, a program's key, nor `Alt+B`, which the STM32 southbridge
+  consumes internally per `HW §6.3`), displaying active window (`/term`, `/w1`–`/w7`), screen mode,
   window indicators `0..7` with unread background-output markers (`*`), free
   RAM, battery %, and clock.
 
@@ -649,8 +649,9 @@ system hotkeys — with zero CoCo keyboard matrix distortion:
     switched it under the running program, and took a screen from under
     Thexder; they now do nothing. The console's font at boot is `font` in
     `/os9/os9.ini`.
-  - `Alt+S` / `Alt+F5`: toggle PicoCalc 10 px status bar (`Alt+B` is consumed
-    by the STM32 southbridge, `HW §6.3`).
+  - `Alt+F5`: toggle PicoCalc 10 px status bar. `Alt+S` is the program's
+    (`'s'|$80`, Thexder's sound off), and `Alt+B` is consumed by the STM32
+    southbridge (`HW §6.3`).
   - `Alt+Up` / `Alt+Down`: adjust LCD backlight brightness via southbridge.
   - `Alt+M`: open/close PicoCalc system overlay menu (mount/swap `.dsk`/`.vhd`
     on `/d0`–`/d3`, VM speed, status bar, LCD/keyboard backlight,
