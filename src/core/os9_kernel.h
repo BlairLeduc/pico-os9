@@ -56,10 +56,12 @@ typedef struct {
     uint16_t         p_modul;             /* logical addr of primary mod   */
     int              primary_mod_idx;     /* moddir index of primary mod   */
     uint16_t         slot_links[OS9_DAT_SLOTS]; /* P$Links per DAT slot    */
-    uint8_t          held_slots;          /* bit per slot whose block is kept
-                                           * for this mapping (SS.MpGPB,
-                                           * F$MapBlk): released once when
-                                           * the slot is emptied           */
+    uint8_t          held_slots;          /* bit per slot whose block this
+                                           * process holds a reference to:
+                                           * its data, SS.MpGPB, F$MapBlk.
+                                           * Released once when the slot is
+                                           * emptied; other slots (modules,
+                                           * SS.AScrn) are only unmapped   */
 
     uint8_t          pending_sig;         /* P$Signal / zombie exit status */
     uint16_t         sig_vec;             /* P$SigVec                      */

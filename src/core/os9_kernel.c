@@ -232,7 +232,8 @@ static bool read_guest_path(const os9_vm_t *vm, uint16_t addr,
 
 /* ---- Process data area & module DAT mapping --------------------------- */
 
-/* Empty DAT slot `s`, letting go of a block that was kept for being in it. */
+/* Empty DAT slot `s`, letting go of a block the process holds there
+ * (held_slots). Every path that empties a slot comes here. */
 static void proc_drop_slot(os9_kernel_t *k, os9_proc_t *p, unsigned s) {
     uint8_t bit = (uint8_t)(1u << s);
     if ((p->held_slots & bit) != 0u) {
@@ -240,15 +241,6 @@ static void proc_drop_slot(os9_kernel_t *k, os9_proc_t *p, unsigned s) {
         p->held_slots &= (uint8_t)~bit;
     }
     os9_vm_unmap_slot(&p->vm, s);
-}
-
-/* Empty data slot `s`: its block is released once, whether it is the process's
- * own or one kept for F$MapBlk. After F$ClrBlk it may be empty. */
-static void proc_drop_data_slot(os9_kernel_t *k, os9_proc_t *p, unsigned s) {
-    uint16_t blk = p->vm.dat.block[s];
-    p->held_slots &= (uint8_t)~(1u << s);
-    os9_vm_unmap_slot(&p->vm, s);
-    os9_mem_release(&k->mem, blk);
 }
 
 /* Resize process data area to `req_pages` (256-byte pages, 0..224).
@@ -293,10 +285,11 @@ static uint8_t proc_resize_data(os9_kernel_t *k, os9_proc_t *p,
             uint8_t slot = (uint8_t)(old_blks + i);
             os9_vm_map_slot(&p->vm, slot, added[i],
                             os9_mem_ptr(&k->mem, added[i]), OS9_DAT_PROT_RW);
+            p->held_slots |= (uint8_t)(1u << slot);
         }
     } else if (new_blks < old_blks) {
         for (uint8_t s = new_blks; s < old_blks; s++) {
-            proc_drop_data_slot(k, p, s);
+            proc_drop_slot(k, p, s);
         }
     }
 
@@ -590,7 +583,7 @@ static void proc_exit(os9_kernel_t *k, os9_proc_t *p, uint8_t exit_status) {
 
     /* 2. Free process data blocks (low DAT slots). */
     for (uint8_t s = 0; s < p->data_blocks; s++) {
-        proc_drop_data_slot(k, p, s);
+        proc_drop_slot(k, p, s);
     }
     p->data_blocks = 0;
     p->data_pages  = 0;
@@ -1641,7 +1634,7 @@ static void sys_mapblk(os9_kernel_t *k, os9_proc_t *p) {
     /* fmapblk.asm, ffreehb.asm (v3.3.0): B blocks from block X on, into the
      * highest run of B free slots; U = its address. 0 or more than 8 blocks is
      * E$IBA, no run E$MemFul. Not copied: a block that is not RAM in the pool
-     * is E$IBA, where NitrOS-9 maps it, and the blocks are held while mapped,
+     * is E$IBA (after E$MemFul), where NitrOS-9 maps it, and the blocks are held while mapped,
      * as SS.MpGPB's are (os9_mem_hold), where NitrOS-9 keeps no count. */
     uint8_t n = p->vm.cpu.b;
     if (n == 0u || n > OS9_DAT_SLOTS) {
@@ -1649,13 +1642,6 @@ static void sys_mapblk(os9_kernel_t *k, os9_proc_t *p) {
         return;
     }
     uint16_t first = p->vm.cpu.x;
-    for (uint8_t i = 0; i < n; i++) {
-        uint16_t blk = (uint16_t)(first + i);
-        if (blk >= k->mem.num_blocks || (k->mem.flags[blk] & OS9_BLK_NOT_RAM) != 0u) {
-            os9_sys_err(p, OS9_E_IBA);
-            return;
-        }
-    }
     int found = -1;
     for (int s = (int)OS9_DAT_SLOTS - (int)n; s >= 0 && found < 0; s--) {
         bool all_free = true;
@@ -1670,6 +1656,13 @@ static void sys_mapblk(os9_kernel_t *k, os9_proc_t *p) {
     if (found < 0) {
         os9_sys_err(p, OS9_E_MEMFUL);
         return;
+    }
+    for (uint8_t i = 0; i < n; i++) {
+        uint16_t blk = (uint16_t)(first + i);
+        if (blk >= k->mem.num_blocks || (k->mem.flags[blk] & OS9_BLK_NOT_RAM) != 0u) {
+            os9_sys_err(p, OS9_E_IBA);
+            return;
+        }
     }
     for (uint8_t i = 0; i < n; i++) {
         uint16_t blk  = (uint16_t)(first + i);
@@ -1688,7 +1681,9 @@ static void sys_clrblk(os9_kernel_t *k, os9_proc_t *p) {
      * the stack, P$SP, when U is at or below it. The VM traps SWI2 before the
      * frame is pushed, so P$SP is S less the frame. Not copied: slots past the
      * eighth are E$IBA, where NitrOS-9 writes past the DAT image. A data block
-     * is released here, where NitrOS-9 loses it until it reboots. */
+     * is released here, where NitrOS-9 loses it until it reboots; a block the
+     * process does not hold (a module's, an SS.AScrn screen's) is only
+     * unmapped, wherever it is, as is a slot already empty. */
     uint8_t n = p->vm.cpu.b;
     if (n == 0u) {
         os9_sys_ok(p);
@@ -1712,11 +1707,7 @@ static void sys_clrblk(os9_kernel_t *k, os9_proc_t *p) {
         return;
     }
     for (unsigned s = slot; s < slot + n; s++) {
-        if (s < p->data_blocks) {
-            proc_drop_data_slot(k, p, s);
-        } else {
-            proc_drop_slot(k, p, s);
-        }
+        proc_drop_slot(k, p, s);
         p->slot_links[s] = 0;
     }
     os9_sys_ok(p);

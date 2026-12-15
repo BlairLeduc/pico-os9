@@ -242,6 +242,62 @@ int main(void) {
           "memory leak after Worker6809(B): free=%u expected=%u",
           s_kernel.mem.free_blocks, baseline_free);
 
+    /* 5c. F$ClrBlk over a hole in the data area, where a block the process does
+     *     not hold has been mapped (as SS.AScrn maps a screen): it is unmapped,
+     *     not released. F$Mem $C000 puts data in slots 0-5; slot 5 is emptied,
+     *     the "screen" goes in 5-6, and F$ClrBlk empties both. */
+    {
+        static const uint8_t code[] = {
+            0xCCu, 0xC0u, 0x00u,        /* 0100 ldd  #$C000      */
+            0x10u, 0x3Fu, 0x07u,        /* 0103 os9  F$Mem       */
+            0x25u, 0x19u,               /* 0106 bcs  $0121       */
+            0xCEu, 0xA0u, 0x00u,        /* 0108 ldu  #$A000      */
+            0xC6u, 0x01u,               /* 010B ldb  #1          */
+            0x10u, 0x3Fu, 0x50u,        /* 010D os9  F$ClrBlk    */
+            0x25u, 0x0Fu,               /* 0110 bcs  $0121       */
+            0x13u,                      /* 0112 sync             */
+            0xCEu, 0xA0u, 0x00u,        /* 0113 ldu  #$A000      */
+            0xC6u, 0x02u,               /* 0116 ldb  #2          */
+            0x10u, 0x3Fu, 0x50u,        /* 0118 os9  F$ClrBlk    */
+            0x25u, 0x04u,               /* 011B bcs  $0121       */
+            0x5Fu,                      /* 011D clrb             */
+            0x10u, 0x3Fu, 0x06u,        /* 011E os9  F$Exit      */
+            0x10u, 0x3Fu, 0x06u,        /* 0121 os9  F$Exit (B)  */
+        };
+        pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "K", 1u, &err);
+        os9_proc_t *hp = os9_kernel_find_proc(&s_kernel, pid);
+        CHECK(hp != NULL && os9_vm_copy_to_guest(&hp->vm, 0x0100u, code, sizeof(code)),
+              "could not set up the F$ClrBlk hole process");
+        hp->vm.cpu.pc = 0x0100u;
+        for (unsigned i = 0; i < 20u && hp->state != OS9_PROC_SLEEP; i++) {
+            (void)os9_kernel_step(&s_kernel, 2000u);
+        }
+        CHECK(hp->state == OS9_PROC_SLEEP && hp->data_blocks == 6u &&
+              hp->vm.dat.block[5] == OS9_DAT_FREE && hp->vm.dat.block[6] == OS9_DAT_FREE,
+              "F$Mem and F$ClrBlk did not leave slots 5-6 free");
+        uint16_t scr = os9_mem_alloc_contig(&s_kernel.mem, 2u, OS9_BLK_RAM_IN_USE, true);
+        CHECK(scr != OS9_DAT_FREE, "no blocks for the screen");
+        for (unsigned j = 0; j < 2u; j++) {
+            os9_vm_map_slot(&hp->vm, 5u + j, (uint16_t)(scr + j),
+                            os9_mem_ptr(&s_kernel.mem, (uint16_t)(scr + j)), OS9_DAT_PROT_RW);
+        }
+        CHECK(os9_kernel_send_signal(&s_kernel, pid, OS9_S_WAKE) == OS9_E_OK, "S$Wake");
+        status = 0xFFu;
+        CHECK(run_until_idle(&s_kernel, 100u, pid, &status), "hole process did not finish");
+        CHECK(status == 0u, "F$ClrBlk over the hole: exit status=%u", status);
+        CHECK(s_kernel.mem.flags[scr] != OS9_BLK_FREE &&
+              s_kernel.mem.flags[scr + 1u] != OS9_BLK_FREE &&
+              s_kernel.mem.refcnt[scr] == 1u && s_kernel.mem.refcnt[scr + 1u] == 1u,
+              "F$ClrBlk released a block it did not hold: flags %u %u refcnt %u %u",
+              s_kernel.mem.flags[scr], s_kernel.mem.flags[scr + 1u],
+              s_kernel.mem.refcnt[scr], s_kernel.mem.refcnt[scr + 1u]);
+        os9_mem_release(&s_kernel.mem, scr);
+        os9_mem_release(&s_kernel.mem, (uint16_t)(scr + 1u));
+        CHECK(s_kernel.mem.free_blocks == baseline_free,
+              "memory leak after F$ClrBlk over the hole: free=%u expected=%u",
+              s_kernel.mem.free_blocks, baseline_free);
+    }
+
     /* 6. External hardware/kernel signal (Ctrl+C -> S$Intrpt) kills unintercepted
      *    sleeping process with exit status == OS9_S_INTRPT (3), and a second
      *    pending signal returns E$USigP (233). */

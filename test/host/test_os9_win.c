@@ -644,13 +644,13 @@ static int test_ascrn_montr_joy_unit(void) {
     CHECK(os9_win_setstt(w0, p1, OS9_SS_SCINF, NULL) == OS9_E_OK, "SS.ScInf remap");
     CHECK(p1->vm.cpu.x == addr1, "remapped to same slot");
 
-    /* A program may map the screen's blocks with F$MapBlk instead, which holds
-     * them (held_slots). SS.FScrn takes them out, and must let go of that. */
-    p1->vm.cpu.y = (uint16_t)((hnd1 << 8) | 0xFFu);
-    CHECK(os9_win_setstt(w0, p1, OS9_SS_SCINF, NULL) == OS9_E_OK, "SS.ScInf unmap again");
-    uint16_t sblk = w0->ascrns[hnd1 - 1u].first_blk;
+    /* A program may map the screen's blocks again with F$MapBlk, which holds
+     * them (held_slots). SS.FScrn takes out both mappings, lets go of the hold,
+     * and only then frees the screen. */
+    uint16_t sblk  = w0->ascrns[hnd1 - 1u].first_blk;
+    unsigned other = ((addr1 >> 13) >= 2u) ? 0u : 4u;
     for (unsigned j = 0; j < 2u; j++) {
-        unsigned slot = (unsigned)(addr1 >> 13) + j;
+        unsigned slot = other + j;
         CHECK(os9_mem_hold(&mem, (uint16_t)(sblk + j)), "hold the screen's block");
         os9_vm_map_slot(&p1->vm, slot, (uint16_t)(sblk + j),
                         os9_mem_ptr(&mem, (uint16_t)(sblk + j)), OS9_DAT_PROT_RW);
@@ -664,6 +664,9 @@ static int test_ascrn_montr_joy_unit(void) {
     CHECK(os9_win_setstt(w0, p1, OS9_SS_FSCRN, NULL) == OS9_E_OK, "SS.FScrn(1)");
     CHECK(mem.free_blocks == init_free, "all blocks released after SS.FScrn");
     CHECK(p1->held_slots == 0u, "SS.FScrn let go of the blocks F$MapBlk held");
+    CHECK(!os9_vm_write8(&p1->vm, addr1, 0u) &&
+          !os9_vm_write8(&p1->vm, (uint16_t)(other << 13), 0u),
+          "SS.FScrn left a freed screen mapped");
     CHECK(w0->ascrn_owner == 0u, "ownership cleared after last screen freed");
 
     /* 4. SS.PScrn polymorph 4-block type 4 -> 2-block type 2, and proc-exit cleanup. */

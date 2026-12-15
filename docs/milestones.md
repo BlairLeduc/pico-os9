@@ -18,12 +18,25 @@ Unlike NitrOS-9, a block that is mapped is held until its slot is emptied, as
 slot is emptied by `F$ClrBlk`, `SS.FScrn`, `SS.ScInf`, `F$UnLink` or `F$Exit`, and each
 lets go of what it held.
 
+A review (Grok 4.7) found two faults in the first version, each now with a test that
+failed before it was put right:
+
+- **A slot in the data area released whatever was in it**, even after `F$ClrBlk` had
+  emptied it and a screen had been mapped there, so emptying the screen's slots freed
+  it while it was in use. Each slot now says whether the process holds its block
+  (`held_slots`, which now covers data blocks too), and only those are released.
+- **`SS.FScrn` unmapped only the first mapping of a screen,** and then freed it. A
+  screen also mapped by `F$MapBlk` stayed mapped, freed. Every mapping is taken out now.
+
+It also found that a block past the pool was `E$IBA` even with no room, where NitrOS-9
+gives `E$MemFul`; that is the order now.
+
 `test_os9_kernel` runs a 6809 program through both calls: their errors, its own data
 block mapped twice, a free block held and let go, a data block emptied, and a block
-still mapped when it exits. `test_os9_win` checks that `SS.FScrn` lets go of a screen
-mapped by `F$MapBlk`. Eight planted bugs each failed a test. Not tested: letting go of a
-held block when `F$UnLink` empties its slot, which needs a module mapped by `F$MapBlk`
-first.
+still mapped when it exits; and a screen's blocks mapped into a hole in the data area,
+then emptied. `test_os9_win` checks that `SS.FScrn` takes out a screen mapped twice.
+Eleven planted bugs each failed a test. Not tested: letting go of a held block when
+`F$UnLink` empties its slot, which needs a module mapped by `F$MapBlk` first.
 
 `tools/test.sh --strict` and `--sanitize` pass, 25 of 25, and `tools/build.sh all`
 builds.

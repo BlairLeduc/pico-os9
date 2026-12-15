@@ -555,8 +555,9 @@ b_found leax    -$0401,x        ; X = its number
         tst     $0400,x
         lbne    fail_b5         ; free again
 
-        * 6. slots 1-5 are free and 6 is not: 6 blocks do not fit, 5 go at $2000
-        ldx     #0
+        * 6. slots 1-5 are free and 6 is not: 6 blocks do not fit, 5 go at $2000.
+        *    No room is E$MemFul, as in NitrOS-9, even for blocks past the pool
+        ldx     #$FFF0
         ldb     #6
         os9     $4F
         lbcc    fail_b6
