@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## What the window driver draws, and NitrOS-9 does
 
-2026-12-14, on the host. Not yet run on the PicoCalc.
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 The rest of the review of the window driver, which `Get/Put buffers, and what the two cores
 share` began. Each was seen to fail before it was put right, except the last two, which
@@ -44,6 +44,11 @@ overlay may run off the edge of a graphics screen, as in CoWin.
 
 `tools/test.sh --strict` and `--sanitize` pass, 25 of 25, and 85 recorded cases match.
 Fourteen planted bugs each failed a test.
+
+On the PicoCalc at `45e0f20` it booted in 1,105 ms with a clean log. In both fonts, `Ö`
+(`$DA`) and `Ü` (`$AA`) were plain to tell from `O` and `U`. gshell's pointer, menus and
+overlays worked, and programs' windows went away when they ended. Disk images and `/sd`
+mounted and read.
 
 ## Windows that nothing uses any more
 
