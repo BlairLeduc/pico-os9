@@ -11,6 +11,7 @@
 *   7 use the window in slot           logs nothing
 *   8 note where this window's screen starts, for op 4; logs nothing
 *   9 I$SetStt: code, X (2), Y (2)     logs S, error, D, X, Y
+*  10 fill: group, buffer, bytes       logs F, error: SS.MpGPB, copy, unmap
 * Each log entry is 8 bytes.
 I$Create equ    $83
 I$Open  equ     $84
@@ -24,6 +25,7 @@ F$Exit  equ     $06
 F$MapBlk equ    $4F
 F$ClrBlk equ    $50
 SS.ScInf equ    $8F
+SS.MpGPB equ    $84
 G.Mouse equ     $103C       VTIO's mouse packet, in system block 0 (cocovtio.d)
 Pt.CBSA equ     8
 Pt.AcX  equ     24
@@ -86,7 +88,7 @@ nopay   lda     op
         cmpa    #4
         lbeq    dodump
         cmpa    #5
-        beq     doopen
+        lbeq    doopen
         cmpa    #6
         lbeq    doclos
         cmpa    #7
@@ -95,6 +97,8 @@ nopay   lda     op
         lbeq    doorg
         cmpa    #9
         beq     doss
+        cmpa    #10
+        lbeq    dofill
 done    lda     outp
         os9     I$Close
         clrb
@@ -119,7 +123,7 @@ dowr    lda     cur
         bsr     seterr
         lda     #'W
         bsr     wlog
-        bra     loop
+        lbra    loop
 
 dogs    bsr     stargs
         os9     I$GetStt
@@ -250,6 +254,37 @@ dodump  lda     cur
         lbra    loop
 dmperr  stb     log+1
         lda     #'D
+        lbsr    wlog
+        lbra    loop
+
+* Map the buffer in, copy the bytes into it, and map it out again.
+dofill  lda     cur
+        ldb     #SS.MpGPB
+        ldx     buf
+        ldy     #1
+        pshs    u
+        os9     I$SetStt
+        puls    u
+        bcs     filerr
+        leay    buf+2,u
+        ldd     len
+        subd    #2
+        beq     fill2
+fill1   pshs    d
+        lda     ,y+
+        sta     ,x+
+        puls    d
+        subd    #1
+        bne     fill1
+fill2   lda     cur
+        ldb     #SS.MpGPB
+        ldx     buf
+        ldy     #0
+        pshs    u
+        os9     I$SetStt
+        puls    u
+filerr  lbsr    seterr
+        lda     #'F
         lbsr    wlog
         lbra    loop
 

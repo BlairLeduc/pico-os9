@@ -350,6 +350,11 @@ static void redraw_pointer(os9_win_mgr_t *mgr) {
     }
 }
 
+/* Is `w`'s screen the one displayed? Its palette and border are then on the panel. */
+static bool on_show(const os9_win_t *w) {
+    return w->scr == w->mgr->wins[w->mgr->active_win % OS9_MAX_WINDOWS].scr;
+}
+
 /* This and the next two change what Core 1 reads: call them with the lock held. */
 static void show_pointer(os9_win_t *w, uint8_t grp, uint8_t buf) {
     redraw_pointer(w->mgr);
@@ -1308,7 +1313,8 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
 
     case 0x29u: { /* DefGPB: grp, buf, len(2B BE) */
         uint16_t len = os9_be16(&a[2]);
-        if (a[0] == GRP_OWN) return OS9_E_BADBUF;
+        /* Not one there already (grfdrv.asm L08E1). */
+        if (a[0] == GRP_OWN || gp_named(w->mgr, a[0], a[1]) != NULL) return OS9_E_BADBUF;
         mgr_lock(w->mgr);
         uint8_t err = os9_gp_def(&w->mgr->gp, w->mgr->mem, a[0], a[1], len, NULL);
         mgr_unlock(w->mgr);
@@ -1317,6 +1323,7 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x2Au: { /* KillBuf: grp, buf, or 0 for all of the group */
         if (a[0] == GRP_OWN) return OS9_E_BADBUF;
         mgr_lock(w->mgr);
+        redraw_pointer(w->mgr); /* it may be the pointer's picture */
         uint8_t err = os9_gp_kill(&w->mgr->gp, w->mgr->mem, a[0], a[1]);
         mgr_unlock(w->mgr);
         return err; /* E$BadBuf if there was none (grfdrv.asm L0A3A) */
@@ -1343,6 +1350,7 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         if (grp == GRP_OWN) return OS9_E_BADBUF;
         os9_gp_buf_t *b = NULL;
         mgr_lock(w->mgr);
+        redraw_pointer(w->mgr); /* it may be the pointer's picture */
         uint8_t err = os9_gp_def(&w->mgr->gp, w->mgr->mem, grp, bid, len, &b);
         if (err == OS9_E_OK) {
             b->sty    = sty;
@@ -1350,6 +1358,7 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
             b->width  = xsz;
             b->height = ysz;
             b->stride = (uint16_t)stride32;
+            redraw_pointer(w->mgr);
         }
         mgr_unlock(w->mgr);
         if (err != OS9_E_OK) {
@@ -1410,7 +1419,9 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         bool is_native = info ? info->is_native : true;
         apply_default_palette(w, is_native);
         w->scr->border_rgb_custom = false;
-        if (w->is_gfx) {
+        if (on_show(w)) {
+            w->mgr->panel_dirty = true; /* the border too */
+        } else if (w->is_gfx) {
             os9_gfx_surface_mark_all_dirty(&w->gfx);
         } else {
             os9_cfb_mark_all_dirty(&w->text);
@@ -1425,8 +1436,8 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         w->scr->ascrn_pal[reg]    = rgb;
         w->scr->text.palette[reg] = rgb;
         w->scr->pal256[reg]       = rgb;
-        if (w->ascrn_active != 0u) {
-            w->mgr->panel_dirty = true;
+        if (w->ascrn_active != 0u || on_show(w)) {
+            w->mgr->panel_dirty = true; /* the border too */
         } else if (w->is_gfx) {
             os9_gfx_surface_mark_all_dirty(&w->gfx);
         } else {
@@ -1449,7 +1460,7 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         w->scr->border_rgb565     = w->scr->pal256[a[0]];
         w->scr->border_rgb_custom = false;
         w->scr->text.border       = (uint8_t)(a[0] & 0x0Fu);
-        if (w->win_id == w->mgr->active_win) {
+        if (on_show(w)) {
             w->mgr->panel_dirty = true;
         }
         return OS9_E_OK;
@@ -1536,8 +1547,9 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         if (idx < 16u) {
             w->scr->text.palette[idx] = rgb;
         }
-        if (w->is_gfx) os9_gfx_surface_mark_all_dirty(&w->gfx);
-        else           os9_cfb_mark_all_dirty(&w->text);
+        if (on_show(w))     w->mgr->panel_dirty = true; /* the border too */
+        else if (w->is_gfx) os9_gfx_surface_mark_all_dirty(&w->gfx);
+        else                os9_cfb_mark_all_dirty(&w->text);
         return OS9_E_OK;
     }
     case 0x61u: /* FColor16: RGB565 (2B BE) */
@@ -1549,7 +1561,7 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x63u: /* Border16: RGB565 (2B BE) */
         w->scr->border_rgb565     = os9_be16(&a[0]);
         w->scr->border_rgb_custom = true;
-        if (w->win_id == w->mgr->active_win) {
+        if (on_show(w)) {
             w->mgr->panel_dirty = true;
         }
         return OS9_E_OK;
@@ -1643,6 +1655,7 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
         if (w->gpload_rem == 0u) {
             w->gpload_buf = NULL;
             w->esc_state  = WESC_IDLE;
+            redraw_pointer(w->mgr); /* the picture it loaded may be the pointer's */
         }
         return OS9_E_OK;
 

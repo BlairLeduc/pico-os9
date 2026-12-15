@@ -89,11 +89,11 @@ static const struct {
     { "gcursor-tmove", NULL },
     { "gcursor-ov", NULL },
     { "gcursor-win", NULL },
-    { "gpbufs", NULL },
+    { "gpbufs", NULL },     { "gpdef", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
-       OP_USE = 7, OP_SETSTT = 9 };
+       OP_USE = 7, OP_SETSTT = 9, OP_FILL = 10 };
 
 #define SCREEN_MAX (160u * 200u)
 
@@ -331,12 +331,16 @@ static int replay(const char *name, bool say) {
             proc.vm.cpu.x = (uint16_t)be16(&pl[1]);
             proc.vm.cpu.y = (uint16_t)be16(&pl[3]);
             err = os9_win_getstt(w, &proc, pl[0]);
-            unsigned wx = be16(&rec[i + 2u]), wy = be16(&rec[i + 4u]);
-            if (err == OS9_E_OK && (proc.vm.cpu.x != wx || proc.vm.cpu.y != wy)) {
+            /* D is an answer only from SS.FBRgs; from the rest it is the path's number. */
+            unsigned wd = be16(&rec[i]), wx = be16(&rec[i + 2u]), wy = be16(&rec[i + 4u]);
+            unsigned d  = (unsigned)(proc.vm.cpu.a << 8) | proc.vm.cpu.b;
+            if (pl[0] != OS9_SS_FBRGS) d = wd;
+            if (err == OS9_E_OK && (d != wd || proc.vm.cpu.x != wx || proc.vm.cpu.y != wy)) {
                 bad++;
                 if (say) {
-                    fprintf(stderr, "  %s: GetStat $%02X gave X=%u Y=%u, NitrOS-9 X=%u Y=%u\n",
-                            name, pl[0], proc.vm.cpu.x, proc.vm.cpu.y, wx, wy);
+                    fprintf(stderr, "  %s: GetStat $%02X gave D=%04X X=%u Y=%u, "
+                            "NitrOS-9 D=%04X X=%u Y=%u\n", name, pl[0], d, proc.vm.cpu.x,
+                            proc.vm.cpu.y, wd, wx, wy);
                 }
             }
             i += 6u;
@@ -371,6 +375,15 @@ static int replay(const char *name, bool say) {
                             name, dumps, diff, size, first, got[first], want[first]);
                     if (have == size) write_picture(name, dumps, sty, want, got, size);
                 }
+            }
+            break;
+        }
+        case OP_FILL: { /* group, buffer, bytes: as SS.MpGPB would have it written */
+            os9_gp_buf_t *b = os9_gp_find(&wm.gp, pl[0], pl[1]);
+            if (b == NULL || n < 2u || n - 2u > b->data_bytes) {
+                err = OS9_E_BADBUF;
+            } else {
+                memcpy(b->data, &pl[2], n - 2u);
             }
             break;
         }

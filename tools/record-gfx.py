@@ -94,6 +94,10 @@ class Case:
     def getstat(self, code):
         self.ops.append((2, bytes([code, 0, 0, 0, 0])))
 
+    def fill(self, group, buf, data):
+        """Write bytes into a buffer, through SS.MpGPB."""
+        self.ops.append((10, bytes([group, buf]) + data))
+
     def follow(self, on):
         """SS.Mouse: no reads of the joystick, no button timeout, and auto-follow."""
         self.ops.append((9, struct.pack('>BHH', 0x89, 0, on)))
@@ -755,6 +759,22 @@ def cases():
     for buf in (1, 1, 0, 0):
         c.w(esc(0x2A, 7, buf))
     c.dump()
+
+    # DefGPB, GPLoad and GetBlk on a buffer there already, and DefGPB's bytes as a pattern.
+    c = new('gpdef', 6, fore=3, back=0)
+    c.w(esc(0x29, 7, 1, w16(64)))
+    c.w(esc(0x29, 7, 1, w16(64)))                 # there already
+    c.w(esc(0x29, 7, 1, w16(16)))
+    c.w(esc(0x2B, 7, 1, 6, w16(8, 2, 4)), b'\x1b\x1b\x1b\x1b')
+    c.w(esc(0x2B, 7, 1, 6, w16(160, 4, 160)), bytes(160))  # too big for it
+    c.w(NOSCALE, esc(0x2C, 7, 1, w16(0, 0, 64, 8)))     # and so is this
+    c.w(esc(0x2C, 7, 1, w16(0, 0, 32, 8)))
+    c.w(esc(0x29, 7, 2, w16(64)))
+    c.fill(7, 2, bytes((0x1B * (r + 1) + i * 0x35) & 0xFF for r in range(8) for i in range(8)))
+    c.w(esc(0x2E, 7, 2), at(4, 4), bar(75, 30), esc(0x2E, 0, 0))
+    c.w(esc(0x2E, 7, 1), at(4, 40), bar(75, 50), esc(0x2E, 0, 0))
+    c.w(esc(0x2D, 7, 1, w16(100, 4)))
+    c.dump()
     for c in out:
         c.use(0)
         c.w(b'\x1b\x24')                        # DWEnd
@@ -960,7 +980,7 @@ def save(log, batch, dest):
                     out += struct.pack('>BH', op, len(pl)) + pl
                 continue
             res = log[pos:pos + 8]
-            kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O', 9: b'S'}[op]
+            kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O', 9: b'S', 10: b'F'}[op]
             if len(res) < 8 or res[:1] != kind:
                 sys.exit('record-gfx.py: the log stops in %s: %r' % (c.name, res))
             pos += 8
