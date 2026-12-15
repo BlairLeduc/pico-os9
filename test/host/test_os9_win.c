@@ -1227,6 +1227,7 @@ static int test_overlays_and_lines(void) {
                             0x1B, 0x35, 0, 0x1B, 0x32, 3, 0x1B, 0x40, 0, 161, 0, 96,
                             0x1B, 0x50, 0, 60, 0x1B, 0x50, 0, 30, 0x1B, 0x44, 0, 90, 0, 9,
                             0x1B, 0x40, 0, 4, 0, 4, 0x1B, 0x32, 1 };
+    win_send(w, (const uint8_t[]){ 0x1B, 0x2A, 9, 1 }, 4u); /* too small for these */
     for (unsigned seed = 1u; seed < 40u; seed++) {
         uint8_t  gp[11 + 64] = { 0x1B, 0x2B, 9, 1, OS9_STY_GFX_320_4, 0, 32, 0, 8, 0, 64 };
         uint32_t r = seed * 2654435761u;
@@ -1277,8 +1278,13 @@ static int test_shared_screens(void) {
     os9_win_render_panel_scanline(&wm, NULL, y, line);
     CHECK(line[0] == a->scr->text.palette[0], "/w2's bar is under /w1");
 
-    /* The palette is the screen's. */
+    /* The palette and the border are the screen's, and drawn from either. */
+    win_send(b, (const uint8_t[]){ 0x1B, 0x34, 3 }, 3u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(full, "a border set from /w2 is drawn");
     win_send(b, (const uint8_t[]){ 0x1B, 0x31, 0, 0x24 }, 4u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    CHECK(full, "a palette set from /w2 is drawn, border and all");
     os9_win_render_panel_scanline(&wm, NULL, y, line);
     CHECK(line[0] == os9_coco3_pal_to_rgb565(0x24u, 1u) && a->scr->coco_pal[0] == 0x24u,
           "a palette set from /w2 is /w1's");
@@ -1334,6 +1340,13 @@ static int test_shared_screens(void) {
     win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 16, 80, 16, 15, 1 }, 9u);
     CHECK(b->win_h == 15u, "the half below the bar has a row less");
     os9_win_set_status_bar(&wm, false);
+    win_send(b, k_end, 2u);
+    win_send(b, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 0, 31, 80, 1, 15, 1 }, 9u);
+    os9_win_set_status_bar(&wm, true);
+    CHECK(b->win_y == 30u && b->win_h == 1u && b->cw_y == 30u, "one on the last row goes up");
+    CHECK(send_err(b, (const uint8_t[]){ 0x1B, 0x25, 0, 0, 10, 1 }, 6u) == OS9_E_OK,
+          "and is still a window");
+    os9_win_set_status_bar(&wm, false);
 
     /* /term goes back to a screen of its own. */
     win_send(t, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x36, 0 }, 5u);
@@ -1343,6 +1356,18 @@ static int test_shared_screens(void) {
     win_send(t, k_end, 2u);
     CHECK(t->defined && t->scr != a->scr && t->scr->refs == 1u && t->win_w == 53u &&
           a->scr->text.ch[0][0] == 't', "and then does not");
+
+    /* 24 rows of text leave a border above and below, in a colour of the palette. */
+    win_send(a, (const uint8_t[]){ 0x1B, 0x24, 0x1B, 0x20, 2, 0, 0, 80, 24, 0, 1, 1, 0x1B, 0x21 },
+             14u);
+    for (unsigned i = 0; i < 3u; i++) {
+        static const uint8_t k_pal[][6] = { { 0x1B, 0x31, 1, 0x24 }, { 0x1B, 0x30 },
+                                            { 0x1B, 0x60, 1, 255, 0, 0 } };
+        (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+        win_send(a, k_pal[i], i == 1u ? 2u : i == 0u ? 4u : 6u);
+        (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+        CHECK(full, "palette change %u draws the border", i);
+    }
     CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
     return 0;
 }
@@ -1417,11 +1442,20 @@ static int test_pointer(void) {
     win_send(w, k_hide, 4u);
     CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) != 0u, "and hides");
 
-    /* With no picture left there is no pointer. */
-    win_send(w, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 2, 0x1B, 0x2A, 0xCA, 2 }, 8u);
+    /* With no picture left there is no pointer, and it is drawn away. */
+    win_send(w, (const uint8_t[]){ 0x1B, 0x39, 0xCA, 2 }, 4u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x2A, 0xCA, 2 }, 4u);
     CHECK(!os9_win_pointer(&wm, &ptr), "KillBuf took its picture");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) != 0u, "and draws it away");
     win_send(w, k_pics, sizeof(k_pics));
     CHECK(os9_win_pointer(&wm, &ptr) && ptr.pic.height == 4u, "and a new one shows");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) != 0u, "and is drawn");
+    win_send(w, k_pics, sizeof(k_pics) - 4u);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &status);
+    win_send(w, (const uint8_t[]){ 0xF0, 0xF0, 0xF0, 0xF0 }, 4u);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &status) != 0u,
+          "as is a picture loaded onto it");
 
     /* Auto-follow: its own picture in the working area, an arrow outside. */
     win_send(w, (const uint8_t[]){ 0x1B, 0x25, 1, 1, 38, 22 }, 6u);
@@ -1929,6 +1963,8 @@ static int test_freeze(void) {
     was = fnv1a_panel(&wm, NULL);
     win_send(w, (const uint8_t[]){ 'G' }, 1u);
     CHECK(wm.frozen && fnv1a_panel(&wm, NULL) == was, "the copy by sub-pixel");
+    win_send(w, (const uint8_t[]){ 0x1B, 0x31, 0, 0x24 }, 4u);
+    CHECK(fnv1a_panel(&wm, NULL) == was, "in the copy's colours");
 
     /* The copy is of one window. */
     win_send(os9_win_get(&wm, 1u), (const uint8_t[]){ 0x1B, 0x20, 2, 0, 0, 80, 24, 2, 0, 0, 'Z' }, 11u);

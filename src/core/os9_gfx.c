@@ -360,9 +360,12 @@ uint16_t os9_gfx_get_pixel(const os9_gfx_surface_t *s, int32_t x, int32_t y) {
 
 static uint16_t gp_read_pixel(const os9_gp_buf_t *b, uint16_t x, uint16_t y);
 
-static bool pattern_ok(const os9_gp_buf_t *p) {
-    return p != NULL && p->in_use && p->data != NULL && p->data_bytes != 0u &&
-           p->width != 0u && p->height != 0u && p->bpp != 0u && p->stride != 0u &&
+/* On the CoCo's screens any buffer's bytes are a pattern, even one DefGPB made
+ * with no picture in it (grfdrv.asm L061D). The native screens need a picture. */
+static bool pattern_ok(const os9_gfx_surface_t *s, const os9_gp_buf_t *p) {
+    if (p == NULL || !p->in_use || p->data == NULL || p->data_bytes == 0u) return false;
+    if (s->bpp <= 4u) return true;
+    return p->width != 0u && p->height != 0u && p->bpp != 0u && p->stride != 0u &&
            (uint32_t)p->stride * p->height <= p->data_bytes &&
            (uint32_t)p->width * p->bpp <= (uint32_t)p->stride * 8u;
 }
@@ -400,7 +403,7 @@ static inline void plot_unchecked(os9_gfx_surface_t *s, int32_t x, int32_t y,
 /* A pattern's origin is the window's, not the screen's. */
 static inline uint16_t pen_bits(const os9_gfx_surface_t *s, const os9_gfx_pen_t *pen,
                                 int32_t x, int32_t y) {
-    return pattern_ok(pen->pat)
+    return pattern_ok(s, pen->pat)
         ? pattern_bits(s, pen->pat, x - (int32_t)s->clip_x0, y - (int32_t)s->clip_y0)
         : color_mask_for_bpp(s->bpp);
 }
@@ -429,7 +432,7 @@ static void hline_clipped(os9_gfx_surface_t *s, int32_t x0, int32_t x1, int32_t 
 
     uint16_t mask  = color_mask_for_bpp(s->bpp);
     uint16_t cval  = pen->color & mask;
-    bool     pat   = pattern_ok(pen->pat);
+    bool     pat   = pattern_ok(s, pen->pat);
     bool     plain = !pat && pen->logic == OS9_LSET_NONE;
 
     if (plain && s->bpp == 8u) {
@@ -725,7 +728,7 @@ uint8_t os9_gfx_ffill(os9_gfx_surface_t *s, int32_t sx, int32_t sy, const os9_gf
     while (x <= f.right && ffill_is_seed(&f, x, sy)) x = ffill_step_right(&f, x, sy);
     int32_t  org1 = (x > f.right) ? f.right : ffill_step_left(&f, x, sy);
     unsigned passes = 32u;              /* over the first line (gr002A) */
-    bool     plain  = pen->logic == OS9_LSET_NONE && !pattern_ok(pen->pat);
+    bool     plain  = pen->logic == OS9_LSET_NONE && !pattern_ok(s, pen->pat);
     hline_clipped(s, org0, org1, sy, pen);
     ffill_push(&f, false, -1, sy, org0, org1);
     ffill_push(&f, false, 1, sy, org0, org1);
@@ -1267,12 +1270,10 @@ uint8_t os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
 
     os9_gp_buf_t *existing = os9_gp_find(mgr, group, buf_id);
     if (existing != NULL) {
-        /* Reallocate if existing buffer is smaller than requested. */
-        if (existing->data_bytes >= byte_len) {
-            if (out_buf != NULL) *out_buf = existing;
-            return OS9_E_OK;
-        }
-        gp_free_entry(mgr, existing, mem);
+        /* A buffer keeps its size: what does not fit is refused (grfdrv.asm L0B3F). */
+        if (existing->data_bytes < byte_len) return OS9_E_BUFSIZ;
+        if (out_buf != NULL) *out_buf = existing;
+        return OS9_E_OK;
     }
 
     unsigned idx = 0u;
@@ -1456,7 +1457,7 @@ uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
     int32_t  unit = (s->bpp < 8u) ? 8 / (int32_t)s->bpp : 1;
     int32_t  px = (x - (int32_t)s->clip_x0) & ~(unit - 1), py = y - (int32_t)s->clip_y0;
     for (int32_t i = 0; i < unit; i++) {
-        bits[i] = pattern_ok(pat) ? pattern_bits(s, pat, px + i, py) : mask;
+        bits[i] = pattern_ok(s, pat) ? pattern_bits(s, pat, px + i, py) : mask;
     }
 
     for (uint16_t ry = 0; ry < b->height; ry++) {

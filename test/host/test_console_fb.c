@@ -19,7 +19,8 @@ static void put_os9_str(os9_console_fb_t *fb, const char *s) {
 }
 
 /* Each font's own drawings of the international characters, which are the GIME's 0-31:
- * all there, all different, and with the column between characters kept clear. */
+ * all there, inside the font's width, and different from each other and from every
+ * character from $20 to $7F. */
 static int test_international(void) {
     static const os9_font_t *const k_fonts[] = { &os9_font_4x10, &os9_font_5x10, &os9_font_6x10,
                                                  &os9_font_8x10 };
@@ -30,7 +31,8 @@ static int test_international(void) {
             uint8_t        ink = 0u;
             for (unsigned y = 0; y < font->height; y++) ink |= g[y];
             CHECK(ink != 0u && (ink >> font->width) == 0u, "%ux10 $%02X", font->width, a);
-            for (unsigned b = 0; b < a; b++) {
+            for (unsigned b = 0; b < 0x80u; b++) {
+                if (b >= a && b < 0x20u) continue;
                 CHECK(memcmp(g, &font->glyphs[b * font->height], font->height) != 0,
                       "%ux10 $%02X is as $%02X", font->width, a, b);
             }

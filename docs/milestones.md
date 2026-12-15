@@ -4,6 +4,52 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## What the window driver draws, and NitrOS-9 does
+
+2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+The rest of the review of the window driver, which `Get/Put buffers, and what the two cores
+share` began. Each was seen to fail before it was put right, except the last two, which
+were found by reading:
+
+- **`Ü` was drawn as `U`** in the 64- and 53-column fonts, and `Ö` was hard to tell from
+  `O`. They are drawn wider than `ü` and `ö`, with a row between the dots and the letter.
+  The test now also holds each of the 32 apart from every character from `$20` to `$7F`.
+- **Some changes were not drawn:** the pointer, when its picture was killed or loaded
+  again; the border, when set from another window on the same screen; and the border
+  above and below 24 rows of text, when the palette changed.
+- **A `DefGPB` buffer as a pattern drew solid colour.** GrfDrv takes the bytes of any
+  buffer. The case `gpdef` records it, filling the buffer through `SS.MpGPB`, which
+  `gfx_replay` can now do. It also records `DefGPB` of a buffer that is there already
+  (`E$BadBuf`, where pico-os9 gave none) and a `GPLoad` too big for one (`E$BufSiz`, where
+  pico-os9 made it bigger).
+- **A 25-row window on a 24-row graphics screen** was cut to 24. NitrOS-9 refuses it with
+  `E$ICoord`, recorded as `tall25`.
+- **A text window drawn from its copy, by sub-pixel,** took the colours of now, not of the
+  copy.
+- **A one-row window on the last row** was left under the status bar when it came on, and
+  could not be used. It goes up one row, as overlays already did.
+- **The oracle did not compare `A` and `B` from `SS.FBRgs`,** the colours it gives. It does
+  now.
+- **The copy of a text window took its cursor after its rows,** so a scroll in between
+  could put the cursor a row out for one redraw. It is taken first.
+- **The card's share of a redraw** was counted afresh for each run of rows. Rows of text
+  apart from each other gave it no turn, and bands of graphics apart from each other up to
+  15 ms each. It is counted over the whole redraw. A disk image whose map the card could
+  not read is no longer mounted, as every read of it would have failed.
+
+Left as it is: a `GPLoad` into a bigger buffer keeps the bigger size, as in GrfDrv, and so
+a 128-character font loaded over a 224-character one is still taken for one of 224. An
+overlay may run off the edge of a graphics screen, as in CoWin.
+
+`tools/test.sh --strict` and `--sanitize` pass, 25 of 25, and 85 recorded cases match.
+Fourteen planted bugs each failed a test.
+
+On the PicoCalc at `45e0f20` it booted in 1,105 ms with a clean log. In both fonts, `Ö`
+(`$DA`) and `Ü` (`$AA`) were plain to tell from `O` and `U`. gshell's pointer, menus and
+overlays worked, and programs' windows went away when they ended. Disk images and `/sd`
+mounted and read.
+
 ## Windows that nothing uses any more
 
 2026-12-14, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
