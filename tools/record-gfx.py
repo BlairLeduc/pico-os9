@@ -738,6 +738,23 @@ def cases():
     c.w(CLS, esc(0x3F, 1), esc(0x3D, 1), b'\x1f\x22', *short(every), b'\x1f\x23', *short(every[::-1]))
     c.w(esc(0x3F, 0), esc(0x3D, 0), esc(0x3A, 0xC8, 1), esc(0x2A, 9, 1))
     c.dump()
+    # Which Get/Put buffers a program may name: the errors, and what is left after them.
+    c = new('gpbufs', 6, fore=2, back=0)
+    c.w(NOSCALE, at(0, 0), bar(15, 7), esc(0x29, 7, 1, w16(64)), esc(0x29, 7, 2, w16(64)))
+    for grp, buf in ((0, 1), (0, 0), (0xFF, 1), (0xFF, 0), (7, 0), (9, 1)):
+        if grp != 9:
+            c.w(esc(0x29, grp, buf, w16(16)))
+            c.w(esc(0x2C, grp, buf, w16(0, 0, 8, 2)))
+            c.w(esc(0x2B, grp, buf, 6, w16(8, 1, 2)), b'\x00\x00')
+        c.w(esc(0x2D, grp, buf, w16(40, 40)))
+        if grp != 0 or buf != 0:
+            c.w(esc(0x2E, grp, buf))
+            c.w(esc(0x2E, 0, 0))
+        if grp != 7:
+            c.w(esc(0x2A, grp, buf))
+    for buf in (1, 1, 0, 0):
+        c.w(esc(0x2A, 7, buf))
+    c.dump()
     for c in out:
         c.use(0)
         c.w(b'\x1b\x24')                        # DWEnd

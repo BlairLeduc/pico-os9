@@ -44,7 +44,8 @@ static inline uint8_t current_attr(const os9_console_fb_t *fb) {
 
 static inline void mark_row(os9_console_fb_t *fb, uint8_t row) {
     if (row < OS9_TEXT_MAX_ROWS) {
-        fb->scr->dirty_rows |= (1u << row);
+        /* Core 1 may be taking them: what was written is there before its bit is. */
+        (void)__atomic_fetch_or(&fb->scr->dirty_rows, 1u << row, __ATOMIC_RELEASE);
     }
 }
 

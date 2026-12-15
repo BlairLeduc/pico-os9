@@ -3,15 +3,19 @@
  * graphics, Get/Put buffers, native 320x320 16c/256c/RGB565 modes,
  * real wcreate, and concurrent shells (design.md §6.1, §7 M6, §8 #9).
  */
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "os9_gfx.h"
 #include "os9_io.h"
 #include "os9_kernel.h"
 #include "os9_keymap.h"
 #include "os9_win.h"
+#include "lock_check.h"
 #include "test_util.h"
 
 /* ---- Helpers ---------------------------------------------------------- */
@@ -395,6 +399,7 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     os9_io_attach_kernel(io, k);
 
     os9_win_mgr_init(wm, &k->mem, k, OS9_STY_PC_53X32);
+    lock_check_start(wm);
     CHECK(os9_io_register_win_mgr(io, wm), "register window manager");
 
     mem_img_t mimg = { img_data, (uint32_t)(img_len / OS9_SECTOR_SIZE) };
@@ -520,6 +525,7 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
 
     os9_rbf_unmount(vol);
     free(vol);
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
     free(wm);
     free(io);
     free(k);
@@ -537,6 +543,7 @@ static int test_ascrn_montr_joy_unit(void) {
     os9_win_mgr_t *wm = calloc(1, sizeof(*wm));
     CHECK(ram != NULL && wm != NULL, "alloc ascrn test buffers");
     os9_win_mgr_init(wm, &mem, NULL, OS9_STY_PC_64X32);
+    lock_check_start(wm);
 
     os9_win_t *w0 = os9_win_get(wm, 0u);
     os9_win_t *w1 = os9_win_get(wm, 1u);
@@ -971,6 +978,7 @@ static int test_ascrn_montr_joy_unit(void) {
 
     free(p2);
     free(p1);
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
     free(wm);
     free(ram);
     return 0;
@@ -1239,6 +1247,7 @@ static int test_shared_screens(void) {
 
     os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
     os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
     uint16_t   free0 = k.mem.free_blocks;
     os9_win_t *t = os9_win_get(&wm, 0u), *a = os9_win_get(&wm, 1u), *b = os9_win_get(&wm, 2u);
 
@@ -1325,6 +1334,7 @@ static int test_shared_screens(void) {
     win_send(t, k_end, 2u);
     CHECK(t->defined && t->scr != a->scr && t->scr->refs == 1u && t->win_w == 53u &&
           a->scr->text.ch[0][0] == 't', "and then does not");
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
     return 0;
 }
 
@@ -1341,6 +1351,7 @@ static int test_pointer(void) {
 
     os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
     os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
     os9_win_t  *w = os9_win_get(&wm, 1u), *o = os9_win_get(&wm, 2u);
     os9_proc_t *p = &k.procs[1];
 
@@ -1459,6 +1470,7 @@ static int test_pointer(void) {
                                    0x1B, 0x39, 0xCA, 1, 0x1B, 0x4E, 0, 100, 0, 20 }, 24u);
     os9_win_render_panel_scanline(&wm, NULL, 20u, line);
     CHECK(o->sty == 22u && line[100] == (uint16_t)~line[99] && line[101] == line[99], "RGB565");
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
     return 0;
 }
 
@@ -1470,6 +1482,7 @@ static int test_keyboard_mouse(void) {
     static const uint8_t k_gfx[] = { 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 };
     os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
     os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
     os9_win_t  *w = os9_win_get(&wm, 1u);
     os9_proc_t *p = &k.procs[1];
     bool        is_text, full, status;
@@ -1552,6 +1565,7 @@ static int test_keyboard_mouse(void) {
     CHECK(!os9_win_mouse_is_enabled(&wm) && wm.mouse.btn_a == 0u && wm.mouse.btn_b == 0u, "off");
     (void)os9_win_select(&wm, 1u);
     CHECK(os9_win_mouse_is_enabled(&wm), "not in /w1");
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
     return 0;
 }
 
@@ -1631,6 +1645,7 @@ static int test_gfx_cursor(void) {
 
     os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
     os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
     os9_win_t *w = os9_win_get(&wm, 1u), *o = os9_win_get(&wm, 2u);
     win_send(w, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 }, 12u);
     const uint16_t *pal = w->scr->text.palette;
@@ -1709,6 +1724,7 @@ static int test_gfx_cursor(void) {
         CHECK(line[7] == pal[0] && line[8] == pal[(y < 10u) ? 2 : 0] &&
               line[15] == pal[(y < 10u) ? 2 : 0] && line[16] == pal[0], "line %u in text", y);
     }
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
     return 0;
 }
 
@@ -1916,6 +1932,233 @@ static int test_freeze(void) {
     return 0;
 }
 
+/* ---- Get/Put buffers: which a program may use, and for how long ------- */
+
+static int test_gp_rules(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
+    os9_win_t *t = os9_win_get(&wm, 0u), *g = os9_win_get(&wm, 1u);
+    win_send(g, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21 }, 12u);
+    win_send(g, (const uint8_t[]){ 0x1B, 0x29, 20, 1, 0, 64, 0x1B, 0x29, 20, 2, 0, 64 }, 12u);
+
+    /* An overlay's saved text is in group $FF. No command reaches that (test_gfx_oracle's
+     * gpbufs has NitrOS-9's errors), so nothing can put a smaller buffer there for OWEnd to read past the end of. */
+    win_send(t, (const uint8_t *)"under", 5u);
+    win_send(t, (const uint8_t[]){ 0x1B, 0x22, 1, 0, 0, 20, 5, 15, 0, 'o', 'v' }, 11u);
+    const os9_win_overlay_t *ov = &t->overlays[0];
+    CHECK(os9_gp_find(&wm.gp, ov->save_grp, ov->save_buf) != NULL, "what is under it is saved");
+    const uint8_t own = ov->save_buf;
+    static const uint8_t k_grps[] = { 0u, 0xFFu };
+    for (unsigned i = 0; i < sizeof(k_grps); i++) {
+        const uint8_t grp = k_grps[i];
+        CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x29, grp, own, 0, 1 }, 6u) == OS9_E_BADBUF,
+              "DefGPB in group %u", grp);
+        CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2A, grp, own }, 4u) == OS9_E_BADBUF &&
+              send_err(g, (const uint8_t[]){ 0x1B, 0x2A, grp, 0 }, 4u) == OS9_E_BADBUF,
+              "KillBuf in group %u", grp);
+        CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2B, grp, own, 5, 0, 255, 0, 1, 0, 32 }, 11u) ==
+              OS9_E_BADBUF, "GPLoad in group %u", grp);
+        CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2C, grp, own, 0, 0, 0, 0, 0, 8, 0, 1 }, 12u) ==
+              OS9_E_BADBUF, "GetBlk in group %u", grp);
+        CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2D, grp, own, 0, 0, 0, 0 }, 8u) == OS9_E_BADBUF,
+              "PutBlk in group %u", grp);
+        CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2E, grp, own }, 4u) ==
+              (grp == 0u ? OS9_E_OK : OS9_E_BADBUF), "PSet in group %u", grp);
+        os9_proc_t *q = &k.procs[1];
+        q->vm.cpu.x = (uint16_t)((unsigned)grp << 8 | own);
+        q->vm.cpu.y = 1u;
+        CHECK(os9_win_setstt(g, q, OS9_SS_MPGPB, &k) == OS9_E_BADBUF, "SS.MpGPB in group %u", grp);
+    }
+    win_send(g, (const uint8_t[]){ 0x1B, 0x39, 20, 1, 0x1B, 0x39, 0xFF, own }, 8u);
+    CHECK(g->gc_grp == 20u, "GCSet in group $FF");
+    win_send(g, (const uint8_t[]){ 0x1B, 0x39, 0, 0 }, 4u);
+    win_send(t, (const uint8_t[]){ 0x1B, 0x23 }, 2u);
+    CHECK(memcmp(t->scr->text.ch[0], "under", 5u) == 0, "OWEnd puts it back");
+    /* $FE and $FD are a program's, as any other. */
+    win_send(g, (const uint8_t[]){ 0x1B, 0x29, 0xFE, 1, 0, 1, 0x1B, 0x29, 0xFD, 1, 0, 1,
+                                   0x1B, 0x2A, 0xFE, 0, 0x1B, 0x2A, 0xFD, 1 }, 20u);
+
+    /* KillBuf: a buffer, or a group for buffer 0, and an error if there was none. */
+    CHECK(os9_gp_find(&wm.gp, 20u, 1u) != NULL && os9_gp_find(&wm.gp, 20u, 2u) != NULL,
+          "killing group 0 kills nothing");
+    CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2A, 20, 9 }, 4u) == OS9_E_BADBUF, "no such buffer");
+    CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2A, 20, 0 }, 4u) == OS9_E_OK &&
+          os9_gp_find(&wm.gp, 20u, 1u) == NULL && os9_gp_find(&wm.gp, 20u, 2u) == NULL, "a group");
+    CHECK(send_err(g, (const uint8_t[]){ 0x1B, 0x2A, 20, 0 }, 4u) == OS9_E_BADBUF, "gone already");
+
+    /* A buffer killed in the middle of its GPLoad: the rest is for no other, though
+     * the next has its place, and is not text either. */
+    win_send(g, (const uint8_t[]){ 0x1B, 0x2B, 20, 1, 6, 0, 16, 0, 4, 0, 16, 1, 2, 3, 4 }, 15u);
+    win_send(t, (const uint8_t[]){ 0x1B, 0x2A, 20, 1, 0x1B, 0x29, 21, 1, 0, 16 }, 10u);
+    const os9_gp_buf_t *b = os9_gp_find(&wm.gp, 21u, 1u);
+    CHECK(b != NULL && b == g->gpload_buf, "the next one has its place");
+    for (unsigned i = 0; i < 12u; i++) win_send(g, (const uint8_t[]){ 0xEE }, 1u);
+    unsigned wrong = 0u;
+    for (unsigned i = 0; b != NULL && i < 16u; i++) wrong += b->data[i] != 0u;
+    CHECK(wrong == 0u, "%u bytes of another buffer overwritten", wrong);
+    CHECK(g->gfx_px == 0u && g->esc_state == 0u, "the load ends where it should");
+    win_send(t, (const uint8_t[]){ 0x1B, 0x2A, 21, 1 }, 4u);
+
+    /* A buffer killed while a process has it mapped: its block is nobody else's until
+     * the process goes, and is free then. Mapping twice, or unmapping, counts right. */
+    const uint16_t free0 = k.mem.free_blocks;
+    os9_proc_t *p = &k.procs[0];
+    memset(p, 0, sizeof(*p));
+    os9_vm_init(&p->vm, OS9_VM_CPU_6309_NAT);
+    p->pid   = 1u;
+    p->state = OS9_PROC_READY;
+    for (unsigned round = 0; round < 2u; round++) {
+        win_send(t, (const uint8_t[]){ 0x1B, 0x29, 22, 1, 0x40, 0 }, 6u); /* two blocks */
+        for (unsigned n = 0; n < 2u; n++) {
+            p->vm.cpu.x = 0x1601u;
+            p->vm.cpu.y = 1u;
+            CHECK(os9_win_setstt(t, p, OS9_SS_MPGPB, &k) == OS9_E_OK, "map it");
+        }
+        if (round == 0u) {
+            p->vm.cpu.x = 0x1601u;
+            p->vm.cpu.y = 0u;
+            CHECK(os9_win_setstt(t, p, OS9_SS_MPGPB, &k) == OS9_E_OK && p->held_slots == 0u, "unmap it");
+        }
+        const uint16_t at = p->vm.cpu.x, held = k.mem.free_blocks;
+        win_send(t, (const uint8_t[]){ 0x1B, 0x2A, 22, 1 }, 4u);
+        if (round == 0u) {
+            CHECK(k.mem.free_blocks == free0, "unmapped, then killed: free");
+            continue;
+        }
+        CHECK(k.mem.free_blocks == held, "killed while mapped: not free");
+        const uint16_t other = os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, true);
+        CHECK(os9_vm_write8(&p->vm, at, 0xA5u) && *os9_mem_ptr(&k.mem, other) == 0u,
+              "the process writes to another's memory");
+        os9_mem_release(&k.mem, other);
+    }
+    CHECK(os9_kernel_send_signal(&k, 1u, OS9_S_KILL) == OS9_E_OK, "kill the process");
+    for (unsigned i = 0; i < 4u; i++) (void)os9_kernel_step(&k, 1000u);
+    CHECK(k.mem.free_blocks == free0 && p->held_slots == 0u, "%u blocks free, not %u",
+          k.mem.free_blocks, free0);
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
+    return 0;
+}
+
+/* A pointer's picture may be far wider than the screen, and lines are drawn with the lock
+ * held: one is to cost no more than the pixels on it. */
+static int test_wide_pointer(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static const uint8_t k_hdr[] = { 0x1B, 0x2B, 20, 1, 5, 0xFF, 0xFF, 0, 1, 0x20, 0 };
+    static uint8_t       wide[OS9_WIDE_W], plain[OS9_WIDE_W];
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    os9_win_t *w = os9_win_get(&wm, 1u);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x20, 5, 0, 0, 80, 24, 1, 0, 0, 0x1B, 0x21 }, 12u);
+    win_send(w, k_hdr, sizeof(k_hdr));
+    for (unsigned i = 0; i < 0x2000u; i++) win_send(w, (const uint8_t[]){ 0xFF }, 1u);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x39, 20, 1, 0x1B, 0x4E, 0, 100, 0, 3 }, 10u);
+    os9_gfx_pointer_t ptr;
+    CHECK(os9_win_pointer(&wm, &ptr) && ptr.pic.width == 0xFFFFu, "a picture 65535 wide");
+
+    const uint16_t y0 = w->gfx.y_offset;
+    CHECK(os9_gfx_wide_line(&w->gfx, NULL, NULL, (uint16_t)(y0 + 3u), plain) &&
+          os9_gfx_wide_line(&w->gfx, NULL, &ptr, (uint16_t)(y0 + 3u), wide), "a line");
+    unsigned wrong = 0u;
+    for (unsigned x = 0; x < OS9_WIDE_W; x++) wrong += wide[x] != (plain[x] ^ (x >= 100u));
+    CHECK(wrong == 0u, "the pointer's own line: %u pixels wrong", wrong);
+
+    /* On any other line it costs nothing. The best of several, as others use the CPU. */
+    clock_t took[2] = { 0, 0 };
+    for (unsigned n = 0; n < 20u; n++) {
+        clock_t from = clock();
+        for (unsigned i = 0; i < 2000u; i++) {
+            (void)os9_gfx_wide_line(&w->gfx, NULL, (n & 1u) ? &ptr : NULL, (uint16_t)(y0 + 10u), wide);
+        }
+        clock_t t = clock() - from;
+        if (n < 2u || t < took[n & 1u]) took[n & 1u] = t;
+    }
+    CHECK(took[1] < 2 * took[0], "a line off the pointer takes %ld, not %ld", (long)took[1],
+          (long)took[0]);
+    return 0;
+}
+
+/* ---- Two cores -------------------------------------------------------- */
+
+#define RACE_TIMES 20000u
+
+static os9_win_mgr_t s_race;
+static uint32_t      s_race_seen[32]; /* how often the display took each row or band */
+static uint32_t      s_race_passes;
+static bool          s_race_stop;
+
+/* Core 1: take what is to be drawn, for ever. */
+static void *race_display(void *arg) {
+    (void)arg;
+    while (!__atomic_load_n(&s_race_stop, __ATOMIC_ACQUIRE)) {
+        bool text, full, st;
+        uint32_t mask = os9_win_consume_dirty(&s_race, &text, &full, &st);
+        for (unsigned i = 0; i < 32u; i++) {
+            if ((mask >> i) & 1u) (void)__atomic_fetch_add(&s_race_seen[i], 1u, __ATOMIC_RELEASE);
+        }
+        (void)__atomic_fetch_add(&s_race_passes, 1u, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+/* Core 0: put something in each place in turn, and wait for it to be taken. If it has not
+ * been in three passes, it never will be. Returns how many were lost. */
+static unsigned race_draw(os9_win_t *w) {
+    unsigned lost = 0u;
+    for (unsigned n = 0; n < RACE_TIMES; n++) {
+        const uint8_t row = (uint8_t)(n % 24u), y = (uint8_t)(row * 8u);
+        unsigned bit = row;
+        if (w->is_gfx) bit = (w->gfx.y_offset + y) / 16u;
+        else           win_send(w, (const uint8_t[]){ 2, 0x20, (uint8_t)(0x20u + row) }, 3u);
+        uint32_t *seen = &s_race_seen[bit];
+        uint32_t  pass = __atomic_load_n(&s_race_passes, __ATOMIC_ACQUIRE);
+        while (__atomic_load_n(&s_race_passes, __ATOMIC_ACQUIRE) - pass < 2u) sched_yield();
+        for (volatile unsigned spin = n % 301u; spin != 0u; spin--) {} /* not in step */
+
+        const uint32_t was = __atomic_load_n(seen, __ATOMIC_ACQUIRE);
+        if (w->is_gfx) win_send(w, (const uint8_t[]){ 0x1B, 0x42, 0, 9, 0, y }, 6u); /* Point */
+        else           win_send(w, (const uint8_t *)"x", 1u);
+        pass = __atomic_load_n(&s_race_passes, __ATOMIC_ACQUIRE);
+        bool late = false;
+        while (__atomic_load_n(seen, __ATOMIC_ACQUIRE) == was && !late) {
+            sched_yield();
+            late = __atomic_load_n(&s_race_passes, __ATOMIC_ACQUIRE) - pass >= 3u;
+        }
+        lost += __atomic_load_n(seen, __ATOMIC_ACQUIRE) == was;
+    }
+    return lost;
+}
+
+static void race_lock(void *ctx)   { (void)pthread_mutex_lock(ctx); }
+static void race_unlock(void *ctx) { (void)pthread_mutex_unlock(ctx); }
+
+/* Whatever is put on a window is drawn, whenever the display takes what there is to draw. */
+static int test_two_cores(void) {
+    static uint8_t         ram[64u * OS9_BLOCK_SIZE];
+    static os9_mem_t       mem;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_t              display;
+    os9_mem_init(&mem, ram, 64u);
+    os9_win_mgr_init(&s_race, &mem, NULL, OS9_STY_PC_53X32);
+    os9_win_mgr_set_lock(&s_race, race_lock, race_unlock, &lock);
+    os9_win_t *t = os9_win_get(&s_race, 0u), *g = os9_win_get(&s_race, 1u);
+    win_send(t, (const uint8_t[]){ 5, 0x20 }, 2u);
+    CHECK(pthread_create(&display, NULL, race_display, NULL) == 0, "start the display");
+    unsigned lost_t = race_draw(t);
+    win_send(g, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 2, 1, 3, 0x1B, 0x21, 5, 0x20 }, 14u);
+    unsigned lost_g = race_draw(g);
+    __atomic_store_n(&s_race_stop, true, __ATOMIC_RELEASE);
+    (void)pthread_join(display, NULL);
+    CHECK(lost_t == 0u, "%u of %u rows of text never drawn", lost_t, RACE_TIMES);
+    CHECK(lost_g == 0u, "%u of %u bands of graphics never drawn", lost_g, RACE_TIMES);
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -1928,6 +2171,9 @@ int main(void) {
     if (test_gfx_cursor() != 0) return 1;
     if (test_subpixel() != 0) return 1;
     if (test_freeze() != 0) return 1;
+    if (test_gp_rules() != 0) return 1;
+    if (test_wide_pointer() != 0) return 1;
+    if (test_two_cores() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);

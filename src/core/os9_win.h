@@ -161,6 +161,7 @@ typedef struct {
 
     /* Active GPLoad binary stream state. */
     os9_gp_buf_t       *gpload_buf;
+    uint32_t            gpload_serial; /* gone from gpload_buf if it is killed */
     uint32_t            gpload_rem;
     uint32_t            gpload_pos;
 

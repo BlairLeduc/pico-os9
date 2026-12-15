@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "fm_rbf.h"
+#include "lock_check.h"
 #include "os9_gfx.h"
 #include "os9_kernel.h"
 #include "os9_win.h"
@@ -88,6 +89,7 @@ static const struct {
     { "gcursor-tmove", NULL },
     { "gcursor-ov", NULL },
     { "gcursor-win", NULL },
+    { "gpbufs", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
@@ -285,6 +287,7 @@ static int replay(const char *name, bool say) {
 
     os9_kernel_init(&k, ram, 128u, OS9_VM_CPU_6309_NAT);
     os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
     memset(&proc, 0, sizeof(proc));
     if (load_buffers(os9_win_get(&wm, 7u)) != 0) return -1;
 
@@ -381,6 +384,10 @@ static int replay(const char *name, bool say) {
                         name, writes, err, want_err);
             }
         }
+    }
+    if (lock_check_end() != 0u) {
+        fprintf(stderr, "  %s: the lock was not held as it has to be\n", name);
+        return -1;
     }
     if (dumps == 0u) {
         fprintf(stderr, "%s: nothing to compare\n", path);

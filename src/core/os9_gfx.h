@@ -71,6 +71,7 @@ typedef struct {
     uint16_t num_blks;
     uint16_t blk_off;         /* data's offset in first_blk                */
     uint8_t *data;
+    uint32_t serial;          /* no other buffer has had it: 0 for none    */
 } os9_gp_buf_t;
 
 /* ---- Graphics Surface (backed by os9_mem OS9_BLK_VID_RAM) ------------- */
@@ -228,7 +229,11 @@ void os9_gfx_render_ascrn_scanline(uint8_t ascrn_type,
 typedef struct {
     os9_gp_buf_t bufs[OS9_MAX_GP_BUFS];
     uint16_t     top;         /* no entry at or above this is in use       */
+    uint32_t     serial;      /* the last one given out                    */
 } os9_gp_mgr_t;
+
+/* Core 1 finds the pointer and the fonts in here, so a window's calls to whatever
+ * changes it are made with the manager's lock held. */
 
 /* Can the buffer's pixels be read: has it all that its size says? */
 bool          os9_gp_has_picture(const os9_gp_buf_t *b);
@@ -237,14 +242,19 @@ os9_gp_buf_t *os9_gp_find(os9_gp_mgr_t *mgr, uint8_t group, uint8_t buf_id);
 uint8_t       os9_gp_def(os9_gp_mgr_t *mgr, os9_mem_t *mem,
                          uint8_t group, uint8_t buf_id, uint32_t byte_len,
                          os9_gp_buf_t **out_buf);
-void          os9_gp_kill(os9_gp_mgr_t *mgr, os9_mem_t *mem,
+/* All of a group for `buf_id` 0; OS9_E_BADBUF if there was nothing to kill. */
+uint8_t       os9_gp_kill(os9_gp_mgr_t *mgr, os9_mem_t *mem,
                           uint8_t group, uint8_t buf_id);
 void          os9_gp_kill_all(os9_gp_mgr_t *mgr, os9_mem_t *mem);
 
-uint8_t os9_gp_getblk(os9_gp_mgr_t *mgr, os9_mem_t *mem,
-                      const os9_gfx_surface_t *s,
-                      uint8_t group, uint8_t buf_id,
-                      int32_t x, int32_t y, uint16_t w, uint16_t h);
+/* GetBlk in two steps, as the second takes too long to keep Core 1 waiting: a
+ * buffer for `w` x `h` pixels of `s`, and then the pixels themselves. */
+uint8_t os9_gp_for_block(os9_gp_mgr_t *mgr, os9_mem_t *mem,
+                         const os9_gfx_surface_t *s,
+                         uint8_t group, uint8_t buf_id,
+                         uint16_t w, uint16_t h, os9_gp_buf_t **out_buf);
+void    os9_gp_copy_block(os9_gp_buf_t *b, const os9_gfx_surface_t *s,
+                          int32_t x, int32_t y);
 uint8_t os9_gp_putblk(os9_gp_mgr_t *mgr, os9_gfx_surface_t *s,
                       uint8_t group, uint8_t buf_id,
                       int32_t x, int32_t y, const os9_gp_buf_t *pat, uint8_t logic);

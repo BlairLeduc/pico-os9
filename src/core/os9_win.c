@@ -34,6 +34,29 @@ static inline void mgr_unlock(os9_win_mgr_t *mgr) {
     }
 }
 
+/* ---- Get/Put Buffers -------------------------------------------------- */
+
+/* What is under overlays and the pull-down menu is kept in NitrOS-9's own group
+ * for that, which no program may name (cowin.asm). Nor may it name group or buffer
+ * 0, but nothing can have those. */
+#define GRP_OWN      0xFFu
+#define GRP_OWN_MENU 0xFEu /* its buffer for the menu; overlays have 1..32 */
+
+/* The buffer a program names, or NULL. */
+static os9_gp_buf_t *gp_named(const os9_win_mgr_t *mgr, uint8_t grp, uint8_t buf) {
+    return (grp != GRP_OWN) ? os9_gp_find((os9_gp_mgr_t *)&mgr->gp, grp, buf) : NULL;
+}
+
+static uint8_t get_block(os9_win_t *w, uint8_t grp, uint8_t buf,
+                         int32_t x, int32_t y, uint16_t ww, uint16_t hh) {
+    os9_gp_buf_t *b = NULL;
+    mgr_lock(w->mgr);
+    uint8_t err = os9_gp_for_block(&w->mgr->gp, w->mgr->mem, &w->gfx, grp, buf, ww, hh, &b);
+    mgr_unlock(w->mgr);
+    if (err == OS9_E_OK) os9_gp_copy_block(b, &w->gfx, x, y);
+    return err;
+}
+
 /* ---- Native High-Contrast Default Text Palette ------------------------ */
 
 static const uint16_t k_native_pal16[16] = {
@@ -327,6 +350,7 @@ static void redraw_pointer(os9_win_mgr_t *mgr) {
     }
 }
 
+/* This and the next two change what Core 1 reads: call them with the lock held. */
 static void show_pointer(os9_win_t *w, uint8_t grp, uint8_t buf) {
     redraw_pointer(w->mgr);
     w->gc_grp = grp;
@@ -630,7 +654,7 @@ static uint8_t apply_cwarea(os9_win_t *w, uint8_t x, uint8_t y, uint8_t ww, uint
 
 /* Find a user-loaded 6x8/8x8 font GP buffer (grfdrv.asm L064A). */
 static const os9_gp_buf_t *gfx_find_font(const os9_win_mgr_t *mgr, uint8_t grp, uint8_t buf) {
-    const os9_gp_buf_t *b = os9_gp_find((os9_gp_mgr_t *)&mgr->gp, grp, buf);
+    const os9_gp_buf_t *b = gp_named(mgr, grp, buf);
     if (b == NULL || b->data == NULL || b->bpp != 1u || b->stride != 1u ||
         (b->width != 6u && b->width != 8u)) {
         return NULL;
@@ -1015,26 +1039,28 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     memcpy(ov->mv_menus, w->mv_menus, sizeof(w->mv_menus));
 
     if (ov->saved) {
-        /* What is underneath goes in a buffer of the internal group 0xFE. Without
-         * room for it there is no overlay (grfdrv.asm L046A). */
+        /* Without room for what is underneath there is no overlay (L046A). */
         uint8_t err;
-        ov->save_grp = 0xFEu;
+        ov->save_grp = GRP_OWN;
         ov->save_buf = (uint8_t)(w->win_id * OS9_MAX_OVERLAYS + w->overlay_depth + 1u);
         if (w->is_gfx) {
             const os9_sty_info_t *info = os9_sty_lookup(w->sty);
             uint8_t cw = info ? info->cell_w : 8u;
             uint8_t ch = info ? info->cell_h : 8u;
-            err = os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
-                                ov->save_grp, ov->save_buf,
-                                (int32_t)cpx * cw, (int32_t)cpy * ch,
-                                (uint16_t)(szx * cw), (uint16_t)(szy * ch));
+            err = get_block(w, ov->save_grp, ov->save_buf,
+                            (int32_t)cpx * cw, (int32_t)cpy * ch,
+                            (uint16_t)(szx * cw), (uint16_t)(szy * ch));
         } else {
             os9_gp_buf_t *b = NULL;
+            mgr_lock(w->mgr);
             err = os9_gp_def(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf,
                              os9_cfb_rect_bytes(szx, szy), &b);
             if (err == OS9_E_OK) {
                 b->width  = szx;
                 b->height = szy;
+            }
+            mgr_unlock(w->mgr);
+            if (err == OS9_E_OK) {
                 os9_cfb_save_rect(&w->text, cpx, cpy, szx, szy, b->data);
             }
         }
@@ -1043,6 +1069,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
         }
     }
 
+    mgr_lock(w->mgr);
     w->overlay_depth++;
     w->win_x        = cpx;
     w->win_y        = cpy;
@@ -1066,10 +1093,9 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     }
 
     uint8_t err = apply_cwarea(w, cpx, cpy, szx, szy);
-    if (err != OS9_E_OK) {
-        w->overlay_depth--;
-        return err;
-    }
+    if (err != OS9_E_OK) w->overlay_depth--;
+    mgr_unlock(w->mgr);
+    if (err != OS9_E_OK) return err;
     /* The overlay is only cleared when its save switch is on (L046A). */
     if (save_sw != 0u) {
         if (w->is_gfx) {
@@ -1094,15 +1120,14 @@ static uint8_t exec_owend(os9_win_t *w) {
         uint8_t ch = info ? info->cell_h : 8u;
         uint16_t rx = (uint16_t)(ov->ov_x * cw);
         uint16_t ry = (uint16_t)(ov->ov_y * ch);
-        /* Expand clip to full surface so the entire saved overlay restores cleanly. */
-        w->gfx.clip_x0 = 0u;
-        w->gfx.clip_y0 = 0u;
-        w->gfx.clip_x1 = w->gfx.width;
-        w->gfx.clip_y1 = w->gfx.height;
-        (void)os9_gp_putblk(&w->mgr->gp, &w->gfx,
+        /* Through the whole surface, so that all of it goes back. */
+        os9_gfx_surface_t whole = w->gfx;
+        whole.dirty_bands = 0u;
+        os9_gfx_surface_set_clip(&whole, 0u, 0u, whole.width, whole.height);
+        (void)os9_gp_putblk(&w->mgr->gp, &whole,
                             ov->save_grp, ov->save_buf,
                             (int32_t)rx, (int32_t)ry, NULL, OS9_LSET_NONE);
-        os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
+        os9_gfx_surface_mark_rows(&w->gfx, ry, (int32_t)ry + w->win_h * ch - 1);
     }
     if (ov->saved && !w->is_gfx) {
         const os9_gp_buf_t *b = os9_gp_find(&w->mgr->gp, ov->save_grp, ov->save_buf);
@@ -1110,8 +1135,9 @@ static uint8_t exec_owend(os9_win_t *w) {
             os9_cfb_restore_rect(&w->text, ov->ov_x, ov->ov_y,
                                  (uint8_t)b->width, (uint8_t)b->height, b->data);
         }
-        os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
     }
+    mgr_lock(w->mgr);
+    if (ov->saved) (void)os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
     w->win_x        = ov->win_x;
     w->win_y        = ov->win_y;
     w->win_w        = ov->win_w;
@@ -1156,6 +1182,7 @@ static uint8_t exec_owend(os9_win_t *w) {
         os9_cfb_goto(&w->text, (uint8_t)ov->cx, ov->cy);
     }
     ov->active = false;
+    mgr_unlock(w->mgr);
     return OS9_E_OK;
 }
 
@@ -1187,7 +1214,10 @@ static uint8_t exec_cwarea(os9_win_t *w, uint8_t x, uint8_t y, uint8_t ww, uint8
         (unsigned)x + ww > w->win_w || (unsigned)y + hh > w->win_h) {
         return OS9_E_ICOORD;
     }
-    return apply_cwarea(w, (uint8_t)(w->win_x + x), (uint8_t)(w->win_y + y), ww, hh);
+    mgr_lock(w->mgr);
+    uint8_t err = apply_cwarea(w, (uint8_t)(w->win_x + x), (uint8_t)(w->win_y + y), ww, hh);
+    mgr_unlock(w->mgr);
+    return err;
 }
 
 static uint8_t exec_dwend(os9_win_t *w) {
@@ -1278,11 +1308,19 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
 
     case 0x29u: { /* DefGPB: grp, buf, len(2B BE) */
         uint16_t len = os9_be16(&a[2]);
-        return os9_gp_def(&w->mgr->gp, w->mgr->mem, a[0], a[1], len, NULL);
+        if (a[0] == GRP_OWN) return OS9_E_BADBUF;
+        mgr_lock(w->mgr);
+        uint8_t err = os9_gp_def(&w->mgr->gp, w->mgr->mem, a[0], a[1], len, NULL);
+        mgr_unlock(w->mgr);
+        return err;
     }
-    case 0x2Au: /* KillBuf: grp, buf */
-        os9_gp_kill(&w->mgr->gp, w->mgr->mem, a[0], a[1]);
-        return OS9_E_OK;
+    case 0x2Au: { /* KillBuf: grp, buf, or 0 for all of the group */
+        if (a[0] == GRP_OWN) return OS9_E_BADBUF;
+        mgr_lock(w->mgr);
+        uint8_t err = os9_gp_kill(&w->mgr->gp, w->mgr->mem, a[0], a[1]);
+        mgr_unlock(w->mgr);
+        return err; /* E$BadBuf if there was none (grfdrv.asm L0A3A) */
+    }
     case 0x2Bu: { /* GPLoad: grp, buf, STy, XSz(2), YSz(2), Len(2) + Len payload bytes */
         uint8_t  grp = a[0];
         uint8_t  bid = a[1];
@@ -1302,22 +1340,28 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         if (stride32 == 0u || stride32 > 0xFFFFu || need > (uint32_t)len) {
             return OS9_E_BUFSIZ;
         }
+        if (grp == GRP_OWN) return OS9_E_BADBUF;
         os9_gp_buf_t *b = NULL;
+        mgr_lock(w->mgr);
         uint8_t err = os9_gp_def(&w->mgr->gp, w->mgr->mem, grp, bid, len, &b);
+        if (err == OS9_E_OK) {
+            b->sty    = sty;
+            b->bpp    = info->bpp;
+            b->width  = xsz;
+            b->height = ysz;
+            b->stride = (uint16_t)stride32;
+        }
+        mgr_unlock(w->mgr);
         if (err != OS9_E_OK) {
             /* Match real GrfDrv: abort without arming payload drain (I$Write aborts on error). */
             return err;
         }
-        b->sty    = sty;
-        b->bpp    = info->bpp;
-        b->width  = xsz;
-        b->height = ysz;
-        b->stride = (uint16_t)stride32;
         if (len > 0u) {
-            w->gpload_buf = b;
-            w->gpload_pos = 0u;
-            w->gpload_rem = len;
-            w->esc_state  = WESC_GPLOAD_DAT;
+            w->gpload_buf    = b;
+            w->gpload_serial = b->serial;
+            w->gpload_pos    = 0u;
+            w->gpload_rem    = len;
+            w->esc_state     = WESC_GPLOAD_DAT;
         }
         return OS9_E_OK;
     }
@@ -1329,13 +1373,14 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
             !to_surf(w, be_s16(&a[6]) - 1, be_s16(&a[8]) - 1, &bx, &by)) {
             return OS9_E_ICOORD;
         }
-        return os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx, a[0], a[1], x, y,
-                             (uint16_t)(bx - (int32_t)w->gfx.clip_x0 + 1),
-                             (uint16_t)(by - (int32_t)w->gfx.clip_y0 + 1));
+        if (a[0] == GRP_OWN) return OS9_E_BADBUF;
+        return get_block(w, a[0], a[1], x, y,
+                         (uint16_t)(bx - (int32_t)w->gfx.clip_x0 + 1),
+                         (uint16_t)(by - (int32_t)w->gfx.clip_y0 + 1));
     }
     case 0x2Du: { /* PutBlk: grp, buf, X(2), Y(2) */
         if (!w->is_gfx) return OS9_E_IWDEF;
-        const os9_gp_buf_t *b = os9_gp_find(&w->mgr->gp, a[0], a[1]);
+        const os9_gp_buf_t *b = gp_named(w->mgr, a[0], a[1]);
         if (b == NULL) return OS9_E_BADBUF;
         int32_t x, y, bx, by;
         if (!to_surf(w, be_s16(&a[2]), be_s16(&a[4]), &x, &y) ||
@@ -1344,13 +1389,13 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         }
         return os9_gp_putblk(&w->mgr->gp, &w->gfx, a[0], a[1], x, y, pattern(w), w->logic);
     }
-    case 0x2Eu: /* PSet: grp, buf */
-        if (a[0] == 0u && a[1] == 0u) {
+    case 0x2Eu: /* PSet: grp, buf; group 0 is no pattern, whatever the buffer */
+        if (a[0] == 0u) {
             w->pat_grp = 0u;
             w->pat_buf = 0u;
             return OS9_E_OK;
         }
-        if (os9_gp_find(&w->mgr->gp, a[0], a[1]) == NULL) {
+        if (gp_named(w->mgr, a[0], a[1]) == NULL) {
             return OS9_E_BADBUF;
         }
         w->pat_grp = a[0];
@@ -1415,22 +1460,26 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
         w->dw_prot = (a[0] != 0u);
         return OS9_E_OK;
     case 0x39u: { /* GCSet: grp, buf; group 0 hides it */
-        if (a[0] != 0u && os9_gp_find(&w->mgr->gp, a[0], a[1]) == NULL) {
+        if (a[0] != 0u && gp_named(w->mgr, a[0], a[1]) == NULL) {
             return OS9_E_OK; /* it stays as it was: CoWin loses the error (L060C) */
         }
+        mgr_lock(w->mgr);
         show_pointer(w, a[0], (a[0] != 0u) ? a[1] : 0u);
         w->gc_own_grp = w->gc_grp;
         w->gc_own_buf = w->gc_buf;
+        mgr_unlock(w->mgr);
         return OS9_E_OK;
     }
     case 0x3Au: /* Font: grp, buf */
     {
         uint8_t old_w = gfx_font_width(w);
+        mgr_lock(w->mgr);
         w->font_grp = a[0];
         w->font_buf = a[1];
         if (w->is_gfx && gfx_font_width(w) != old_w) {
             w->gfx_px = 0u; /* grfdrv.asm L0662: CR when the cell width changes */
         }
+        mgr_unlock(w->mgr);
     }
         return OS9_E_OK;
     case 0x3Cu: /* TCharSw: on is transparent (grfdrv.asm ChkTChr) */
@@ -1466,7 +1515,9 @@ static uint8_t exec_1b_complete(os9_win_t *w, os9_proc_t *proc) {
     case 0x4Eu: /* PutGC */
         /* Only the window displayed moves it (grfdrv.asm L151B). */
         if (w->win_id == w->mgr->active_win) {
+            mgr_lock(w->mgr);
             move_pointer(w->mgr, os9_be16(&a[0]), os9_be16(&a[2]));
+            mgr_unlock(w->mgr);
         }
         return OS9_E_OK;
     case 0x4Fu: /* FFill */
@@ -1582,7 +1633,8 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
     /* Multi-byte streaming states. */
     switch (w->esc_state) {
     case WESC_GPLOAD_DAT:
-        if (w->gpload_buf != NULL && w->gpload_buf->data != NULL &&
+        /* The buffer may have been killed since, and its place be another's. */
+        if (w->gpload_buf != NULL && w->gpload_buf->serial == w->gpload_serial &&
             w->gpload_pos < w->gpload_buf->data_bytes) {
             w->gpload_buf->data[w->gpload_pos] = ch;
         }
@@ -1963,7 +2015,7 @@ static uint8_t handle_mpgpb(os9_win_t *w, os9_proc_t *proc) {
     uint8_t bid = (uint8_t)(proc->vm.cpu.x & 0xFFu);
     bool    do_map = (proc->vm.cpu.y != 0u);
 
-    os9_gp_buf_t *b = os9_gp_find(&w->mgr->gp, grp, bid);
+    os9_gp_buf_t *b = gp_named(w->mgr, grp, bid);
     if (b == NULL || b->num_blks == 0u || b->num_blks > OS9_DAT_SLOTS) {
         return OS9_E_BADBUF;
     }
@@ -2006,6 +2058,9 @@ static uint8_t handle_mpgpb(os9_win_t *w, os9_proc_t *proc) {
             uint16_t blk = (uint16_t)(b->first_blk + j);
             os9_vm_map_slot(&proc->vm, (unsigned)found + j, blk,
                             os9_mem_ptr(w->mgr->mem, blk), OS9_DAT_PROT_RW);
+            /* Still the process's if the buffer is killed, until it lets go. */
+            os9_mem_retain(w->mgr->mem, blk);
+            proc->held_slots |= (uint8_t)(1u << ((unsigned)found + j));
         }
         proc->vm.cpu.x = (uint16_t)((unsigned)found * OS9_BLOCK_SIZE + b->blk_off);
         proc->vm.cpu.y = (uint16_t)(b->data_bytes > 0xFFFFu ? 0xFFFFu : b->data_bytes);
@@ -2024,6 +2079,8 @@ static uint8_t handle_mpgpb(os9_win_t *w, os9_proc_t *proc) {
         if (match) {
             for (unsigned j = 0; j < b->num_blks; j++) {
                 os9_vm_unmap_slot(&proc->vm, s + j);
+                os9_mem_release(w->mgr->mem, (uint16_t)(b->first_blk + j));
+                proc->held_slots &= (uint8_t)~(1u << (s + j));
             }
             return OS9_E_OK;
         }
@@ -2644,7 +2701,9 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
     w->mv_bg        = w->bg_idx;
 
     /* Clear the full window in BColor, then draw the frame over it. */
+    mgr_lock(w->mgr);
     (void)apply_cwarea(w, w->win_x, w->win_y, w->win_w, w->win_h);
+    mgr_unlock(w->mgr);
     os9_gfx_surface_clear(&w->gfx, active_bg_color(w), true);
     if (wtype == OS9_WT_NBOX) {
         return OS9_E_OK;
@@ -2668,8 +2727,10 @@ static uint8_t handle_mv_wnset(os9_win_t *w, os9_proc_t *proc) {
 
     /* Leave a 1-cell margin on every side (cowin.asm L11F3); PBox keeps all. */
     if (wtype != OS9_WT_PBOX && w->win_w > 2u && w->win_h > 2u) {
+        mgr_lock(w->mgr);
         (void)apply_cwarea(w, (uint8_t)(w->win_x + 1u), (uint8_t)(w->win_y + 1u),
                            (uint8_t)(w->win_w - 2u), (uint8_t)(w->win_h - 2u));
+        mgr_unlock(w->mgr);
     }
     return OS9_E_OK;
 }
@@ -2752,7 +2813,7 @@ static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num,
         w->gfx.clip_y0 = 0u;
         w->gfx.clip_x1 = w->gfx.width;
         w->gfx.clip_y1 = w->gfx.height;
-        (void)os9_gp_putblk(&mgr->gp, &w->gfx, 0xFDu, 1u,
+        (void)os9_gp_putblk(&mgr->gp, &w->gfx, GRP_OWN, GRP_OWN_MENU,
                             (int32_t)dd->box_x, (int32_t)dd->box_y, NULL, OS9_LSET_NONE);
         w->gfx.clip_x0 = sx0;
         w->gfx.clip_y0 = sy0;
@@ -2764,7 +2825,7 @@ static void mv_dd_finish(os9_win_mgr_t *mgr, uint8_t menu_id, uint8_t item_num,
         mv_dd_draw_title(w, dd, false);
     }
     if (dd->saved_bg) {
-        os9_gp_kill(&mgr->gp, mgr->mem, 0xFDu, 1u);
+        (void)os9_gp_kill(&mgr->gp, mgr->mem, GRP_OWN, GRP_OWN_MENU);
     }
 
     uint8_t wpid = dd->wait_pid;
@@ -2960,9 +3021,8 @@ static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc) {
                 tmp.ch       = ch;
 
                 /* Save pixels outside spinlock (Core 0 is sole writer, reduces Core 1 stall). */
-                uint8_t gerr = os9_gp_getblk(&w->mgr->gp, w->mgr->mem, &w->gfx,
-                                             0xFDu, 1u, (int32_t)bx, (int32_t)by,
-                                             bw, bh);
+                uint8_t gerr = get_block(w, GRP_OWN, GRP_OWN_MENU,
+                                         (int32_t)bx, (int32_t)by, bw, bh);
                 tmp.saved_bg = (gerr == OS9_E_OK);
 
                 mgr_lock(w->mgr);
@@ -3079,7 +3139,9 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
         w->ms_auto_follow = (af != 0u);
         if (w->win_id == w->mgr->active_win) {
             if (to != 0xFFu) w->mgr->mouse.to_tm = to;
+            mgr_lock(w->mgr);
             follow_mouse(w->mgr);
+            mgr_unlock(w->mgr);
         }
         return OS9_E_OK;
     }
@@ -3268,6 +3330,7 @@ bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
     if (changed && mgr->mv_dd.active) {
         mv_dd_finish(mgr, 0u, 0u, OS9_E_OK);
     }
+    mgr_lock(mgr);
     mgr->active_win   = win_id;
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
         if (mgr->wins[i].scr == target->scr) mgr->wins[i].has_unread = false;
@@ -3282,6 +3345,7 @@ bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
         }
         follow_mouse(mgr);
     }
+    mgr_unlock(mgr);
 
     if (changed && mgr->kernel != NULL && target->win_sig_pid != 0u) {
         (void)os9_kernel_send_signal(mgr->kernel, target->win_sig_pid, OS9_S_WINDOW);
@@ -3952,10 +4016,10 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
     }
 
     mgr_lock(mgr);
-    bool full = mgr->panel_dirty;
-    bool st   = mgr->status_dirty;
-    mgr->panel_dirty  = false;
-    mgr->status_dirty = false;
+    /* Core 0 sets these, and the rows and bands, without the lock: take each and
+     * clear it in one go, or what it adds between the two is never drawn. */
+    bool full = __atomic_exchange_n(&mgr->panel_dirty, false, __ATOMIC_ACQUIRE);
+    bool st   = __atomic_exchange_n(&mgr->status_dirty, false, __ATOMIC_ACQUIRE);
 
     os9_win_t *w = &mgr->wins[mgr->active_win % OS9_MAX_WINDOWS];
     uint32_t mask = 0u;
@@ -3974,8 +4038,7 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
         is_text = false;
     } else if (!w->is_gfx) {
         is_text = true;
-        mask = w->scr->text.dirty_rows;
-        w->scr->text.dirty_rows = 0u;
+        mask = __atomic_exchange_n(&w->scr->text.dirty_rows, 0u, __ATOMIC_ACQUIRE);
         mask |= os9_cfb_set_blink_off(&w->scr->text, mgr->blink_off);
     } else {
         is_text = false;
@@ -3990,8 +4053,7 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
         for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
             os9_win_t *on = &mgr->wins[i];
             if (on->scr == w->scr) {
-                mask |= on->gfx.dirty_bands;
-                on->gfx.dirty_bands = 0u;
+                mask |= __atomic_exchange_n(&on->gfx.dirty_bands, 0u, __ATOMIC_ACQUIRE);
             }
         }
     }
