@@ -343,9 +343,6 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled);
  * stripes and the 4x10 one otherwise. */
 void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled);
 
-/* Switch a text window's native PicoCalc font mode (Alt+F1..F4). */
-void os9_win_set_native_text_mode(os9_win_t *w, os9_cfb_mode_t mode);
-
 /* Allocate the first unused window 1..7 for dynamic `/w` open.
  * Returns win_id (1..7) or 0 on exhaustion. */
 uint8_t os9_win_alloc_dynamic(os9_win_mgr_t *mgr);
