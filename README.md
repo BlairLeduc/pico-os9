@@ -97,8 +97,8 @@ The PicoCalc's own keyboard firmware sends nothing for `Shift+Left` and
 [picocalc-pkb2](https://github.com/BlairLeduc/picocalc-pkb2) either works.
 
 The program draws the pointer, as on a CoCo 3, so a shell window shows none.
-While it is off, the arrows are the joystick (`SS.Joy`), with `Ctrl` and `Shift`
-as its buttons.
+There is no joystick yet: `SS.Joy` reports nothing pressed and the stick at
+`0`, `0`, whatever keys are held.
 
 ## Resident OS-9 Utilities
 
