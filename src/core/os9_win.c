@@ -2121,8 +2121,12 @@ static uint8_t ascrn_map_blocks(os9_win_mgr_t *mgr, os9_proc_t *proc,
     return OS9_E_OK;
 }
 
-static bool ascrn_unmap_blocks(os9_proc_t *proc, uint16_t first_blk,
-                               uint8_t num_blks) {
+/* Unmap the screen's blocks from the caller's DAT: the first run of them, or
+ * with `every`, each run (SS.FScrn, so none is left mapped when it is freed;
+ * F$MapBlk may have mapped them again elsewhere). */
+static bool ascrn_unmap_blocks(os9_win_mgr_t *mgr, os9_proc_t *proc,
+                               uint16_t first_blk, uint8_t num_blks, bool every) {
+    bool any = false;
     for (unsigned s = 0; s + num_blks <= OS9_DAT_SLOTS; s++) {
         bool match = true;
         for (unsigned j = 0; j < num_blks; j++) {
@@ -2133,12 +2137,21 @@ static bool ascrn_unmap_blocks(os9_proc_t *proc, uint16_t first_blk,
         }
         if (match) {
             for (unsigned j = 0; j < num_blks; j++) {
+                /* A slot F$MapBlk filled with the screen's block holds it. */
+                uint8_t bit = (uint8_t)(1u << (s + j));
+                if ((proc->held_slots & bit) != 0u) {
+                    if (mgr->mem != NULL) {
+                        os9_mem_release(mgr->mem, (uint16_t)(first_blk + j));
+                    }
+                    proc->held_slots &= (uint8_t)~bit;
+                }
                 os9_vm_unmap_slot(&proc->vm, s + j);
             }
-            return true;
+            if (!every) return true;
+            any = true;
         }
     }
-    return false;
+    return any;
 }
 
 static uint8_t handle_ascrn_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
@@ -2263,7 +2276,7 @@ static uint8_t handle_ascrn_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code)
         mgr_unlock(w->mgr);
 
         if (first_blk != OS9_DAT_FREE && num_blks > 0u) {
-            (void)ascrn_unmap_blocks(proc, first_blk, num_blks);
+            (void)ascrn_unmap_blocks(w->mgr, proc, first_blk, num_blks, true);
             if (w->mgr->mem != NULL) {
                 for (unsigned j = 0; j < num_blks; j++) {
                     os9_mem_release(w->mgr->mem, (uint16_t)(first_blk + j));
@@ -2303,7 +2316,7 @@ static uint8_t handle_ascrn_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code)
                 return OS9_E_ILLARG;
             }
             const os9_ascrn_t *sc = &w->ascrns[unmap_id - 1u];
-            if (!ascrn_unmap_blocks(proc, sc->first_blk, sc->num_blks)) {
+            if (!ascrn_unmap_blocks(w->mgr, proc, sc->first_blk, sc->num_blks, false)) {
                 return OS9_E_BPADDR;
             }
         }

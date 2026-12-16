@@ -51,6 +51,8 @@
 /* System-range calls also exposed where useful */
 #define OS9_F_VIRQ      0x27u   /* Install/Delete Virtual IRQ              */
 #define OS9_F_VMODUL    0x2Eu   /* Validate Module                         */
+#define OS9_F_MAPBLK    0x4Fu   /* Map Specific Block                      */
+#define OS9_F_CLRBLK    0x50u   /* Clear Specific Block                    */
 #define OS9_F_CRCMOD    0x55u   /* Toggle/Report CRC checking mode         */
 
 /* ---- I/O Service Request Codes (I$*, defs/os9.d lines 288-306) -------- */

@@ -138,6 +138,22 @@ void os9_mem_release(os9_mem_t *mem, uint16_t blk) {
     mem->free_blocks++;
 }
 
+bool os9_mem_hold(os9_mem_t *mem, uint16_t blk) {
+    if (blk >= mem->num_blocks || (mem->flags[blk] & OS9_BLK_NOT_RAM)) {
+        return false;
+    }
+    if (mem->flags[blk] == OS9_BLK_FREE) {
+        mem->flags[blk]  = OS9_BLK_RAM_IN_USE;
+        mem->refcnt[blk] = 1u;
+        mem->free_blocks--;
+        return true;
+    }
+    if (mem->refcnt[blk] != 0xFFFFu) {
+        mem->refcnt[blk]++;
+    }
+    return true;
+}
+
 void os9_mem_free(os9_mem_t *mem, uint16_t blk) {
     if (blk >= mem->num_blocks) {
         return;

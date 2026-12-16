@@ -47,6 +47,12 @@ bool os9_mem_alloc_list(os9_mem_t *mem, uint16_t count, uint16_t *out_blocks,
 void os9_mem_retain(os9_mem_t *mem, uint16_t blk);
 void os9_mem_release(os9_mem_t *mem, uint16_t blk);
 
+/* Hold block `blk` for a mapping that is not its owner's (F$MapBlk): retain it
+ * if in use, or claim it (refcnt 1) if free, so that it is not given to anyone
+ * else while mapped. Release it with os9_mem_release. False, and nothing held,
+ * if `blk` is not a block of RAM in the pool. */
+bool os9_mem_hold(os9_mem_t *mem, uint16_t blk);
+
 /* Unconditionally free a single block (safe on OS9_DAT_FREE or already free). */
 void os9_mem_free(os9_mem_t *mem, uint16_t blk);
 
