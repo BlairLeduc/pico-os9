@@ -1818,57 +1818,15 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         proc->vm.cpu.x = 2u;
         return OS9_E_OK;
 
-    case OS9_SS_JOY: {
-        /* Exact vtio.asm L1263-1315:
-         *   In : X = 0 (right joystick) or 1 (left joystick)
-         *   Out: A = buttons (bit 0 = btn 1, bit 1 = btn 2)
-         *        X = 0..63 horizontal (0=left, 31=center, 63=right)
-         *        Y = 0..63 vertical   (0=down, 31=center, 63=up; 63-rawY) */
-        if (w->win_id != w->mgr->active_win) {
-            proc->vm.cpu.a = 0u;
-            proc->vm.cpu.x = 0u;
-            proc->vm.cpu.y = 0u;
-            return OS9_E_OK;
-        }
-        uint8_t jx  = 31u;
-        uint8_t jy  = 31u;
-        uint8_t btn = 0u;
-        if (w->mgr->joy_override) {
-            jx  = (uint8_t)(w->mgr->joy_x & 0x3Fu);
-            jy  = (uint8_t)(w->mgr->joy_y & 0x3Fu);
-            btn = (uint8_t)(w->mgr->joy_btn & 0x03u);
-        } else {
-            /* With the keyboard mouse on, the stick is where the pointer is and F1
-             * and F2 are its buttons. Else the arrows are the stick, and Ctrl and
-             * Shift the buttons. */
-            uint8_t ks = w->scf.kysns_bits;
-            const os9_mouse_state_t *m = &w->mgr->mouse;
-            if (w->kbd_mouse) {
-                const os9_sty_info_t *info = os9_sty_lookup(w->sty);
-                bool     native = (info != NULL && info->is_native);
-                uint16_t max_x  = native ? (OS9_PANEL_W - 1u) : 639u;
-                uint16_t max_y  = native ? (OS9_PANEL_H - 1u) : 191u;
-                uint16_t cx     = (m->x > max_x) ? max_x : m->x;
-                uint16_t cy     = (m->y > max_y) ? max_y : m->y;
-                jx  = (uint8_t)(((uint32_t)cx * 63u) / max_x);
-                jy  = (uint8_t)(63u - (((uint32_t)cy * 63u) / max_y));
-                btn = (uint8_t)((m->btn_a != 0u ? 1u : 0u) | (m->btn_b != 0u ? 2u : 0u));
-            } else {
-                bool left  = (ks & OS9_KYSNS_LEFT)  != 0u;
-                bool right = (ks & OS9_KYSNS_RIGHT) != 0u;
-                bool up    = (ks & OS9_KYSNS_UP)    != 0u;
-                bool down  = (ks & OS9_KYSNS_DOWN)  != 0u;
-                if (left != right) jx = left ? 0u : 63u;
-                if (up != down)    jy = up ? 63u : 0u;
-                if ((ks & OS9_KYSNS_CTRL) != 0u)  btn |= 0x01u;
-                if ((ks & OS9_KYSNS_SHIFT) != 0u) btn |= 0x02u;
-            }
-        }
-        proc->vm.cpu.a = btn;
-        proc->vm.cpu.x = jx;
-        proc->vm.cpu.y = jy;
+    case OS9_SS_JOY:
+        /* vtio.asm L1263-1315 gives a window not displayed A=0 (no button), X=0, Y=0.
+         * There is no joystick yet (§7 M10), and every window has that answer. One
+         * made from the keys held Ctrl as button 1, and Thexder, seeing its fire
+         * button down, threw away the Ctrl+Q that quits it. */
+        proc->vm.cpu.a = 0u;
+        proc->vm.cpu.x = 0u;
+        proc->vm.cpu.y = 0u;
         return OS9_E_OK;
-    }
 
     case OS9_SS_CURSR: {
         auto_define_if_needed(w);
@@ -3753,15 +3711,6 @@ void os9_win_mouse_tick(os9_win_mgr_t *mgr) {
             m->cctb = 0u;
         }
     }
-}
-
-void os9_win_set_joy_override(os9_win_mgr_t *mgr, bool enabled,
-                              uint8_t x, uint8_t y, uint8_t btn) {
-    if (mgr == NULL) return;
-    mgr->joy_override = enabled;
-    mgr->joy_x        = (uint8_t)(x & 0x3Fu);
-    mgr->joy_y        = (uint8_t)(y & 0x3Fu);
-    mgr->joy_btn      = (uint8_t)(btn & 0x03u);
 }
 
 /* ---- Panel + Status Bar Scanline Renderer ----------------------------- */
