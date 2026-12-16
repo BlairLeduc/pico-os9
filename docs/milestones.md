@@ -82,9 +82,20 @@ out a screen mapped twice. Thirteen planted bugs each failed a test. Not tested:
 `tools/test.sh --strict` and `--sanitize` pass, 25 of 25, and `tools/build.sh all`
 builds.
 
+## Alt+S is the program's
+
+2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with Thexder's branch).
+
+`Alt+S` toggled the status bar, so a program never saw it. On a CoCo 3 it is `'s'|$80` with
+Alt in `SS.KySns`, and Thexder turns its sound off with it (`Ctrl+S` turns it on, and it
+starts on). It is now the program's; `Alt+F5` still toggles the bar.
+
+- `test_os9_keymap`: `Alt+S` gives `$F3`, with Alt in `SS.KySns`.
+- On the PicoCalc, `Alt+S` turns Thexder's sound off.
+
 ## No joystick made from the keys
 
-2026-12-15, on the host. Not yet on the PicoCalc.
+2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with Thexder's branch).
 
 Ctrl+Q did not quit Thexder. `SS.Joy`, with no joystick to read, made one from the keys:
 the arrows were the stick, `Ctrl` and `Shift` its buttons, and with the keyboard mouse on,
@@ -99,16 +110,7 @@ joystick done properly is `design.md` §7 M10.
 
 - `test_os9_win`: `SS.Joy` with `Ctrl`, `Shift` and the arrows held, and with the keyboard
   mouse's pointer and buttons, gives nothing. It fails with `Ctrl` planted back as button 1.
-
-## Alt+S is the program's
-
-2026-12-15, on the host. Not yet on the PicoCalc.
-
-`Alt+S` toggled the status bar, so a program never saw it. On a CoCo 3 it is `'s'|$80` with
-Alt in `SS.KySns`, and Thexder turns its sound off with it (`Ctrl+S` turns it on, and it
-starts on). It is now the program's; `Alt+F5` still toggles the bar.
-
-- `test_os9_keymap`: `Alt+S` gives `$F3`, with Alt in `SS.KySns`.
+- On the PicoCalc, in Thexder: `Ctrl+Q` quits, `Ctrl+P` pauses and `Alt+P` goes on.
 
 ## No hotkey for a window's font
 
