@@ -63,6 +63,9 @@ that fails without it:
 before only the helper it calls was; with 64 blocks the map is one piece, so the pieces
 it is copied in are not. §8 row 29 was in the pin table, and is now after row 28.
 
+These came after #22 was merged, and reached `main` on their own. With them, on the
+PicoCalc (Plus 2 W, `dev-w`, the same day), Thexder still plays well.
+
 Five planted bugs each failed a test. `tools/test.sh --strict` and `--sanitize` pass,
 25 of 25, and `tools/build.sh all` builds.
 
