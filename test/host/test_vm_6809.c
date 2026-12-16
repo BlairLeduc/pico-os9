@@ -103,7 +103,75 @@ static int test_io_page_writes(os9_vm_cpu_mode_t mode, bool mapped) {
     return 0;
 }
 
+static bool count_swi2(os9_vm_t *vm, uint8_t func, void *ctx) {
+    (void)vm; (void)func;
+    (*(unsigned *)ctx)++;
+    return true;
+}
+
+/* An instruction whose operand runs on into an empty slot faults on that fetch,
+ * and the CPU finishes it with $FF for the byte. What it ends in must not
+ * happen: a store to a module that other processes share, a store to RAM, or a
+ * system call. */
+static int test_fetch_fault(os9_vm_cpu_mode_t mode) {
+    static const struct { uint8_t op[2]; const char *what; } k_cases[] = {
+        { { 0xB7u, 0xE0u }, "sta >$E0xx, to the module" },
+        { { 0xFDu, 0x00u }, "std >$00xx, to RAM" },
+        { { 0x10u, 0x3Fu }, "os9 call" },
+    };
+    static uint8_t ram[OS9_BLOCK_SIZE], top[OS9_BLOCK_SIZE];
+    for (unsigned i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
+        memset(ram, 0x12, sizeof(ram));
+        memset(top, 0x55, sizeof(top));
+        ram[0x1FFE] = k_cases[i].op[0];
+        ram[0x1FFF] = k_cases[i].op[1];
+        unsigned calls = 0;
+        os9_vm_t vm;
+        os9_vm_init(&vm, mode);
+        os9_vm_map_slot(&vm, 0u, 0u, ram, OS9_DAT_PROT_RW);
+        os9_vm_map_slot(&vm, 7u, 7u, top, OS9_DAT_PROT_RO);
+        os9_vm_set_swi2_handler(&vm, count_swi2, &calls);
+        vm.cpu.pc = 0x1FFEu;
+        os9_vm_run(&vm, 100u);
+        CHECK(vm.stop_reason == OS9_VM_STOP_FAULT_RD && vm.fault_addr == 0x2000u,
+              "mode %d, %s: expected a fault fetching $2000, got reason=%d addr=$%04X",
+              (int)mode, k_cases[i].what, vm.stop_reason, vm.fault_addr);
+        CHECK(top[0x00FF] == 0x55u && ram[0x00FF] == 0x12u && ram[0x0100] == 0x12u &&
+              calls == 0u, "mode %d, %s: it happened ($E0FF=$%02X $00FF=$%02X calls=%u)",
+              (int)mode, k_cases[i].what, top[0x00FF], ram[0x00FF], calls);
+    }
+    return 0;
+}
+
+/* A 6309 TFM reads with its PC back at the TFM: the bytes it takes from an empty
+ * slot are data, $FF, and no fetch, even with the TFM just after that slot. */
+static int test_tfm_from_nothing(void) {
+    static uint8_t ram[OS9_BLOCK_SIZE];
+    memset(ram, 0, sizeof(ram));
+    ram[0x0000] = 0x11u; ram[0x0001] = 0x38u; ram[0x0002] = 0x12u; /* 8000 tfm x+,y+ */
+    ram[0x0003] = 0x15u;                                             /* 8003 illegal   */
+    os9_vm_t vm;
+    os9_vm_init(&vm, OS9_VM_CPU_6309_NAT);
+    os9_vm_map_slot(&vm, 4u, 4u, ram, OS9_DAT_PROT_RW);
+    vm.cpu.pc = 0x8000u;
+    vm.cpu.x  = 0x6000u;   /* slot 3, empty */
+    vm.cpu.y  = 0x8100u;
+    vm.cpu.w  = 4u;
+    vm.cpu.s  = 0x9F00u; /* the trap stacks its frame */
+    os9_vm_run(&vm, 200u);
+    CHECK(vm.stop_reason == OS9_VM_STOP_TRAP_ILL &&
+          ram[0x100] == 0xFFu && ram[0x103] == 0xFFu && ram[0x104] == 0u,
+          "TFM from an empty slot: reason=%d addr=$%04X, copied $%02X..$%02X",
+          vm.stop_reason, vm.fault_addr, ram[0x100], ram[0x103]);
+    return 0;
+}
+
 int main(void) {
+    if (test_fetch_fault(OS9_VM_CPU_6809) != 0 ||
+        test_fetch_fault(OS9_VM_CPU_6309_NAT) != 0 ||
+        test_tfm_from_nothing() != 0) {
+        return 1;
+    }
     for (int mapped = 0; mapped < 2; mapped++) {
         if (test_io_page_writes(OS9_VM_CPU_6809, mapped != 0) != 0 ||
             test_io_page_writes(OS9_VM_CPU_6309_NAT, mapped != 0) != 0) {

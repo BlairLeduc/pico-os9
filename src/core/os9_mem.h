@@ -19,7 +19,14 @@ typedef struct {
     uint16_t num_blocks;
     uint16_t free_blocks;
     uint8_t  flags[OS9_MAX_BLOCKS];   /* OS9_BLK_* status byte (F$GBlkMp) */
-    uint16_t refcnt[OS9_MAX_BLOCKS];  /* reference count (shared modules) */
+    /* Reference counts (shared modules, mapped screens). Core 0 changes them,
+     * with atomic stores, and Core 1 reads them to find a screen a program
+     * writes to itself (os9_win_consume_dirty). */
+    uint16_t refcnt[OS9_MAX_BLOCKS];
+    /* Counts each time a hold on video RAM is taken or let go (F$MapBlk,
+     * F$ClrBlk, F$Exit), released after the program's writes, so that Core 1
+     * draws a screen whole once more even if it never saw it held. */
+    uint32_t vid_epoch;
 } os9_mem_t;
 
 /* Initialize block allocator over `base` (`num_blocks * OS9_BLOCK_SIZE` bytes).

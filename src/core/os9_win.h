@@ -270,6 +270,7 @@ typedef struct os9_win_mgr {
     uint16_t            gc_x;
     uint16_t            gc_y;
     os9_gfx_cursor_t    cursor_shown;    /* the text cursor as last displayed   */
+    uint32_t            vid_epoch_seen;  /* mem->vid_epoch as last drawn (Core 1) */
 
     /* A text window as it was when its redraw began (os9_win_freeze). */
     bool                frozen;

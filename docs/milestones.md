@@ -43,6 +43,26 @@ its blocks come back (238 free to 252 on the host); `Ctrl+P` pauses, `Alt+P` goe
 and `Alt+S` turns its sound off. Its second window, which it draws into but never
 shows, looks like scraps of its pictures when chosen with `Alt+1`–`Alt+8`.
 
+GPT-6.2 Sol reviewed the branch, and four of its findings were put right, each with a test
+that fails without it:
+
+- **A faulting instruction went on to the end.** An operand fetched from an empty slot
+  came as `$FF`, and the store it ended in landed, in a module other processes share once
+  writes to modules were let through. A fault now drops the rest of the instruction's
+  writes and its `SWI2` (`test_vm_6809`).
+- **A 6309 TFM's reads were taken for fetches.** With its PC back at the TFM, a TFM just
+  after an empty slot that copied from it faulted. A fetch is now a read of the very byte
+  before the PC.
+- **What was drawn last on a mapped screen could stay off the panel**, if it was mapped,
+  drawn and let go between two frames. `os9_mem` now counts each hold on video RAM taken or
+  let go, and Core 1 draws the screen whole once when that count changes.
+- **Core 1 read the reference counts while Core 0 changed them with plain stores.** They
+  are now atomic stores.
+
+`F$GBlkMp` is now also tested from a program, into a buffer across a slot boundary, where
+before only the helper it calls was; with 64 blocks the map is one piece, so the pieces
+it is copied in are not. §8 row 29 was in the pin table, and is now after row 28.
+
 Five planted bugs each failed a test. `tools/test.sh --strict` and `--sanitize` pass,
 25 of 25, and `tools/build.sh all` builds.
 

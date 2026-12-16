@@ -146,9 +146,19 @@ static int test_graphics_and_windows_unit(void) {
         CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0x000FFFFFu,
               "a mapped screen is drawn whole only once");
         os9_mem_release(&k.mem, blk);
-        os9_mem_ptr(&k.mem, blk)[100] = 0u;
+        CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0x000FFFFFu,
+              "a screen let go is not drawn once more");
         CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u,
               "an unmapped screen is still drawn whole");
+        /* Held, written and let go between two frames: no frame saw it held, and
+         * what was written is still drawn. */
+        CHECK(os9_mem_hold(&k.mem, blk), "hold it again");
+        os9_mem_ptr(&k.mem, blk)[100] = 0u;
+        os9_mem_release(&k.mem, blk);
+        CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0x000FFFFFu,
+              "what was written while it was held, between frames, is not drawn");
+        CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u,
+              "and is drawn more than once");
     }
 
     /* ScaleSw=ON by default on CoCo 3 STy 8: virtual (200, 50) -> physical (100, 50). */
