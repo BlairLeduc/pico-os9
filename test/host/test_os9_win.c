@@ -117,11 +117,39 @@ static int test_graphics_and_windows_unit(void) {
     CHECK(w1->gfx.num_blks == 4u, "STy 8 should use 4 blocks, got %u", w1->gfx.num_blks);
     CHECK(k.mem.free_blocks == free0 - 4u, "VidRAM accounting mismatch");
     CHECK(k.mem.flags[w1->gfx.first_blk] == OS9_BLK_VID_RAM, "block flag != OS9_BLK_VID_RAM");
+    /* F$GBlkMp shows them as RAM in use, as GrfDrv's F$AlHRAM leaves them: EOU's
+     * Thexder finds its window's screen by blocks that went from 0 to $01. */
+    for (uint16_t j = 0; j < 4u; j++) {
+        CHECK(os9_mem_blkmap_flag(&k.mem, (uint16_t)(w1->gfx.first_blk + j)) ==
+              OS9_BLK_RAM_IN_USE, "F$GBlkMp shows screen block %u as $%02X", j,
+              os9_mem_blkmap_flag(&k.mem, (uint16_t)(w1->gfx.first_blk + j)));
+    }
     CHECK(w1->has_unread, "background output on /w1 should set has_unread");
 
     /* Selecting /w1 clears has_unread. */
     CHECK(os9_win_select(&wm, 1u), "select /w1");
     CHECK(!w1->has_unread && wm.active_win == 1u, "select should clear has_unread");
+
+    /* A screen a program has mapped with F$MapBlk (which holds its blocks) is
+     * written without a write call, so it is drawn whole each time, as an
+     * SS.AScrn screen is; and only while it is mapped. */
+    {
+        bool is_text = true, full = false, st = false;
+        (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+        CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u && !is_text,
+              "an unchanged screen is not drawn again");
+        uint16_t blk = (uint16_t)(w1->gfx.first_blk + 2u);
+        CHECK(os9_mem_hold(&k.mem, blk), "hold a screen block, as F$MapBlk does");
+        os9_mem_ptr(&k.mem, blk)[100] = 0x5Au;
+        CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0x000FFFFFu,
+              "a mapped screen is not drawn whole");
+        CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0x000FFFFFu,
+              "a mapped screen is drawn whole only once");
+        os9_mem_release(&k.mem, blk);
+        os9_mem_ptr(&k.mem, blk)[100] = 0u;
+        CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u,
+              "an unmapped screen is still drawn whole");
+    }
 
     /* ScaleSw=ON by default on CoCo 3 STy 8: virtual (200, 50) -> physical (100, 50). */
     const uint8_t draw_seq[] = {

@@ -4,6 +4,48 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Thexder
+
+2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+EOU's Thexder (`/CMDS/thexder`, with its loader `/CMDS/thexs`, whose source is on the
+EOU disk) is an OS-9 program that draws by writing to its window's screen itself. It
+opens two 320×192 windows, finds their screens by the system block map, takes three of
+its data blocks out with `F$ClrBlk`, maps a screen there with `F$MapBlk`, and flips
+between the two. Four things stopped it, and each now has a test that failed before:
+
+- **It could not find its screen.** pico-os9 marks a screen's blocks as video RAM
+  (`$04`). NitrOS-9's `GrfDrv` allocates them with `F$AlHRAM`, which marks them `$01`,
+  and Thexder looks for blocks that went from `0` to `$01`, so it would close the
+  window and try again for ever. `F$GBlkMp` now shows video RAM as RAM in use
+  (`design.md` §8 row 5).
+- **What it drew was not shown.** Core 1 redraws only what a write call marked. A
+  screen whose blocks a program holds with `F$MapBlk` is drawn whole each time, as an
+  `SS.AScrn` screen is.
+- **It read past its memory.** `ThexS` pulls 8 bytes with 7 left below `$8000`. On a
+  CoCo 3 an empty slot is a block of RAM; here it was a fault. A read from an empty
+  slot now gives `$FF`; a fetch from one is still a fault (§8 row 29).
+- **It changes its own code.** It patches a branch in itself; NitrOS-9 protects
+  nothing. A write to a module's R/O slot now lands, off the fast path; a write to
+  `$FF00`-`$FFFF` is still dropped, and one to an empty slot is still a fault.
+
+On the host, with a copy of EOU 1.0.1's disk and a harness that types and takes
+pictures of the panel, Thexder shows its title screen, and the game plays: the robot
+walks and jumps on the arrows through `SS.KySns`, the enemies move, the energy bar and
+score draw, and a game over starts again. Killed, it left no block behind.
+
+On the PicoCalc it plays well. Three things around it were put right on their own
+branches: the font hotkeys, which changed its window under it and crashed it, are gone;
+`SS.Joy` no longer makes `Ctrl` a fire button, which had thrown away the `Ctrl+Q` that
+quits it; and `Alt+S`, its sound off, is no longer the status bar's. With those, `Ctrl+Q`
+quits it, by the way out where it maps its own blocks back, and both its windows go and
+its blocks come back (238 free to 252 on the host); `Ctrl+P` pauses, `Alt+P` goes on,
+and `Alt+S` turns its sound off. Its second window, which it draws into but never
+shows, looks like scraps of its pictures when chosen with `Alt+1`–`Alt+8`.
+
+Five planted bugs each failed a test. `tools/test.sh --strict` and `--sanitize` pass,
+25 of 25, and `tools/build.sh all` builds.
+
 ## `F$MapBlk` and `F$ClrBlk`
 
 2026-12-15, on the host only; **not yet checked on the PicoCalc**.

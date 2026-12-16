@@ -61,7 +61,9 @@ static int test_io_page_writes(os9_vm_cpu_mode_t mode, bool mapped) {
         0xFDu, 0xFFu, 0x00u,    /* 0108 std >$FF00 */
         0xFDu, 0xFFu, 0xFEu,    /* 010B std >$FFFE */
         0x0Cu, 0x10u,           /* 010E inc <$10   */
-        0xB7u, 0xFEu, 0xFFu,    /* 0110 sta >$FEFF: below the page, a fault */
+        0xB7u, 0xFEu, 0xFFu,    /* 0110 sta >$FEFF: below the page, to the module
+                                 *      if one is mapped, else a fault (§8 #29) */
+        0x7Eu, 0x40u, 0x00u,    /* 0113 jmp  $4000: a fetch from nothing faults */
     };
     static uint8_t ram[OS9_BLOCK_SIZE], top[OS9_BLOCK_SIZE];
     memset(ram, 0, sizeof(ram));
@@ -81,15 +83,23 @@ static int test_io_page_writes(os9_vm_cpu_mode_t mode, bool mapped) {
     vm.cpu.pc = 0x0100u;
     os9_vm_run(&vm, 200u);
 
-    CHECK(ram[0x0010] == 1u && vm.stop_reason == OS9_VM_STOP_FAULT_WR &&
-          vm.fault_addr == 0xFEFFu,
-          "mode %d mapped %d: expected only $FEFF to fault, got reason=%d addr=$%04X",
-          (int)mode, (int)mapped, vm.stop_reason, vm.fault_addr);
+    if (mapped) {
+        CHECK(ram[0x0010] == 1u && vm.stop_reason == OS9_VM_STOP_FAULT_RD &&
+              vm.fault_addr == 0x4000u,
+              "mode %d: expected $FEFF to land and the jump to fault, got reason=%d addr=$%04X",
+              (int)mode, vm.stop_reason, vm.fault_addr);
+    } else {
+        CHECK(ram[0x0010] == 1u && vm.stop_reason == OS9_VM_STOP_FAULT_WR &&
+              vm.fault_addr == 0xFEFFu,
+              "mode %d unmapped: expected only $FEFF to fault, got reason=%d addr=$%04X",
+              (int)mode, vm.stop_reason, vm.fault_addr);
+    }
     bool same = true;
     for (unsigned i = 0; i < sizeof(top); i++) {
-        same = same && top[i] == 0x55u;
+        same = same && top[i] == ((mapped && i == 0x1EFFu) ? 0x57u : 0x55u);
     }
-    CHECK(same, "mode %d: an I/O page write changed the R/O module", (int)mode);
+    CHECK(same, "mode %d mapped %d: the I/O page was written to the R/O module, or $FEFF "
+          "was not: $1EFF=$%02X", (int)mode, (int)mapped, top[0x1EFF]);
     return 0;
 }
 
@@ -154,21 +164,27 @@ int main(void) {
     CHECK(!os9_vm_copy_to_guest(&vm, 0xE000u, cross, 4u),
           "copy_to_guest on R/O code slot must fail");
 
-    /* Fault read from unmapped slot 2 ($4000). */
+    /* A read from unmapped slot 2 ($4000) goes on with $FF, as NitrOS-9 maps
+     * DAT.Free, RAM, there (design.md §8 #29); the jump there faults on the
+     * fetch. */
     vm.cpu.pc = entry_fault_read;
+    s_ram0[0x0020] = 0u;
     os9_vm_run(&vm, 100u);
-    CHECK(vm.stop_reason == OS9_VM_STOP_FAULT_RD && vm.fault_addr == 0x4000u,
-          "expected FAULT_RD at $4000, got reason=%d addr=$%04X",
-          vm.stop_reason, vm.fault_addr);
+    CHECK(vm.stop_reason == OS9_VM_STOP_FAULT_RD && vm.fault_addr == 0x4000u &&
+          s_ram0[0x0020] == 0xFFu,
+          "expected $FF stored, then FAULT_RD fetching $4000, got reason=%d addr=$%04X "
+          "stored=$%02X", vm.stop_reason, vm.fault_addr, s_ram0[0x0020]);
 
-    /* Fault write to read-only slot 7 ($E000). */
+    /* A write to the R/O code slot 7 ($E000) lands, as NitrOS-9 protects
+     * nothing and a program may change its own code (§8 #29); it then runs on
+     * into the HCF of the next entry. */
     uint8_t orig0 = s_code[0];
     vm.cpu.pc = entry_fault_write;
     os9_vm_run(&vm, 100u);
-    CHECK(vm.stop_reason == OS9_VM_STOP_FAULT_WR && vm.fault_addr == 0xE000u,
-          "expected FAULT_WR at $E000, got reason=%d addr=$%04X",
-          vm.stop_reason, vm.fault_addr);
-    CHECK(s_code[0] == orig0, "read-only code slot was mutated!");
+    CHECK(vm.stop_reason == OS9_VM_STOP_TRAP_ILL && s_code[0] == 0x55u,
+          "expected $55 at $E000 and then the HCF, got reason=%d $E000=$%02X",
+          vm.stop_reason, s_code[0]);
+    s_code[0] = orig0;
 
     /* Undocumented HCF ($14) traps cleanly instead of hanging. */
     vm.cpu.pc = entry_fault_hcf;

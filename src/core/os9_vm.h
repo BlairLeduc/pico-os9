@@ -43,7 +43,7 @@ typedef enum {
     OS9_VM_STOP_SWI2      = 1,      /* SWI2 trapped with no callback installed */
     OS9_VM_STOP_YIELD     = 2,      /* SWI2 callback returned false (yield/exit) */
     OS9_VM_STOP_FAULT_RD  = 3,      /* read from unmapped DAT slot             */
-    OS9_VM_STOP_FAULT_WR  = 4,      /* write to unmapped or R/O DAT slot       */
+    OS9_VM_STOP_FAULT_WR  = 4,      /* write to an unmapped DAT slot           */
     OS9_VM_STOP_TRAP_ILL  = 5,      /* HD6309 illegal opcode or MC6809 HCF     */
     OS9_VM_STOP_TRAP_DIV0 = 6,      /* HD6309 division by zero                 */
     OS9_VM_STOP_SWI_UNSET = 7,      /* SWI or SWI3 executed with vector == 0   */
@@ -136,7 +136,7 @@ static inline bool os9_vm_write8(os9_vm_t *vm, uint16_t addr, uint8_t val) {
 /* ---- Fast DAT memory access & trap hooks used by mc6809.c / hd6309.c -- */
 
 uint8_t os9_vm_fault_read(os9_vm_t *vm, uint16_t addr);
-void    os9_vm_fault_write(os9_vm_t *vm, uint16_t addr);
+void    os9_vm_fault_write(os9_vm_t *vm, uint16_t addr, uint8_t val);
 void    os9_vm_trap_swi2(os9_vm_t *vm, uint16_t pc0, uint8_t func);
 void    os9_vm_trap_swi_unset(os9_vm_t *vm, uint16_t pc0);
 void    os9_vm_trap_hw(os9_vm_t *vm, uint16_t pc0, os9_vm_stop_t reason);
@@ -155,7 +155,7 @@ static inline void OS9_HOT1(os9_vm_write)(os9_vm_t *vm, uint16_t addr, uint8_t v
         p[addr & 0x1FFFu] = val;
         return;
     }
-    os9_vm_fault_write(vm, addr);
+    os9_vm_fault_write(vm, addr, val);
 }
 
 #endif /* PICO_OS9_VM_H */
