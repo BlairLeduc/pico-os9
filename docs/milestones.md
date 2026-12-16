@@ -6,13 +6,14 @@ file keeps the record (`EL §14.3`).
 
 ## Alt+S is the program's
 
-2026-12-15, on the host. Not yet on the PicoCalc.
+2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with Thexder's branch).
 
 `Alt+S` toggled the status bar, so a program never saw it. On a CoCo 3 it is `'s'|$80` with
 Alt in `SS.KySns`, and Thexder turns its sound off with it (`Ctrl+S` turns it on, and it
 starts on). It is now the program's; `Alt+F5` still toggles the bar.
 
 - `test_os9_keymap`: `Alt+S` gives `$F3`, with Alt in `SS.KySns`.
+- On the PicoCalc, `Alt+S` turns Thexder's sound off.
 
 ## No hotkey for a window's font
 
