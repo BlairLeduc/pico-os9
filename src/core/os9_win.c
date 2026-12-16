@@ -4028,8 +4028,14 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
             }
         }
         /* A screen a program writes to directly is drawn whole each time, as
-         * an SS.AScrn screen is. */
-        if (surface_is_mapped(mgr, &w->gfx)) {
+         * an SS.AScrn screen is, and once more after a hold on one is taken or
+         * let go: what was drawn just before F$ClrBlk let it go is drawn too,
+         * even if no frame saw it held. */
+        uint32_t epoch = mgr->mem != NULL
+                             ? __atomic_load_n(&mgr->mem->vid_epoch, __ATOMIC_ACQUIRE)
+                             : mgr->vid_epoch_seen;
+        if (epoch != mgr->vid_epoch_seen || surface_is_mapped(mgr, &w->gfx)) {
+            mgr->vid_epoch_seen = epoch;
             mask |= 0x000FFFFFu;
         }
     }

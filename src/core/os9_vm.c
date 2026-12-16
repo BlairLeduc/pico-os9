@@ -80,26 +80,44 @@ void os9_vm_end_wait(os9_vm_t *vm) {
 
 /* ---- Trap and fault hooks called from mc6809.c / hd6309.c ------------- */
 
+/* A fault ends the process (E$PrcAbt), but the CPU finishes the instruction it
+ * was in: an operand fetched from nothing comes as $FF, and the store or SWI2
+ * it ends in must not happen, least of all to a module other processes share. */
+static inline bool fault_pending(const os9_vm_t *vm) {
+    return vm->stop_reason == OS9_VM_STOP_FAULT_RD ||
+           vm->stop_reason == OS9_VM_STOP_FAULT_WR;
+}
+
 uint8_t OS9_HOT1(os9_vm_fault_read)(os9_vm_t *vm, uint16_t addr) {
     /* NitrOS-9 maps DAT.Free ($333E, coco.d) into an empty slot, which the
      * GIME takes as a block of RAM: a program may read there and go on, and
      * EOU's Thexder does (ThexS pulls 8 bytes with 7 left below $8000). Only
      * a fetch, with the PC in the empty slot, stops it here, so a program that
      * runs away still stops. What NitrOS-9 reads there is not settled; this
-     * reads $FF (design.md §8 #29). */
-    if (((uint16_t)(vm->cpu.pc - 1u) >> 13) != (addr >> 13)) {
+     * reads $FF (design.md §8 #29). The CPU fetches with RD(pc++), so a fetch
+     * is a read of the byte just before the PC; a TFM's reads, with its PC
+     * back at the TFM, and a stack or vector read, are not. */
+    if ((uint16_t)(vm->cpu.pc - 1u) != addr) {
         return 0xFFu;
     }
     if (vm->stop_reason == OS9_VM_STOP_SLICE) {
         vm->stop_reason = OS9_VM_STOP_FAULT_RD;
         vm->fault_addr  = addr;
         vm->fault_pc    = vm->cpu.pc;
+        /* Every write the instruction still makes comes to os9_vm_fault_write,
+         * which drops it. */
+        for (unsigned i = 0; i < OS9_DAT_SLOTS; i++) {
+            vm->dat.wptr[i] = NULL;
+        }
     }
     mc6809_stop(&vm->cpu);
     return 0xFFu;
 }
 
 void OS9_HOT1(os9_vm_fault_write)(os9_vm_t *vm, uint16_t addr, uint8_t val) {
+    if (fault_pending(vm)) {
+        return;
+    }
     /* The CoCo 3 decodes $FF00-$FFFF as I/O whatever the DAT maps there, so a
      * program's write never meets its own R/O module. There is no hardware
      * here to take it: drop it (design.md §4, §8 #19). */
@@ -124,6 +142,10 @@ void OS9_HOT1(os9_vm_fault_write)(os9_vm_t *vm, uint16_t addr, uint8_t val) {
 }
 
 void OS9_HOT1(os9_vm_trap_swi2)(os9_vm_t *vm, uint16_t pc0, uint8_t func) {
+    if (fault_pending(vm)) {
+        mc6809_stop(&vm->cpu);
+        return;
+    }
     vm->trap_func = func;
     vm->fault_pc  = pc0;
     if (vm->on_swi2 != NULL) {

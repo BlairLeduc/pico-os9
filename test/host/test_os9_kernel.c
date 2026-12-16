@@ -298,6 +298,68 @@ int main(void) {
               s_kernel.mem.free_blocks, baseline_free);
     }
 
+    /* 5d. F$GBlkMp from a program, into a buffer across a slot boundary: a
+     *     screen's block shows as RAM in use ($01), as GrfDrv's F$AlHRAM leaves it
+     *     (§8 #5), which is how EOU's Thexder finds its window's screen. */
+    {
+        static const uint8_t code[] = {
+            0xCCu, 0x40u, 0x00u,        /* 0100 ldd  #$4000      */
+            0x10u, 0x3Fu, 0x07u,        /* 0103 os9  F$Mem       */
+            0x25u, 0x0Du,               /* 0106 bcs  $0115       */
+            0x8Eu, 0x1Fu, 0xE0u,        /* 0108 ldx  #$1FE0      */
+            0x10u, 0x3Fu, 0x19u,        /* 010B os9  F$GBlkMp    */
+            0x25u, 0x05u,               /* 010E bcs  $0115       */
+            0x13u,                      /* 0110 sync             */
+            0x5Fu,                      /* 0111 clrb             */
+            0x10u, 0x3Fu, 0x06u,        /* 0112 os9  F$Exit      */
+            0x10u, 0x3Fu, 0x06u,        /* 0115 os9  F$Exit (B)  */
+        };
+        /* Past the first $20 blocks, so that its byte is in the second slot. */
+        static uint16_t pad[0x20];
+        unsigned n_pad = 0u;
+        uint16_t vid = OS9_DAT_FREE;
+        while (n_pad < 0x20u) {
+            uint16_t blk = os9_mem_alloc(&s_kernel.mem, OS9_BLK_RAM_IN_USE, false);
+            if (blk == OS9_DAT_FREE || blk >= 0x20u) {
+                os9_mem_release(&s_kernel.mem, blk);
+                break;
+            }
+            pad[n_pad++] = blk;
+        }
+        vid = os9_mem_alloc(&s_kernel.mem, OS9_BLK_VID_RAM, false);
+        CHECK(vid != OS9_DAT_FREE && vid >= 0x20u,
+              "no block for the screen past $20 (%u)", vid);
+        pid = os9_kernel_spawn(&s_kernel, "Worker6809", 0u, 0u, "K", 1u, &err);
+        os9_proc_t *gp = os9_kernel_find_proc(&s_kernel, pid);
+        CHECK(gp != NULL && os9_vm_copy_to_guest(&gp->vm, 0x0100u, code, sizeof(code)),
+              "could not set up the F$GBlkMp process");
+        gp->vm.cpu.pc = 0x0100u;
+        for (unsigned i = 0; i < 20u && gp->state != OS9_PROC_SLEEP; i++) {
+            (void)os9_kernel_step(&s_kernel, 2000u);
+        }
+        CHECK(gp->state == OS9_PROC_SLEEP && gp->vm.cpu.y == s_kernel.mem.num_blocks,
+              "F$GBlkMp did not return: state %d Y=%u", (int)gp->state, gp->vm.cpu.y);
+        bool same = true;
+        uint8_t got = 0u;
+        for (uint16_t i = 0; i < s_kernel.mem.num_blocks; i++) {
+            uint8_t v = 0xEEu;
+            (void)os9_vm_read8(&gp->vm, (uint16_t)(0x1FE0u + i), &v);
+            same = same && v == os9_mem_blkmap_flag(&s_kernel.mem, i);
+            if (i == vid) got = v;
+        }
+        CHECK(same && got == OS9_BLK_RAM_IN_USE && s_kernel.mem.flags[vid] == OS9_BLK_VID_RAM,
+              "F$GBlkMp gave the screen's block $%02X, or another block wrong", got);
+        CHECK(os9_kernel_send_signal(&s_kernel, pid, OS9_S_WAKE) == OS9_E_OK, "S$Wake");
+        status = 0xFFu;
+        CHECK(run_until_idle(&s_kernel, 100u, pid, &status) && status == 0u,
+              "F$GBlkMp process: exit status=%u", status);
+        os9_mem_release(&s_kernel.mem, vid);
+        for (unsigned j = 0; j < n_pad; j++) os9_mem_release(&s_kernel.mem, pad[j]);
+        CHECK(s_kernel.mem.free_blocks == baseline_free,
+              "memory leak after F$GBlkMp: free=%u expected=%u",
+              s_kernel.mem.free_blocks, baseline_free);
+    }
+
     /* 6. External hardware/kernel signal (Ctrl+C -> S$Intrpt) kills unintercepted
      *    sleeping process with exit status == OS9_S_INTRPT (3), and a second
      *    pending signal returns E$USigP (233). */
