@@ -4,6 +4,25 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## No joystick made from the keys
+
+2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with Thexder's branch).
+
+Ctrl+Q did not quit Thexder. `SS.Joy`, with no joystick to read, made one from the keys:
+the arrows were the stick, `Ctrl` and `Shift` its buttons, and with the keyboard mouse on,
+the pointer. Each frame Thexder reads its keys (`thexder+$2B52`: `Ctrl+Q` is `$0221`), then
+the stick, and with fire button 1 down it clears them (`thexder+$2ADC`). Holding `Ctrl`
+was that button. With `Ctrl` not a button, Thexder on the host (the `feat/thexder`
+branch) ended on `Ctrl+Q` during play, and the free blocks went from 238 to 252.
+
+That joystick is taken out, and the override no code but a test used with it. `SS.Joy`
+gives every window `A=0`, `X=0`, `Y=0`, as `vtio.asm` does a window not displayed. A
+joystick done properly is `design.md` §7 M10.
+
+- `test_os9_win`: `SS.Joy` with `Ctrl`, `Shift` and the arrows held, and with the keyboard
+  mouse's pointer and buttons, gives nothing. It fails with `Ctrl` planted back as button 1.
+- On the PicoCalc, in Thexder: `Ctrl+Q` quits, `Ctrl+P` pauses and `Alt+P` goes on.
+
 ## No hotkey for a window's font
 
 2026-12-15, on the host. Not yet on the PicoCalc.
