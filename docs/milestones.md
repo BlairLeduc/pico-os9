@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## No joystick made from the keys
 
-2026-12-15, on the host. Not yet on the PicoCalc.
+2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`, with Thexder's branch).
 
 Ctrl+Q did not quit Thexder. `SS.Joy`, with no joystick to read, made one from the keys:
 the arrows were the stick, `Ctrl` and `Shift` its buttons, and with the keyboard mouse on,
@@ -21,6 +21,7 @@ joystick done properly is `design.md` §7 M10.
 
 - `test_os9_win`: `SS.Joy` with `Ctrl`, `Shift` and the arrows held, and with the keyboard
   mouse's pointer and buttons, gives nothing. It fails with `Ctrl` planted back as button 1.
+- On the PicoCalc, in Thexder: `Ctrl+Q` quits, `Ctrl+P` pauses and `Alt+P` goes on.
 
 ## No hotkey for a window's font
 
