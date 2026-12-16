@@ -174,7 +174,8 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         case OS9_PCKEY_F1: case OS9_PCKEY_F2:
         case OS9_PCKEY_F3: case OS9_PCKEY_F4:
             return res_none();
-        case 's': case 'S': case OS9_PCKEY_F5:
+        /* Not Alt+S: it is a program's key, Thexder's sound off among them. */
+        case OS9_PCKEY_F5:
             return down ? res_hotkey(OS9_HOTKEY_STATUS_BAR) : res_none();
         case 'v': case 'V':
             return down ? res_hotkey(OS9_HOTKEY_VIEW) : res_none();
