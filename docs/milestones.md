@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## Thexder
 
-2026-12-15, on the host only; **not yet checked on the PicoCalc**.
+2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 EOU's Thexder (`/CMDS/thexder`, with its loader `/CMDS/thexs`, whose source is on the
 EOU disk) is an OS-9 program that draws by writing to its window's screen itself. It
@@ -32,9 +32,16 @@ between the two. Four things stopped it, and each now has a test that failed bef
 On the host, with a copy of EOU 1.0.1's disk and a harness that types and takes
 pictures of the panel, Thexder shows its title screen, and the game plays: the robot
 walks and jumps on the arrows through `SS.KySns`, the enemies move, the energy bar and
-score draw, and a game over starts again. Ctrl+P pauses it. Ctrl+Q, which should quit,
-did nothing in any form tried, so the way out, where it maps its own blocks back, is
-not yet seen; killed, it left no block behind.
+score draw, and a game over starts again. Killed, it left no block behind.
+
+On the PicoCalc it plays well. Three things around it were put right on their own
+branches: the font hotkeys, which changed its window under it and crashed it, are gone;
+`SS.Joy` no longer makes `Ctrl` a fire button, which had thrown away the `Ctrl+Q` that
+quits it; and `Alt+S`, its sound off, is no longer the status bar's. With those, `Ctrl+Q`
+quits it, by the way out where it maps its own blocks back, and both its windows go and
+its blocks come back (238 free to 252 on the host); `Ctrl+P` pauses, `Alt+P` goes on,
+and `Alt+S` turns its sound off. Its second window, which it draws into but never
+shows, looks like scraps of its pictures when chosen with `Alt+1`–`Alt+8`.
 
 Five planted bugs each failed a test. `tools/test.sh --strict` and `--sanitize` pass,
 25 of 25, and `tools/build.sh all` builds.
