@@ -88,7 +88,7 @@ int main(void) {
     CHECK((km.kysns & OS9_KYSNS_SPACE) == 0u, "Space release must clear bit 7");
 
     /* System hotkeys: Alt+1..8 (windows), Alt+Tab (cycle),
-     * Alt+S / Alt+F5 (status bar), Alt+Up/Down (bkl), Ctrl+Alt+Del (reboot). */
+     * Alt+F5 (status bar), Alt+Up/Down (bkl), Ctrl+Alt+Del (reboot). */
     (void)os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_ALT, false);
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, '1', false);
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_WIN_0, "Alt+1 window hotkey failed");
@@ -107,8 +107,12 @@ int main(void) {
             (void)os9_keymap_feed(&km, OS9_KBD_RELEASE, k_fkeys[i], false);
         }
     }
+    /* Alt+S is the program's, as on a CoCo 3 ('s'|$80), with Alt in SS.KySns:
+     * Thexder's sound off. */
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, 'S', false);
-    CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_STATUS_BAR, "Alt+S status bar hotkey failed");
+    CHECK(r.kind == OS9_KEY_CHAR && r.ch == 0xF3u && (km.kysns & OS9_KYSNS_ALT) != 0u,
+          "Alt+S is not the program's $F3 (kind %d, $%02X)", (int)r.kind, (unsigned)r.ch);
+    (void)os9_keymap_feed(&km, OS9_KBD_RELEASE, 'S', false);
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, 'v', false);
     CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_VIEW, "Alt+V view hotkey failed");
     r = os9_keymap_feed(&km, OS9_KBD_PRESS, OS9_PCKEY_F5, false);
