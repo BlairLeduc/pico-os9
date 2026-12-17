@@ -62,10 +62,11 @@ Eight more were planted for the review's fixes, and each failed a test.
 builds.
 
 On the PicoCalc it booted in 1,107 ms with nothing wrong in the log, and the owner
-played Thexder with its joystick (`Ctrl+J`): it worked perfectly. That build was the
-one before the review's fixes, which change only the edge cases above. Not reported
-on: each of the five modes, `Save /os9/os9.ini` and a reboot keeping the mode, and
-the keyboard mouse taking the arrows in its window.
+played Thexder with its joystick (`Ctrl+J`): it worked perfectly. EOU's Koronis Rift,
+played with the analog stick, worked as expected. That build was the one before the
+review's fixes, which change only the edge cases above. Not reported on: each of the
+five modes one by one, `Save /os9/os9.ini` and a reboot keeping the mode, and the
+keyboard mouse taking the arrows in its window.
 
 ## Thexder
 
