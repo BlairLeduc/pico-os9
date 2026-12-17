@@ -62,12 +62,14 @@ Eight more were planted for the review's fixes, and each failed a test.
 builds.
 
 On the PicoCalc it booted in 1,107 ms with nothing wrong in the log, and the owner
-played Thexder with its joystick (`Ctrl+J`): it worked perfectly. EOU's Koronis Rift,
-played with the analog stick, worked as expected. That build was the one before the
+played Thexder with its joystick (`Ctrl+J`) in R Digital: it worked perfectly. EOU's
+Koronis Rift, played in L Analog, worked as expected. So both ports and both kinds of
+stick have been played. That build was the one before the
 review's fixes, which change only the edge cases above. The mode saved with `Save
 /os9/os9.ini` came back after a reboot. In a window with the keyboard mouse on, the
 mouse had the arrows; in the next window the stick had them, and back again, the
-mouse. Not reported on: each of the five modes one by one.
+mouse. Not played: L Digital and R Analog, which are those two with the port
+swapped.
 
 ## Thexder
 
