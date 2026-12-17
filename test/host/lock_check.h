@@ -17,7 +17,7 @@
 
 typedef struct {
     os9_gp_mgr_t gp;
-    uint8_t      active_win;
+    uint8_t      active_win, joy_mode;
     uint16_t     gc_x, gc_y;
     struct {
         bool              defined, is_gfx;
@@ -43,6 +43,7 @@ static void lock_check_look(lock_seen_t *s) {
     memset(s, 0, sizeof(*s));
     memcpy(&s->gp, &m->gp, sizeof(s->gp));
     s->active_win = m->active_win;
+    s->joy_mode   = m->joy.mode;
     s->gc_x       = m->gc_x;
     s->gc_y       = m->gc_y;
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
@@ -76,6 +77,9 @@ static void lock_check_compare(void) {
     }
     if (a->active_win != b->active_win || a->gc_x != b->gc_x || a->gc_y != b->gc_y) {
         lock_check_wrong("the window displayed or the pointer's place changed without it");
+    }
+    if (a->joy_mode != b->joy_mode) {
+        lock_check_wrong("the joystick's mode, which the status bar shows, changed without it");
     }
     if (memcmp(a->win, b->win, sizeof(a->win)) != 0) {
         lock_check_wrong("a window changed without it");

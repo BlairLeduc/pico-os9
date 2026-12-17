@@ -146,6 +146,7 @@ void os9_ini_defaults(os9_ini_t *cfg) {
     cfg->console_sty  = OS9_STY_PC_64X32;
     cfg->status_bar   = true;
     cfg->subpixel     = true;
+    cfg->joystick     = OS9_JOY_OFF;
     cfg->ramdisk_mode = OS9_RAMDISK_PRESERVE;
     cfg->clock_mhz    = 0u; /* use build default (150 MHz unless built at 300) */
     cfg->lcd_bkl      = 0u; /* keep MCU default */
@@ -232,6 +233,15 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
         if (!sub && !streq_ci(val, "averaged")) return false;
         cfg->subpixel = sub;
         return true;
+    }
+    if (streq_ci(key, "joystick")) {
+        for (unsigned m = 0; m < OS9_JOY_MODES; m++) {
+            if (streq_ci(val, os9_joy_mode_key((os9_joy_mode_t)m))) {
+                cfg->joystick = (os9_joy_mode_t)m;
+                return true;
+            }
+        }
+        return false;
     }
     if (streq_ci(key, "ramdisk") || streq_ci(key, "r0")) {
         if (val[0] == '\0' || streq_ci(val, "preserve") || streq_ci(val, "auto")) {
@@ -499,6 +509,7 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     fmt_append(out, cap, &pos, "console_sty = %u\n", os9_ini_sty_cols(cfg->console_sty));
     fmt_append(out, cap, &pos, "status_bar = %s\n", cfg->status_bar ? "on" : "off");
     fmt_append(out, cap, &pos, "view = %s\n", cfg->subpixel ? "subpixel" : "averaged");
+    fmt_append(out, cap, &pos, "joystick = %s\n", os9_joy_mode_key(cfg->joystick));
 
     if (cfg->ramdisk_mode == OS9_RAMDISK_FORMAT) {
         fmt_append(out, cap, &pos, "ramdisk = format\n");

@@ -4,6 +4,69 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M10 — the keyboard joystick
+
+2026-12-17, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+The arrows are a CoCo 3 joystick, as in pico-coco3: L Analog, L Digital, Off, R Digital
+or R Analog, chosen in the `Alt+M` menu's new Joystick row and kept as `joystick` in
+`/os9/os9.ini`. Off is the default. A full-size stick was not wanted: the PicoCalc is
+meant to be carried (`design.md` §7 M10).
+
+- **The keys.** While it is on the arrows are the stick, `]` button 1 and `[` button 2,
+  and none of them is a character or an `SS.KySns` bit, so no key is both a program's
+  and a button. `Ctrl` is no button, and Thexder's `Ctrl+Q` reaches it. In a window
+  with the keyboard mouse on, the arrows are the mouse's and the brackets type. The status bar shows
+  `JLA`, `JLD`, `JRD` or `JRA`, dim where the mouse has the arrows.
+- **The stick.** Digital, an axis is at its edge while its arrow is held. Analog, a
+  run goes as pico-coco3's does, on the 60 Hz tick, and stays where it is let go. A
+  key down and up between two ticks counts until the tick after the next, so a tap
+  is not lost by a program the tick wakes.
+- **`SS.Joy`** is `vtio.asm`'s `GSJoy` over `JoyDrv`, settled in `design.md` §8 row
+  30. Two things came out of reading them: `X` chooses the buttons and the position
+  differently (3 and `$FF` read the left stick's buttons and the right's position),
+  and JoyDrv's search reads a stick at rest, or none, as `X=32`, `Y=31`, not 31 and
+  32. A window not displayed still reads 0, 0, 0.
+- **Real NitrOS-9.** A new case, `joy`, recorded from NitrOS-9 3.3.0 in XRoar, gives
+  the empty ports' answer for six selectors and a window not displayed;
+  `test_gfx_oracle` compares `SS.Joy`'s `A`, `X` and `Y` with it, and counts a case of
+  GetStat answers alone as something to compare. 86 cases match.
+- **A program.** `mod_joy`, a 6809 module, reads `SS.Joy` through the VM's `SWI2` trap
+  while `test_os9_joy` holds the keys as `pump_keyboard` gives them, in each mode and
+  with the keyboard mouse on.
+
+Not copied: `JoyDrv`'s `J$MsBtn`, by which a stick's buttons are the mouse's too; the
+keyboard mouse is the mouse here (§8 row 30). EOU's disk is not the tests' to fetch,
+so Thexder's `Ctrl+J` is for the PicoCalc.
+
+Gemini 4 Neon reviewed the branch, and five of its findings were put right, each with
+a test that fails without it:
+
+- **The status bar could show the wrong mode.** Core 1 read the mode twice, and Core 0
+  set it without the lock: it now reads it once, and the lock is taken to set it
+  (`lock_check` now watches the mode).
+- **A key held when the keyboard mouse came on stayed the stick's**, by `Ctrl+Tab` or
+  another window. The stick now has no key where the mouse has the arrows
+  (`os9_win_joy_keys`, after each key and hotkey, and on each tick).
+- **A tap could be lost by a program that sleeps to the tick**: the tick woke it and
+  forgot the tap before it ran. A tap now counts through the tick after.
+- **Tests that let bugs through:** `R$X`'s high byte, which does not choose the
+  stick; the four modes' letters and their dimming; and the oracle, which set `A` to
+  0 before `SS.Joy` could fail to.
+- Wording in this record, `design.md` and the code's comments.
+
+Twenty planted bugs each failed a test; two did not at first, a tap between two ticks
+of an analog stick and the status bar drawn with the stick off, and each now has one.
+Eight more were planted for the review's fixes, and each failed a test.
+`tools/test.sh --strict` and `--sanitize` pass, 26 of 26, and `tools/build.sh all`
+builds.
+
+On the PicoCalc it booted in 1,107 ms with nothing wrong in the log, and the owner
+played Thexder with its joystick (`Ctrl+J`): it worked perfectly. That build was the
+one before the review's fixes, which change only the edge cases above. Not reported
+on: each of the five modes, `Save /os9/os9.ini` and a reboot keeping the mode, and
+the keyboard mouse taking the arrows in its window.
+
 ## Thexder
 
 2026-12-15, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
@@ -71,7 +134,9 @@ Five planted bugs each failed a test. `tools/test.sh --strict` and `--sanitize` 
 
 ## `F$MapBlk` and `F$ClrBlk`
 
-2026-12-15, on the host only; **not yet checked on the PicoCalc**.
+2026-12-15, on the host. On the PicoCalc through EOU's Thexder, which maps its screen
+with both and its own blocks back when it ends (see "Thexder" above); confirmed by the
+owner on 2026-12-17.
 
 The two calls a program uses to map blocks of memory it names, such as a screen's, were
 missing and gave `E$UnkSvc`. They are there now, as NitrOS-9 3.3.0's kernel has them

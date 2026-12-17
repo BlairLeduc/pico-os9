@@ -123,7 +123,7 @@ static int test_aliases_and_roundtrip(void) {
     os9_ini_t b;
     os9_ini_defaults(&b);
     unsigned n2 = os9_ini_parse(&b, buf, len);
-    CHECK(n2 == 9u, "round-trip expected 9 keys, got %u", n2);
+    CHECK(n2 == 10u, "round-trip expected 10 keys, got %u", n2);
     CHECK(strcmp(a.boot_disk, b.boot_disk) == 0, "round-trip boot_disk");
     CHECK(a.cpu_mode == b.cpu_mode, "round-trip cpu_mode");
     CHECK(a.console_sty == b.console_sty, "round-trip console_sty");

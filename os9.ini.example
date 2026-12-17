@@ -39,6 +39,11 @@ status_bar = on
 # draws 80 columns in an 8x10 font, or averaged, which draws them in a 4x10 one.
 view = subpixel
 
+# The keyboard joystick that SS.Joy reads (change it at runtime in the Alt+M menu): off,
+# left-analog, left-digital, right-digital or right-analog. While it is on, the arrows
+# are the stick and ] and [ its buttons 1 and 2, and none of them types.
+joystick = off
+
 # Carrier SPI PSRAM RAM disk (/r0, 8 MB):
 #   preserve  - keep existing valid RBF filesystem across soft reboot (default)
 #   format    - always format a blank /r0 on boot

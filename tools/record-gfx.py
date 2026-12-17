@@ -73,6 +73,7 @@ CURSON, CURSOFF = b'\x05\x21', b'\x05\x20'
 NOSCALE = b'\x1b\x35\x00'
 INS, DEL = b'\x1f\x30', b'\x1f\x31'
 FBRGS = 0x96                                      # SS.FBRgs: the window's and border's colours
+JOY = 0x13                                        # SS.Joy: a joystick's buttons and position
 STRIDE = {1: 80, 2: 160, 5: 80, 6: 80, 7: 160, 8: 160}
 COLS = {1: 40, 2: 80, 5: 80, 6: 40, 7: 80, 8: 40}
 
@@ -91,8 +92,8 @@ class Case:
     def w(self, *b):
         self.ops.append((1, b''.join(b)))
 
-    def getstat(self, code):
-        self.ops.append((2, bytes([code, 0, 0, 0, 0])))
+    def getstat(self, code, x=0):
+        self.ops.append((2, bytes([code]) + w16(x, 0)))
 
     def fill(self, group, buf, data):
         """Write bytes into a buffer, through SS.MpGPB."""
@@ -785,6 +786,21 @@ def cases():
     c.w(esc(0x2E, 7, 1), at(4, 40), bar(75, 50), esc(0x2E, 0, 0))
     c.w(esc(0x2D, 7, 1, w16(100, 4)))
     c.dump()
+
+    # SS.Joy with nothing in either port (design.md §8 row 30): JoyDrv's search
+    # finds XRoar's 32767 at 32, and GSJoy gives 63 less Y. GSJoy takes the
+    # buttons of the left stick for any low byte of X but 0, and JoyDrv its
+    # position for 1 and 2. A window not displayed has 0, 0 and 0.
+    c = new('joy', 1)
+    for sel in (0, 1, 2, 3, 0xFF, 0x100):
+        c.getstat(JOY, sel)
+    c.open(1)
+    c.w(dwset(1, 0, 0, 40, 24, 2, 0, 0))
+    c.getstat(JOY, 0)
+    c.getstat(JOY, 1)
+    c.shut(1)
+    c.getstat(JOY, 1)
+
     for c in out:
         c.use(0)
         c.w(b'\x1b\x24')                        # DWEnd

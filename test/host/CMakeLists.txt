@@ -19,6 +19,7 @@ if (LWASM)
         "mod_parent:--6809:os9:os9"
         "mod_m7:--6809:os9:os9"
         "mod_mouse:--6809:os9:os9"
+        "mod_joy:--6809:os9:os9"
         # What the core embeds, for test_embedded_mods.
         "../../../src/core/mods/mount:--6809:os9:os9"
         "../../../src/core/mods/pcalc:--6809:os9:os9"
@@ -51,6 +52,7 @@ set(PICO_OS9_HOST_TESTS
     test_calendar
     test_console_fb
     test_os9_keymap
+    test_os9_joy
     test_sb_keys
     test_vm_6809
     test_vm_6309

@@ -10,6 +10,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "os9_joy.h"
+
 /* Southbridge event states (HW §6.2). */
 #define OS9_KBD_PRESS   1u
 #define OS9_KBD_HOLD    2u
@@ -114,6 +116,7 @@ typedef struct {
     bool    ms_btn_b_held;
     bool    ms_toggle_held;    /* Ctrl+Tab is down: a repeat is not another   */
     uint8_t kysns;             /* live SS.KySns bitmask                       */
+    uint8_t joy;               /* the keyboard joystick's keys held (OS9_JOYK_*) */
 } os9_keymap_t;
 
 void os9_keymap_init(os9_keymap_t *km);
@@ -124,10 +127,13 @@ void os9_keymap_clear_transient(os9_keymap_t *km);
  * If `kysns_mode` is true (SS.KySns SetStat X!=0), arrows and Space update
  * `km->kysns` without emitting an OS-9 SCF character.
  * If `mouse_mode` is true, OS-9's keyboard mouse is on in this window: the arrows
- * move the pointer and F1 / F2 are the buttons, and none of them is a character. */
+ * move the pointer and F1 / F2 are the buttons, and none of them is a character.
+ * If `joy_mode` is true, and not `mouse_mode`, the keyboard joystick is on: the
+ * arrows and `]` and `[` are held in `km->joy`, and are neither characters nor
+ * SS.KySns bits (design.md §7 M10). */
 os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
                                     uint8_t code, bool kysns_mode,
-                                    bool mouse_mode);
+                                    bool mouse_mode, bool joy_mode);
 
 os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
                                  bool kysns_mode);

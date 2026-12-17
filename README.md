@@ -80,7 +80,7 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 | `Alt+V` | Show 640-wide graphics and 80-column text by sub-pixel, or averaged |
 | `Alt+Up` / `Alt+Down` | Adjust LCD backlight |
 | `Ctrl+Tab` | Turn OS-9's keyboard mouse on or off in this window (`Ctrl+Clear` on a CoCo 3); the status bar shows `M` |
-| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, VM speed, bar, backlight, save INI, reboot) |
+| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, VM speed, bar, joystick, backlight, save INI, reboot) |
 | `Ctrl+Alt+Del` | Clean soft reboot (flushes caches; preserves `/r0` when `ramdisk = preserve`) |
 
 While the keyboard mouse is on, these keys are the mouse and not characters:
@@ -97,8 +97,33 @@ The PicoCalc's own keyboard firmware sends nothing for `Shift+Left` and
 [picocalc-pkb2](https://github.com/BlairLeduc/picocalc-pkb2) either works.
 
 The program draws the pointer, as on a CoCo 3, so a shell window shows none.
-There is no joystick yet: `SS.Joy` reports nothing pressed and the stick at
-`0`, `0`, whatever keys are held.
+
+## Joystick
+
+The arrows can be a CoCo 3 joystick, as in pico-coco3. Choose it in the `Alt+M`
+menu, or with `joystick` in `/os9/os9.ini`:
+
+| Mode | The stick |
+|---|---|
+| L Analog | The left port. A run moves one place, then faster, up to 48 places a second, and stays where it is let go |
+| L Digital | The left port. The stick is at the edge while an arrow is held, and in the middle when none is |
+| Off | Both ports empty (the default). The arrows and the brackets are keys |
+| R Digital | The right port, as L Digital |
+| R Analog | The right port, as L Analog |
+
+While it is on, these keys are the stick and not characters, and the status bar
+shows `JLA`, `JLD`, `JRD` or `JRA`:
+
+| Key | Action |
+|---|---|
+| Arrows | The stick |
+| `]` | Button 1 |
+| `[` | Button 2 |
+
+`Ctrl`, `Shift` and the rest are still keys, so a program's own keys (Thexder's
+`Ctrl+Q`) still reach it. In a window with the keyboard mouse on, the arrows are the
+mouse's and `]` and `[` type, and the stick stays where it is. Only the window
+displayed reads the stick.
 
 ## Resident OS-9 Utilities
 

@@ -720,8 +720,9 @@ static void handle_hotkey(os9_hotkey_t hk) {
         /* M4: release any held mouse buttons and transient kysns before overlay. */
         os9_win_mouse_button(&s_win_mgr, 0u, false);
         os9_win_mouse_button(&s_win_mgr, 1u, false);
-        /* The menu takes the keys' releases from here on. */
+        /* The menu takes the keys' releases from here on, the stick's too. */
         os9_keymap_clear_transient(&s_keymap);
+        os9_joy_keys(&s_win_mgr.joy, 0u);
         os9_win_mouse_button(&s_win_mgr, 0u, false);
         os9_win_mouse_button(&s_win_mgr, 1u, false);
         os9_overlay_toggle(&s_overlay);
@@ -909,6 +910,7 @@ static bool save_current_ini(void *ctx) {
     }
     snap.status_bar = s_win_mgr.status_bar;
     snap.subpixel   = s_win_mgr.subpixel;
+    snap.joystick   = (os9_joy_mode_t)s_win_mgr.joy.mode;
     if (snap.clock_mhz != 150u && snap.clock_mhz != 300u) {
         snap.clock_mhz = (uint16_t)(g_board.clk_sys_hz / 1000000u);
     }
@@ -1208,6 +1210,17 @@ static void ov_on_set_bar(void *ctx, bool on) {
     os9_win_set_status_bar(&s_win_mgr, on);
 }
 
+static os9_joy_mode_t ov_on_get_joy(void *ctx) {
+    (void)ctx;
+    return (os9_joy_mode_t)s_win_mgr.joy.mode;
+}
+
+static void ov_on_set_joy(void *ctx, os9_joy_mode_t mode) {
+    (void)ctx;
+    os9_win_set_joystick(&s_win_mgr, mode);
+    log_printf("joystick: %s\n", os9_joy_mode_label(mode));
+}
+
 static void ov_on_reboot(void *ctx) {
     (void)ctx;
     trigger_clean_reboot();
@@ -1220,7 +1233,7 @@ static void pump_keyboard(bool feed_os9) {
             /* Keep Alt/Ctrl/Shift state synced even while overlay is open. */
             if (code == OS9_PCKEY_ALT || code == OS9_PCKEY_CTRL ||
                 code == OS9_PCKEY_SHL || code == OS9_PCKEY_SHR) {
-                (void)os9_keymap_feed_ex(&s_keymap, state, code, false, false);
+                (void)os9_keymap_feed_ex(&s_keymap, state, code, false, false, false);
                 continue;
             }
             /* L9: Ctrl+Alt+Del still works cleanly while overlay is open. */
@@ -1237,7 +1250,8 @@ static void pump_keyboard(bool feed_os9) {
         os9_key_result_t res = os9_keymap_feed_ex(
             &s_keymap, state, code,
             feed_os9 ? aw->scf.kysns_mode : false,
-            os9_win_mouse_is_enabled(&s_win_mgr));
+            os9_win_mouse_is_enabled(&s_win_mgr),
+            os9_joy_on(&s_win_mgr.joy));
         if (feed_os9) {
             os9_scf_set_kysns(&aw->scf, s_keymap.kysns);
         }
@@ -1246,6 +1260,9 @@ static void pump_keyboard(bool feed_os9) {
         } else if (res.kind == OS9_KEY_CHAR && feed_os9) {
             os9_io_scf_feed(&s_io, &s_kernel, &aw->scf, res.ch);
         }
+        /* After the hotkey: Ctrl+Tab and another window can give the arrows to the
+         * keyboard mouse. */
+        os9_win_joy_keys(&s_win_mgr, s_keymap.joy);
     }
 }
 
@@ -1395,6 +1412,7 @@ int main(void) {
     os9_win_mgr_set_tone(&s_win_mgr, on_audio_tone, NULL);
     os9_win_set_status_bar(&s_win_mgr, g_ini.status_bar);
     os9_win_set_subpixel(&s_win_mgr, g_ini.subpixel);
+    os9_win_set_joystick(&s_win_mgr, g_ini.joystick);
 
     os9_kernel_set_bell_cb(&s_kernel, on_audio_bell, NULL);
     os9_kernel_set_stime_cb(&s_kernel, on_kernel_stime, NULL);
@@ -1498,6 +1516,8 @@ int main(void) {
         .on_set_speed_khz = set_vm_speed_khz,
         .on_save_ini      = save_current_ini,
         .on_reboot        = ov_on_reboot,
+        .on_get_joy       = ov_on_get_joy,
+        .on_set_joy       = ov_on_set_joy,
     };
     os9_overlay_init(&s_overlay, &ov_ops);
     os9_overlay_set_lock(&s_overlay, win_lock_cb, win_unlock_cb, NULL);

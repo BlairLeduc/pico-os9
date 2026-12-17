@@ -1818,15 +1818,24 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         proc->vm.cpu.x = 2u;
         return OS9_E_OK;
 
-    case OS9_SS_JOY:
-        /* vtio.asm L1263-1315 gives a window not displayed A=0 (no button), X=0, Y=0.
-         * There is no joystick yet (§7 M10), and every window has that answer. One
-         * made from the keys held Ctrl as button 1, and Thexder, seeing its fire
-         * button down, threw away the Ctrl+Q that quits it. */
-        proc->vm.cpu.a = 0u;
-        proc->vm.cpu.x = 0u;
-        proc->vm.cpu.y = 0u;
+    case OS9_SS_JOY: {
+        /* vtio.asm GSJoy (design.md §8 row 30): a window not displayed has A=0 (no
+         * button), X=0, Y=0; the one displayed reads the ports, where the keyboard
+         * joystick is plugged into one or none. */
+        if (w->win_id != w->mgr->active_win) {
+            proc->vm.cpu.a = 0u;
+            proc->vm.cpu.x = 0u;
+            proc->vm.cpu.y = 0u;
+            return OS9_E_OK;
+        }
+        uint8_t  a;
+        uint16_t jx, jy;
+        os9_joy_read(&w->mgr->joy, (uint8_t)(proc->vm.cpu.x & 0xFFu), &a, &jx, &jy);
+        proc->vm.cpu.a = a;
+        proc->vm.cpu.x = jx;
+        proc->vm.cpu.y = jy;
         return OS9_E_OK;
+    }
 
     case OS9_SS_CURSR: {
         auto_define_if_needed(w);
@@ -3221,6 +3230,7 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
     mgr->status_dirty = true;
     mgr->monitor_type = 1u; /* RGB */
     memcpy(mgr->default_pal, os9_coco3_default_pal, 16u);
+    os9_joy_init(&mgr->joy);
     mgr->mouse.actv   = 1u;   /* Right mouse port active by default (vtio.asm) */
     mgr->mouse.res    = 1u;   /* Hi-res 1-pixel steps                          */
     mgr->mouse.to_tm  = 120u; /* Default 2-second button timeout               */
@@ -3714,6 +3724,10 @@ void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down) {
 void os9_win_mouse_tick(os9_win_mgr_t *mgr) {
     if (mgr == NULL) return;
     os9_mouse_state_t *m = &mgr->mouse;
+    /* The keyboard mouse may have taken the arrows from the stick since the keys
+     * last changed: Ctrl+Tab, or a window that has it displayed. */
+    if (os9_win_mouse_is_enabled(mgr)) os9_joy_keys(&mgr->joy, 0u);
+    os9_joy_tick(&mgr->joy);
     m->ts_st++;
     if (m->ttsa < 0xFFu) m->ttsa++;
     if (m->ttsb < 0xFFu) m->ttsb++;
@@ -3724,6 +3738,20 @@ void os9_win_mouse_tick(os9_win_mgr_t *mgr) {
             m->cctb = 0u;
         }
     }
+}
+
+void os9_win_set_joystick(os9_win_mgr_t *mgr, os9_joy_mode_t mode) {
+    if (mgr == NULL) return;
+    mgr_lock(mgr);
+    os9_joy_set_mode(&mgr->joy, mode);
+    mgr->status_dirty = true;
+    mgr_unlock(mgr);
+}
+
+/* The keys the stick has: none where the keyboard mouse has the arrows. */
+void os9_win_joy_keys(os9_win_mgr_t *mgr, uint8_t keys) {
+    if (mgr == NULL) return;
+    os9_joy_keys(&mgr->joy, os9_win_mouse_is_enabled(mgr) ? 0u : keys);
 }
 
 /* ---- Panel + Status Bar Scanline Renderer ----------------------------- */
@@ -3810,6 +3838,18 @@ static void render_status_bar_line(const os9_win_mgr_t *mgr,
     if (aw->kbd_mouse) {
         chars[20] = 'M';
         fgs[20]   = 0x07E0u; /* bright green */
+    }
+
+    /* The keyboard joystick at columns 39..41, JLA, JLD, JRD or JRA, dim where the
+     * keyboard mouse has the arrows. The mode is read once: Core 0 may change it. */
+    uint8_t mode = __atomic_load_n(&mgr->joy.mode, __ATOMIC_ACQUIRE);
+    if (mode != OS9_JOY_OFF && mode < OS9_JOY_MODES) {
+        bool    l    = mode == OS9_JOY_L_ANALOG || mode == OS9_JOY_L_DIGITAL;
+        bool    an   = mode == OS9_JOY_L_ANALOG || mode == OS9_JOY_R_ANALOG;
+        chars[39] = 'J';
+        chars[40] = l ? 'L' : 'R';
+        chars[41] = an ? 'A' : 'D';
+        for (unsigned c = 39u; c <= 41u; c++) fgs[c] = aw->kbd_mouse ? fg_dim : 0x07E0u;
     }
 
     /* Window indicators 0..7 at columns 22..37. */

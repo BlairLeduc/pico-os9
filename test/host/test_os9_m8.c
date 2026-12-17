@@ -679,15 +679,15 @@ static int test_keyboard_mouse(void) {
             /* Drive mouse strictly through os9_keymap_feed_ex(mouse_mode=true):
              * Right -> Down -> F1 (Button A). */
             os9_key_result_t r;
-            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false, true);
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false, true, false);
             M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_RIGHT);
             M8_CHECK(os9_win_mouse_hotkey(wm, r.hotkey, r.ch));
 
-            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false, true);
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false, true, false);
             M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_DOWN);
             M8_CHECK(os9_win_mouse_hotkey(wm, r.hotkey, r.ch));
 
-            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_F1, false, true);
+            r = os9_keymap_feed_ex(&km, OS9_KBD_PRESS, OS9_PCKEY_F1, false, true, false);
             M8_CHECK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_MOUSE_BTN_A_DN);
             M8_CHECK(os9_win_mouse_hotkey(wm, r.hotkey, r.ch));
         }
@@ -770,6 +770,9 @@ static uint32_t ov_m_get_spd(void *ctx)      { return ((ov_mock_t *)ctx)->speed_
 static void ov_m_set_spd(void *ctx, uint32_t k) { ((ov_mock_t *)ctx)->speed_khz = k; }
 static bool ov_m_save(void *ctx)             { ov_mock_t *m = (ov_mock_t *)ctx; m->saves++; return m->save_ret; }
 static void ov_m_reboot(void *ctx)           { ((ov_mock_t *)ctx)->reboots++; }
+static os9_joy_mode_t ov_m_joy = OS9_JOY_R_DIGITAL;
+static os9_joy_mode_t ov_m_get_joy(void *ctx) { (void)ctx; return ov_m_joy; }
+static void ov_m_set_joy(void *ctx, os9_joy_mode_t j) { (void)ctx; ov_m_joy = j; }
 
 static int test_overlay_menu(void) {
     ov_mock_t m;
@@ -790,6 +793,8 @@ static int test_overlay_menu(void) {
         .on_get_speed_khz = ov_m_get_spd,
         .on_set_speed_khz = ov_m_set_spd,
         .on_reboot        = ov_m_reboot,
+        .on_get_joy       = ov_m_get_joy,
+        .on_set_joy       = ov_m_set_joy,
     };
 
     os9_overlay_t ov;
@@ -846,19 +851,34 @@ static int test_overlay_menu(void) {
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(!m.bar);
 
-    /* Down -> LCD Bright (item 6), Right -> 144 */
+    /* Down -> Joystick (item 6), as it was when the menu opened. Right goes to the
+     * right port's analog stick, and on round to the left's; Left comes back. */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
+    M8_CHECK(ov.sel == 6u && memcmp(ov.snap_chars[8], "> Joystick  : R Digital ", 24u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
+    M8_CHECK(ov_m_joy == OS9_JOY_R_ANALOG);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
+    M8_CHECK(ov_m_joy == OS9_JOY_L_ANALOG);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
+    M8_CHECK(ov_m_joy == OS9_JOY_L_DIGITAL);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
+    M8_CHECK(ov_m_joy == OS9_JOY_OFF && memcmp(ov.snap_chars[8], "> Joystick  : Off ", 18u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_LEFT, false));
+    M8_CHECK(ov_m_joy == OS9_JOY_L_DIGITAL);
+
+    /* Down -> LCD Bright (item 7), Right -> 144 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.lcd_bkl == 144u);
 
-    /* Down -> Key Bright (item 7), Right -> 48 */
+    /* Down -> Key Bright (item 8), Right -> 48 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT, false));
     M8_CHECK(m.kbd_bkl == 48u);
 
-    /* Down -> Save /os9/os9.ini (item 8): NULL callback -> failed message. */
+    /* Down -> Save /os9/os9.ini (item 9): NULL callback -> failed message. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
-    M8_CHECK(ov.sel == 8u);
+    M8_CHECK(ov.sel == 9u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(strstr(ov.msg, "failed") != NULL);
 
@@ -872,16 +892,18 @@ static int test_overlay_menu(void) {
     M8_CHECK(m.saves == 2 && strstr(ov.msg, "failed") != NULL);
 
     /* Verify scanline compositing draws cyan border (0x07FF) inside modal box.
-     * Box height = 16*10 + 16 = 176 px -> OV_BOX_Y = (320 - 176) / 2 = 72. */
+     * Box height = 17*10 + 16 = 186 px -> OV_BOX_Y = (320 - 186) / 2 = 67. */
     uint16_t row[OS9_PANEL_W];
     memset(row, 0, sizeof(row));
-    os9_overlay_composite_scanline(&ov, 72u, row);
+    os9_overlay_composite_scanline(&ov, 66u, row);
+    M8_CHECK(row[26] == 0x0000u);
+    os9_overlay_composite_scanline(&ov, 67u, row);
     M8_CHECK(row[26] == 0x07FFu);
     M8_CHECK(row[0] == 0x0000u);
 
-    /* Down -> Soft Reboot (item 9): closes overlay and invokes on_reboot. */
+    /* Down -> Soft Reboot (item 10): closes overlay and invokes on_reboot. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN, false));
-    M8_CHECK(ov.sel == 9u);
+    M8_CHECK(ov.sel == 10u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER, false));
     M8_CHECK(!ov.open && m.reboots == 1);
 

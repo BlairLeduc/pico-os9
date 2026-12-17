@@ -90,6 +90,7 @@ static const struct {
     { "gcursor-ov", NULL },
     { "gcursor-win", NULL },
     { "gpbufs", NULL },     { "gpdef", NULL },      { "tall25", NULL },
+    { "joy", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
@@ -296,7 +297,7 @@ static int replay(const char *name, bool say) {
     wm.selected_win  = selected_win;
     wm.selected_ctx  = &selected;
     int        bad   = 0;
-    unsigned   dumps = 0u, writes = 0u;
+    unsigned   dumps = 0u, writes = 0u, stats = 0u;
     size_t     i     = 5u;
     while (i + 3u <= len) {
         uint8_t        op = rec[i];
@@ -326,15 +327,18 @@ static int replay(const char *name, bool say) {
             }
             break;
         case OP_GETSTT: {
-            proc.vm.cpu.a = 0u;
+            stats++;
+            proc.vm.cpu.a = pl[0] == OS9_SS_JOY ? 0xFFu : 0u;   /* SS.Joy has to set it */
             proc.vm.cpu.b = pl[0];
             proc.vm.cpu.x = (uint16_t)be16(&pl[1]);
             proc.vm.cpu.y = (uint16_t)be16(&pl[3]);
             err = os9_win_getstt(w, &proc, pl[0]);
-            /* D is an answer only from SS.FBRgs; from the rest it is the path's number. */
+            /* D is an answer only from SS.FBRgs, and A from SS.Joy; from the rest it is
+             * the path's number and the code. */
             unsigned wd = be16(&rec[i]), wx = be16(&rec[i + 2u]), wy = be16(&rec[i + 4u]);
             unsigned d  = (unsigned)(proc.vm.cpu.a << 8) | proc.vm.cpu.b;
-            if (pl[0] != OS9_SS_FBRGS) d = wd;
+            if (pl[0] == OS9_SS_JOY) d = (d & 0xFF00u) | (wd & 0x00FFu);
+            else if (pl[0] != OS9_SS_FBRGS) d = wd;
             if (err == OS9_E_OK && (d != wd || proc.vm.cpu.x != wx || proc.vm.cpu.y != wy)) {
                 bad++;
                 if (say) {
@@ -402,7 +406,7 @@ static int replay(const char *name, bool say) {
         fprintf(stderr, "  %s: the lock was not held as it has to be\n", name);
         return -1;
     }
-    if (dumps == 0u) {
+    if (dumps == 0u && stats == 0u) {
         fprintf(stderr, "%s: nothing to compare\n", path);
         return -1;
     }

@@ -13,6 +13,7 @@ void os9_keymap_clear_transient(os9_keymap_t *km) {
     km->ms_btn_a_held = false;
     km->ms_btn_b_held = false;
     km->ms_toggle_held = false;
+    km->joy = 0u;
     km->kysns &= (uint8_t)(OS9_KYSNS_SHIFT | OS9_KYSNS_CTRL | OS9_KYSNS_ALT);
 }
 
@@ -54,7 +55,7 @@ static uint8_t apply_vtio_alt(uint8_t ch) {
 
 os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
                                     uint8_t code, bool kysns_mode,
-                                    bool mouse_mode) {
+                                    bool mouse_mode, bool joy_mode) {
     if (km == NULL || state == 0u) {
         return res_none();
     }
@@ -70,6 +71,7 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
             km->shift_l = true;
             /* HW §6.3: MCU swallows Shift+Left/Right releases; clear held bits. */
             km->kysns &= (uint8_t)~(OS9_KYSNS_LEFT | OS9_KYSNS_RIGHT);
+            km->joy &= (uint8_t)~(OS9_JOYK_LEFT | OS9_JOYK_RIGHT);
         } else if (release) {
             km->shift_l = false;
         }
@@ -80,6 +82,7 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
         if (down) {
             km->shift_r = true;
             km->kysns &= (uint8_t)~(OS9_KYSNS_LEFT | OS9_KYSNS_RIGHT);
+            km->joy &= (uint8_t)~(OS9_JOYK_LEFT | OS9_JOYK_RIGHT);
         } else if (release) {
             km->shift_r = false;
         }
@@ -127,6 +130,29 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
     case ' ':             sense_bit = OS9_KYSNS_SPACE; break;
     default: break;
     }
+
+    /* The keyboard joystick's keys: the arrows, and `]` and `[` as its buttons, with
+     * Shift too. Shift+Tab and Shift+Del, which the stock firmware sends for
+     * Shift+Left and Shift+Right, stay keys. Alt+Up and Alt+Down stay the
+     * backlight's. A key comes up off the stick whatever has changed since. */
+    uint8_t joy_bit = 0u;
+    switch (code) {
+    case OS9_PCKEY_PGUP:
+    case OS9_PCKEY_UP:    joy_bit = OS9_JOYK_UP;    break;
+    case OS9_PCKEY_PGDN:
+    case OS9_PCKEY_DOWN:  joy_bit = OS9_JOYK_DOWN;  break;
+    case OS9_PCKEY_LEFT:  joy_bit = OS9_JOYK_LEFT;  break;
+    case OS9_PCKEY_RIGHT: joy_bit = OS9_JOYK_RIGHT; break;
+    case ']': case '}':   joy_bit = OS9_JOYK_BTN1;  break;
+    case '[': case '{':   joy_bit = OS9_JOYK_BTN2;  break;
+    default: break;
+    }
+    if (release) km->joy &= (uint8_t)~joy_bit;
+    if (joy_mode && !mouse_mode && joy_bit != 0u && !km->alt && (down || hold)) {
+        if (down) km->joy |= joy_bit;
+        return res_none();
+    }
+
     if (sense_bit != 0u) {
         if (down)         km->kysns |= sense_bit;
         else if (release) km->kysns &= (uint8_t)~sense_bit;
@@ -311,5 +337,5 @@ os9_key_result_t os9_keymap_feed_ex(os9_keymap_t *km, uint8_t state,
 
 os9_key_result_t os9_keymap_feed(os9_keymap_t *km, uint8_t state, uint8_t code,
                                  bool kysns_mode) {
-    return os9_keymap_feed_ex(km, state, code, kysns_mode, false);
+    return os9_keymap_feed_ex(km, state, code, kysns_mode, false, false);
 }
