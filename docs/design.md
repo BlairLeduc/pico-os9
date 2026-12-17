@@ -9,8 +9,8 @@ process executes unmodified **MC6809 or HD6309 NitrOS-9 Level 2
 binaries** inside a lightweight per-process virtual machine whose
 `SWI2` system calls trap directly into the ARM kernel.
 
-**Status: M0–M9 complete**, 2026-12-11. Core scoping
-decisions (§1, §5) are approved; M0–M9 passed both host CTest and real
+**Status: M0–M10 complete**, M9 on 2026-12-11 and M10 on 2026-12-17. Core scoping
+decisions (§1, §5) are approved; M0–M10 passed both host CTest and real
 PicoCalc hardware verification (`docs/milestones.md`).
 Guest ABI facts taken from memory rather than verified directly against
 NitrOS-9 sources or executed binaries are tracked in §8 and must be
@@ -797,7 +797,7 @@ verification on the PicoCalc (`EL §14.3`).
 - Multi-hour soak test running concurrent processes, window updates,
   pipes, and `/r0` + SD I/O.
 
-### M10 — Joystick
+### M10 — Joystick (complete, 2026-12-17)
 - The arrows are a CoCo 3 joystick, as in pico-coco3, and a full-size stick is not
   wanted: the PicoCalc is meant to be carried. Five modes, chosen in the `Alt+M`
   menu and saved as `joystick` in `/os9/os9.ini`: L Analog, L Digital, Off, R Digital

@@ -247,7 +247,7 @@ build/host/pico-os9-host --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <d
 | [docs/design.md](docs/design.md) | Full architecture: ARM kernel, 6809/6309 VM, OS-9 Level 2 ABI, storage, windowing/graphics, pin map, memory budget, milestones (§7), and settled ABI/hardware table (§8) |
 | [docs/hardware-notes.md](docs/hardware-notes.md) | PicoCalc hardware wiring, protocols, timing, measured costs, and quirks (`HW §N`) |
 | [docs/emulator-lessons.md](docs/emulator-lessons.md) | Engineering lessons carried over from the `pico-atom` / `pico-coco` / `pico-coco3` family (`EL §N`) |
-| [docs/milestones.md](docs/milestones.md) | Dated hardware and host verification record for milestones M0–M9 |
+| [docs/milestones.md](docs/milestones.md) | Dated hardware and host verification record for milestones M0–M10 |
 | [os9.ini.example](os9.ini.example) | Commented sample `/os9/os9.ini` configuration file |
 
 ## Licence

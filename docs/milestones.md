@@ -69,7 +69,7 @@ review's fixes, which change only the edge cases above. The mode saved with `Sav
 /os9/os9.ini` came back after a reboot. In a window with the keyboard mouse on, the
 mouse had the arrows; in the next window the stick had them, and back again, the
 mouse. Not played: L Digital and R Analog, which are those two with the port
-swapped.
+swapped. The owner marked M10 complete on that.
 
 ## Thexder
 
