@@ -2,7 +2,7 @@
 #
 # Line endings: Unix LF, Windows CRLF, or native OS-9 bare CR ($0D) are all
 # accepted. You can also write/update this file directly from OS-9 via
-# `pcalc save` or the Alt+M System Menu ("Save /os9/os9.ini").
+# `pcalc save` or the F5 System Menu ("Save /os9/os9.ini").
 #
 # Paths containing '#', ';', quotes, or leading/trailing spaces should be
 # enclosed in double quotes, e.g. d0 = "/os9/my #1 disk.dsk".
@@ -31,15 +31,15 @@ cpu = 6309
 # Initial /term text mode (columns or PicoCalc STy): 40 (16), 53 (17), 64 (18), 80 (19).
 console_sty = 64
 
-# 10 px bottom status bar: on or off (toggle at runtime with Alt+S / Alt+F5).
+# 10 px bottom status bar: on or off (toggle at runtime with F4 or the F5 menu).
 status_bar = on
 
 # How 640-wide graphics and 80-column text are fitted to the 320-pixel panel (change it
-# at runtime with Alt+V): subpixel, which uses the panel's red, green and blue stripes and
+# at runtime in the F5 menu): subpixel, which uses the panel's red, green and blue stripes and
 # draws 80 columns in an 8x10 font, or averaged, which draws them in a 4x10 one.
 view = subpixel
 
-# The keyboard joystick that SS.Joy reads (change it at runtime in the Alt+M menu): off,
+# The keyboard joystick that SS.Joy reads (change it at runtime in the F5 menu): off,
 # left-analog, left-digital, right-digital or right-analog. While it is on, the arrows
 # are the stick and ] and [ its buttons 1 and 2, and none of them types.
 joystick = off

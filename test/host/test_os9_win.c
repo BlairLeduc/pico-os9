@@ -535,7 +535,8 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
              "display 1b 61 f8 00 1b 40 00 50 00 50 1b 53 00 1e >/w3\r");
     CHECK(os9_gfx_get_pixel(&wm->wins[3].gfx, 80, 80) == 0xF800u, "STy 22 display FCircle pixel");
 
-    /* Verify Alt+Tab cycling visits all active windows cleanly. */
+    /* F3 visits the windows in use in turn, and Shift+F3 the other way, past the
+     * ones not in use (/w6, /w7). */
     CHECK(wm->active_win == 0u, "initial active window is /term");
     CHECK(os9_win_cycle(wm) == 1u, "cycle 0 -> 1");
     CHECK(os9_win_cycle(wm) == 2u, "cycle 1 -> 2");
@@ -543,6 +544,10 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     CHECK(os9_win_cycle(wm) == 4u, "cycle 3 -> 4");
     CHECK(os9_win_cycle(wm) == 5u, "cycle 4 -> 5");
     CHECK(os9_win_cycle(wm) == 0u, "cycle 5 -> 0");
+    CHECK(os9_win_cycle_back(wm) == 5u && wm->active_win == 5u, "back 0 -> 5");
+    CHECK(os9_win_cycle_back(wm) == 4u, "back 5 -> 4");
+    CHECK(os9_win_cycle(wm) == 5u, "cycle 4 -> 5");
+    CHECK(os9_win_cycle(wm) == 0u, "cycle 5 -> 0 again");
 
     /* Verify dynamic /w allocates next free window (/w6, since /w1../w5 are active). */
     CHECK(os9_win_alloc_dynamic(wm) == 6u, "dynamic /w should pick /w6");

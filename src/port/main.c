@@ -69,7 +69,6 @@ static sd_blk_boot_t        g_sd_boot;
 static uint32_t             g_boot_ms;
 
 static volatile bool     g_core1_ready;
-static volatile int8_t   g_req_bkl_delta    = 0;    /* -1 / +1 backlight step */
 static volatile uint32_t g_req_lcd_seq      = 0u;
 static volatile uint32_t g_done_lcd_seq     = 0u;
 static volatile uint8_t  g_req_lcd_val      = 160u;
@@ -345,13 +344,6 @@ static void apply_kbd_bkl_set(uint8_t val) {
     }
 }
 
-static void apply_backlight_delta(int8_t delta) {
-    int val = (int)s_backlight + (int)delta * 16;
-    if (val < 16)  val = 16;
-    if (val > 240) val = 240;
-    apply_backlight_set((uint8_t)val);
-}
-
 static void core1_main(void) {
     /* Core 1 NEVER calls sleep_us/sleep_ms (HW §9.7): use busy_wait_us_32. */
     uint32_t lcd_hz = lcd_init();
@@ -474,7 +466,7 @@ static void core1_main(void) {
         boot_banner_printf(fb0, 12u, "/dd (/h0): NOT FOUND (SD det=%d fat=%d)\n",
                            (int)g_sd_boot.card_present, g_sd_boot.fat_rc);
     }
-    boot_banner_printf(fb0, 8u, "Alt+1..8/Tab:Win  Alt+M:Menu\n");
+    boot_banner_printf(fb0, 8u, "F3:Window  F4:Status bar  F5:Menu\n");
     os9_cfb_set_color(fb0, 15u, 0u);
     s_win_mgr.panel_dirty = true;
     (void)lcd_flush_active_window();
@@ -524,13 +516,7 @@ static void core1_main(void) {
         }
         log_pump();
 
-        /* 4. Handle backlight requests from Core 0 hotkeys, pcalc, or Alt+M menu. */
-        int8_t bkl_delta = g_req_bkl_delta;
-        if (bkl_delta != 0) {
-            g_req_bkl_delta = 0;
-            apply_backlight_delta(bkl_delta);
-            busy = true;
-        }
+        /* 4. Handle backlight requests from pcalc or the F5 menu. */
         uint32_t lcd_seq = g_req_lcd_seq;
         if (lcd_seq != seen_lcd_seq) {
             __dmb();
@@ -674,53 +660,27 @@ static void trigger_clean_reboot(void) {
 
 static void handle_hotkey(os9_hotkey_t hk) {
     switch (hk) {
-    case OS9_HOTKEY_WIN_0:
-    case OS9_HOTKEY_WIN_1:
-    case OS9_HOTKEY_WIN_2:
-    case OS9_HOTKEY_WIN_3:
-    case OS9_HOTKEY_WIN_4:
-    case OS9_HOTKEY_WIN_5:
-    case OS9_HOTKEY_WIN_6:
-    case OS9_HOTKEY_WIN_7: {
-        uint8_t wid = (uint8_t)(hk - OS9_HOTKEY_WIN_0);
-        (void)os9_win_select(&s_win_mgr, wid);
-        os9_win_t *nw = os9_win_get(&s_win_mgr, wid);
-        log_printf("win: select %u (def=%d refs=%u cx=%u cy=%u procs=%u)\n",
-                   (unsigned)wid, nw ? (int)nw->defined : 0,
-                   nw ? (unsigned)nw->open_refs : 0u,
-                   nw ? (unsigned)nw->text.cx : 0u,
-                   nw ? (unsigned)nw->text.cy : 0u,
-                   os9_kernel_active_procs(&s_kernel));
-        break;
-    }
     case OS9_HOTKEY_WIN_NEXT: {
         uint8_t wid = os9_win_cycle(&s_win_mgr);
         log_printf("win: cycle -> %u\n", (unsigned)wid);
+        break;
+    }
+    case OS9_HOTKEY_WIN_PREV: {
+        uint8_t wid = os9_win_cycle_back(&s_win_mgr);
+        log_printf("win: cycle back -> %u\n", (unsigned)wid);
         break;
     }
     case OS9_HOTKEY_STATUS_BAR:
         os9_win_set_status_bar(&s_win_mgr, !s_win_mgr.status_bar);
         log_printf("bar: %s\n", s_win_mgr.status_bar ? "on" : "off");
         break;
-    case OS9_HOTKEY_VIEW:
-        os9_win_set_subpixel(&s_win_mgr, !s_win_mgr.subpixel);
-        log_printf("view: %s\n", s_win_mgr.subpixel ? "subpixel" : "averaged");
-        break;
-    case OS9_HOTKEY_BKL_UP:
-        g_req_bkl_delta = 1;
-        break;
-    case OS9_HOTKEY_BKL_DOWN:
-        g_req_bkl_delta = -1;
-        break;
     case OS9_HOTKEY_REBOOT:
         trigger_clean_reboot();
         break;
     case OS9_HOTKEY_MENU:
         if (!s_overlay_ready) break; /* L5: never open before init / during early halt */
-        /* M4: release any held mouse buttons and transient kysns before overlay. */
-        os9_win_mouse_button(&s_win_mgr, 0u, false);
-        os9_win_mouse_button(&s_win_mgr, 1u, false);
-        /* The menu takes the keys' releases from here on, the stick's too. */
+        /* M4: release any held mouse buttons and transient kysns before overlay.
+         * The menu takes the keys' releases from here on, the stick's too. */
         os9_keymap_clear_transient(&s_keymap);
         os9_joy_keys(&s_win_mgr.joy, 0u);
         os9_win_mouse_button(&s_win_mgr, 0u, false);
@@ -733,7 +693,7 @@ static void handle_hotkey(os9_hotkey_t hk) {
     }
 }
 
-/* ---- Core 0: PicoCalc `mount`/`pcalc` & Alt+M Overlay Callbacks ------- */
+/* ---- Core 0: PicoCalc `mount`/`pcalc` & F5 Overlay Callbacks ------- */
 
 static void req_set_lcd_bkl(void *ctx, uint8_t val) {
     (void)ctx;
@@ -1221,6 +1181,17 @@ static void ov_on_set_joy(void *ctx, os9_joy_mode_t mode) {
     log_printf("joystick: %s\n", os9_joy_mode_label(mode));
 }
 
+static bool ov_on_get_view(void *ctx) {
+    (void)ctx;
+    return s_win_mgr.subpixel;
+}
+
+static void ov_on_set_view(void *ctx, bool subpixel) {
+    (void)ctx;
+    os9_win_set_subpixel(&s_win_mgr, subpixel);
+    log_printf("view: %s\n", subpixel ? "subpixel" : "averaged");
+}
+
 static void ov_on_reboot(void *ctx) {
     (void)ctx;
     trigger_clean_reboot();
@@ -1234,6 +1205,9 @@ static void pump_keyboard(bool feed_os9) {
             if (code == OS9_PCKEY_ALT || code == OS9_PCKEY_CTRL ||
                 code == OS9_PCKEY_SHL || code == OS9_PCKEY_SHR) {
                 (void)os9_keymap_feed_ex(&s_keymap, state, code, false, false, false);
+                if (feed_os9) {
+                    os9_scf_set_kysns(&os9_win_active(&s_win_mgr)->scf, s_keymap.kysns);
+                }
                 continue;
             }
             /* L9: Ctrl+Alt+Del still works cleanly while overlay is open. */
@@ -1243,7 +1217,7 @@ static void pump_keyboard(bool feed_os9) {
                 continue;
             }
             /* on_mount / on_list_imgs run Core 1 RPCs; snapshot publish takes lock. */
-            (void)os9_overlay_handle_key(&s_overlay, state, code, s_keymap.alt);
+            (void)os9_overlay_handle_key(&s_overlay, state, code);
             continue;
         }
         os9_win_t *aw = os9_win_active(&s_win_mgr);
@@ -1257,6 +1231,13 @@ static void pump_keyboard(bool feed_os9) {
         }
         if (res.kind == OS9_KEY_HOTKEY) {
             if (!os9_win_mouse_hotkey(&s_win_mgr, res.hotkey, res.ch)) handle_hotkey(res.hotkey);
+            /* The menu has let go of the arrows and Space, and a window left keeps
+             * none of them held. */
+            os9_win_t *nw = os9_win_active(&s_win_mgr);
+            if (feed_os9) {
+                if (nw != aw) os9_scf_set_kysns(&aw->scf, 0u);
+                os9_scf_set_kysns(&nw->scf, s_keymap.kysns);
+            }
         } else if (res.kind == OS9_KEY_CHAR && feed_os9) {
             os9_io_scf_feed(&s_io, &s_kernel, &aw->scf, res.ch);
         }
@@ -1482,7 +1463,7 @@ int main(void) {
     }
 
     /* 5a. Initialize PicoCalc `mount`/`pcalc` controller, resident OS-9 modules,
-     *     and the Alt+M System Overlay Menu (design.md §6.2, §7 M8). */
+     *     and the F5 System Overlay Menu (design.md §6.2, §7 M8). */
     os9_rbf_vol_t *d_vols[OS9_PCALC_DRIVES] = {
         &s_rbf_vols[1], &s_rbf_vols[2], &s_rbf_vols[3], &s_rbf_vols[4]
     };
@@ -1518,6 +1499,8 @@ int main(void) {
         .on_reboot        = ov_on_reboot,
         .on_get_joy       = ov_on_get_joy,
         .on_set_joy       = ov_on_set_joy,
+        .on_get_view      = ov_on_get_view,
+        .on_set_view      = ov_on_set_view,
     };
     os9_overlay_init(&s_overlay, &ov_ops);
     os9_overlay_set_lock(&s_overlay, win_lock_cb, win_unlock_cb, NULL);

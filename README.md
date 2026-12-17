@@ -28,7 +28,7 @@ Instead of emulating a TRS-80 Color Computer 3's GIME/PIA hardware, `pico-os9` i
   - Stereo PWM5 DMA audio (`36.6 kHz`, 11/12-bit) for `$07` BEL and `SS.Tone`.
   - PicoCalc USB-C CH340C serial port as OS-9 **`/t1`** (`115200 8N1` default, `SS.ComSt` baud/framing, optional auto-shell).
   - Automatic local time from **`picocalc-shell`** (RP2350 AON timer + POWMAN timezone offset) when launched via the shell, falling back to an optional DS3231 I2C RTC on `GP4`/`GP5`, synced to OS-9 `date`/`setime` and FatFs timestamps.
-  - Resident 6809 **`mount`** and **`pcalc`** utilities + **`Alt+M` System Menu overlay** + SD-stored **`/os9/os9.ini`** (zero internal flash writes during normal operation).
+  - Resident 6809 **`mount`** and **`pcalc`** utilities + **`F5` System Menu overlay** + SD-stored **`/os9/os9.ini`** (zero internal flash writes during normal operation).
 
 ## Hardware Requirements
 
@@ -74,14 +74,17 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 
 | Shortcut | Action |
 |---|---|
-| `Alt+1` – `Alt+8` | Switch active window (`/term`, `/w1`–`/w7`) |
-| `Alt+Tab` | Cycle to next active window |
-| `Alt+F5` | Toggle 10 px status bar |
-| `Alt+V` | Show 640-wide graphics and 80-column text by sub-pixel, or averaged |
-| `Alt+Up` / `Alt+Down` | Adjust LCD backlight |
+| `F3` / `Shift+F3` | The next window in use (`/term`, `/w1`–`/w7`), or the one before |
+| `F4` | Toggle 10 px status bar |
+| `F5` | Toggle the **PicoCalc System Menu** overlay (drive swap, VM speed, bar, view, joystick, backlight, save INI, reboot) |
 | `Ctrl+Tab` | Turn OS-9's keyboard mouse on or off in this window (`Ctrl+Clear` on a CoCo 3); the status bar shows `M` |
-| `Alt+M` | Toggle the **PicoCalc System Menu** overlay (drive swap, VM speed, bar, joystick, backlight, save INI, reboot) |
 | `Ctrl+Alt+Del` | Clean soft reboot (flushes caches; preserves `/r0` when `ramdisk = preserve`) |
+
+Every other Alt chord is the program's, as on a CoCo 3: the key with bit 7 set,
+letters lower case (`Alt+S` is `$F3`, `Alt+M` `$ED`, `Alt+Up` `$8C`). The PicoCalc's
+keyboard keeps `Alt+,`, `Alt+.`, `Alt+Space` and `Alt+B` for its backlights and
+battery. The menu's View shows 640-wide graphics and 80-column text by sub-pixel, or
+averaged; its LCD and key rows set the backlights.
 
 While the keyboard mouse is on, these keys are the mouse and not characters:
 
@@ -100,7 +103,7 @@ The program draws the pointer, as on a CoCo 3, so a shell window shows none.
 
 ## Joystick
 
-The arrows can be a CoCo 3 joystick, as in pico-coco3. Choose it in the `Alt+M`
+The arrows can be a CoCo 3 joystick, as in pico-coco3. Choose it in the `F5`
 menu, or with `joystick` in `/os9/os9.ini`:
 
 | Mode | The stick |
@@ -155,7 +158,7 @@ Two small 6809 program modules (`mount` and `pcalc`, 149 B each) are preloaded a
 
 ## Configuration (`/os9/os9.ini`)
 
-Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, or generate/update it live with `pcalc save` or the `Alt+M` menu. The parser accepts Unix LF, Windows CRLF, and native OS-9 bare-CR (`$0D`) line endings, so it can be edited directly inside OS-9.
+Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, or generate/update it live with `pcalc save` or the `F5` menu. The parser accepts Unix LF, Windows CRLF, and native OS-9 bare-CR (`$0D`) line endings, so it can be edited directly inside OS-9.
 
 | Key | Aliases | Values | Default |
 |---|---|---|---|

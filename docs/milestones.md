@@ -4,6 +4,32 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Alt is the program's: F3, F4 and F5 are ours
+
+2026-12-17, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+Every Alt chord now reaches the program as a CoCo 3's keyboard driver sends it, and
+`pico-os9`'s own keys moved to the function keys a CoCo 3 has not (`design.md` §6.2,
+§8 row 31).
+
+- **Alt.** `keydrv_cc3.asm` sets bit 7 on every character under Alt, after making `@`
+  to `Z` lower case, the arrows, Enter, Break, digits and Ctrl's letters too. `Alt+M`,
+  `Alt+V`, `Alt+1`–`Alt+8`, `Alt+Tab` and `Alt+Up`/`Alt+Down` were ours and are now
+  `$ED`, `$F6`, `$B1`–`$B8`, `$89` and `$8C`/`$8A`; `Alt+F5` is `F5`, the menu. `$9B` stays out of
+  the buffer, as VTIO keeps it for its debugger. `Alt+I`, which the southbridge sends
+  as Insert, is `$E9`. `Ctrl+Alt+Del` still reboots.
+- **The keys.** `F3` the next window in use, `Shift+F3` (`F8`) the one before, `F4` the
+  status bar, `F5` the menu, opened and closed. The menu gained a View row (sub-pixel or
+  averaged) for `Alt+V`; its LCD row already set the backlight that `Alt+Up`/`Alt+Down`
+  stepped. The boot banner names the new keys.
+- **Tests.** `test_os9_keymap` checks the code of 30 Alt chords, `$9B`, and the four
+  hotkeys with and without Alt; `test_os9_m8` the View row and `F5` closing the menu
+  from the picker; `test_os9_win` `Shift+F3`'s order. 16 planted bugs were each caught.
+- **On the PicoCalc.** In EOU's Thexder, `Alt+S` turns the sound off. `F3` and
+  `Shift+F3` went to the next window and the one before, `F4` turned the status bar
+  on and off, and `F5` opened and closed the menu. The board booted to the shell in
+  1117 ms with nothing wrong in its log.
+
 ## M10 — the keyboard joystick
 
 2026-12-17, on the host and on the PicoCalc (Plus 2 W, `dev-w`).

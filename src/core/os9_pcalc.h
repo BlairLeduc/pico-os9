@@ -78,7 +78,7 @@ void os9_pcalc_init(os9_pcalc_t *pc, os9_kernel_t *k, os9_io_t *io,
 /* Install resident 6809 OS-9 program modules `mount` and `pcalc` into k->moddir. */
 bool os9_pcalc_install_modules(os9_kernel_t *k);
 
-/* Shared safe hot-swap/unmount helpers (used by both `mount` cmd and Alt+M menu).
+/* Shared safe hot-swap/unmount helpers (used by both `mount` cmd and F5 menu).
  * Enforces E$DevBsy when any open path or process CWD/CXD references /dN. */
 uint8_t os9_pcalc_mount_drive(os9_pcalc_t *pc, uint8_t drive_idx, const char *path);
 uint8_t os9_pcalc_unmount_drive(os9_pcalc_t *pc, uint8_t drive_idx);

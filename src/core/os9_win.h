@@ -329,8 +329,9 @@ os9_win_t *os9_win_active(os9_win_mgr_t *mgr);
 /* Switch foreground window (returns true if changed). */
 bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id);
 
-/* Cycle to the next defined/open window (Alt+Tab). */
+/* Cycle to the next defined/open window (F3), or the one before (Shift+F3). */
 uint8_t os9_win_cycle(os9_win_mgr_t *mgr);
+uint8_t os9_win_cycle_back(os9_win_mgr_t *mgr);
 
 /* Toggle or set the 10 px PicoCalc status bar. */
 void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled);

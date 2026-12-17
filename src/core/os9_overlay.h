@@ -1,8 +1,8 @@
-/* os9_overlay.h — Portable PicoCalc Alt+M System Overlay Menu (M8).
+/* os9_overlay.h — Portable PicoCalc F5 System Overlay Menu (M8).
  *
  * Pure C11, zero Pico SDK headers, zero malloc/free (AGENTS.md).
  * Renders a centered modal menu on top of the active 320x320 RGB565 panel
- * scanlines for live /d0../d3 disk mount/swap, VM speed, status bar,
+ * scanlines for live /d0../d3 disk mount/swap, VM speed, status bar, view,
  * LCD/keyboard backlight, and clean soft reboot.
  */
 #ifndef PICO_OS9_OVERLAY_H
@@ -18,7 +18,7 @@
 #define OS9_OVERLAY_MAX_IMGS   16u
 #define OS9_OVERLAY_PATH_MAX   96u
 #define OS9_OVERLAY_COLS       42u
-#define OS9_OVERLAY_ROWS       17u
+#define OS9_OVERLAY_ROWS       18u
 
 typedef enum {
     OS9_OV_VIEW_MAIN   = 0,
@@ -52,6 +52,9 @@ typedef struct {
     /* The keyboard joystick's mode (design.md §7 M10). */
     os9_joy_mode_t (*on_get_joy)(void *ctx);
     void (*on_set_joy)(void *ctx, os9_joy_mode_t mode);
+    /* How a 640-wide screen is shown: by sub-pixel (true), or averaged. */
+    bool (*on_get_view)(void *ctx);
+    void (*on_set_view)(void *ctx, bool subpixel);
     uint32_t (*on_get_speed_khz)(void *ctx);
     void (*on_set_speed_khz)(void *ctx, uint32_t khz);
     bool (*on_save_ini)(void *ctx);
@@ -70,6 +73,7 @@ typedef struct {
     uint8_t              lcd_bkl;     /* 16..240                             */
     uint8_t              kbd_bkl;     /* 0..240                              */
     os9_joy_mode_t       joystick;    /* the keyboard joystick               */
+    bool                 subpixel;    /* the view: by sub-pixel, or averaged */
     uint32_t             speed_khz;   /* 0=Max, 3580, 1790 (CoCo 3), 895     */
 
     char                 imgs[OS9_OVERLAY_MAX_IMGS][OS9_OVERLAY_PATH_MAX];
@@ -106,8 +110,7 @@ void os9_overlay_toggle(os9_overlay_t *ov);
 
 /* Feed a raw southbridge `[state, code]` key event while `ov->open` is true.
  * Returns true if the overlay consumed the event (always true when open). */
-bool os9_overlay_handle_key(os9_overlay_t *ov, uint8_t state, uint8_t code,
-                            bool alt_held);
+bool os9_overlay_handle_key(os9_overlay_t *ov, uint8_t state, uint8_t code);
 
 /* Composite the modal menu over `row[OS9_PANEL_W]` for scanline `panel_y`.
  * No-op when `!ov->open`. */
