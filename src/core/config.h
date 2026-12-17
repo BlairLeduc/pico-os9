@@ -56,6 +56,19 @@
 #define OS9_TEXT_MAX_ROWS     32u
 #define OS9_BLINK_US          146500u /* half a blink: GIME timer $0900, in lines */
 
+/* ---- The keyboard joystick (design.md §6.2, §7 M10, §8 row 30) -------- */
+
+/* What SS.Joy reads of an axis, 0 to 63, through JoyDrv's low-resolution search.
+ * A stick at rest, or none in the port, reads 32 (XRoar's 32767). An analog run
+ * is pico-coco3's: one place as it starts, then V0 places a second rising to V1
+ * over RAMP_MS, and then V1. */
+#define OS9_JOY_PLACES        64u
+#define OS9_JOY_CENTRE        32u
+#define OS9_JOY_V0            8u
+#define OS9_JOY_V1            48u
+#define OS9_JOY_RAMP_MS       600u
+#define OS9_JOY_TICK_HZ       60u     /* os9_win_mouse_tick, the kernel's clock */
+
 /* ---- Inter-core rings (power of two; design.md §3.3, §3.4) ------------ */
 
 #define OS9_KEY_RING          64u     /* southbridge key events (FIFO is 31)  */

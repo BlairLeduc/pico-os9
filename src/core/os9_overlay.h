@@ -18,7 +18,7 @@
 #define OS9_OVERLAY_MAX_IMGS   16u
 #define OS9_OVERLAY_PATH_MAX   96u
 #define OS9_OVERLAY_COLS       42u
-#define OS9_OVERLAY_ROWS       16u
+#define OS9_OVERLAY_ROWS       17u
 
 typedef enum {
     OS9_OV_VIEW_MAIN   = 0,
@@ -49,6 +49,9 @@ typedef struct {
     void (*on_set_bar)(void *ctx, bool on);
     void (*on_set_lcd_bkl)(void *ctx, uint8_t val);
     void (*on_set_kbd_bkl)(void *ctx, uint8_t val);
+    /* The keyboard joystick's mode (design.md §7 M10). */
+    os9_joy_mode_t (*on_get_joy)(void *ctx);
+    void (*on_set_joy)(void *ctx, os9_joy_mode_t mode);
     uint32_t (*on_get_speed_khz)(void *ctx);
     void (*on_set_speed_khz)(void *ctx, uint32_t khz);
     bool (*on_save_ini)(void *ctx);
@@ -66,6 +69,7 @@ typedef struct {
     bool                 status_bar;
     uint8_t              lcd_bkl;     /* 16..240                             */
     uint8_t              kbd_bkl;     /* 0..240                              */
+    os9_joy_mode_t       joystick;    /* the keyboard joystick               */
     uint32_t             speed_khz;   /* 0=Max, 3580, 1790 (CoCo 3), 895     */
 
     char                 imgs[OS9_OVERLAY_MAX_IMGS][OS9_OVERLAY_PATH_MAX];

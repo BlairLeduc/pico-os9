@@ -9,8 +9,8 @@ process executes unmodified **MC6809 or HD6309 NitrOS-9 Level 2
 binaries** inside a lightweight per-process virtual machine whose
 `SWI2` system calls trap directly into the ARM kernel.
 
-**Status: M0–M9 complete**, 2026-12-11. Core scoping
-decisions (§1, §5) are approved; M0–M9 passed both host CTest and real
+**Status: M0–M10 complete**, M9 on 2026-12-11 and M10 on 2026-12-17. Core scoping
+decisions (§1, §5) are approved; M0–M10 passed both host CTest and real
 PicoCalc hardware verification (`docs/milestones.md`).
 Guest ABI facts taken from memory rather than verified directly against
 NitrOS-9 sources or executed binaries are tracked in §8 and must be
@@ -661,6 +661,10 @@ system hotkeys — with zero CoCo keyboard matrix distortion:
     VTIO's `Ctrl+Clear`. While it is on, the arrows move the `SS.Mouse` pointer
     and `F1`/`F2` are its buttons (§8 #24). There is no mouse mode of our own,
     and no pointer but the program's (§8 #23).
+- **The keyboard joystick** (§7 M10, §8 #30), chosen in the `Alt+M` menu: while it
+  is on, the arrows are the stick of the left or right port, analog or digital, and
+  `]` and `[` its buttons 1 and 2; none of them types. In a window where the
+  keyboard mouse is on, the arrows are the mouse's and the brackets type.
 
 ### 6.3 Audio
 
@@ -793,22 +797,29 @@ verification on the PicoCalc (`EL §14.3`).
 - Multi-hour soak test running concurrent processes, window updates,
   pipes, and `/r0` + SD I/O.
 
-### M10 — Joystick
-- `SS.Joy` (`$13`) reads no joystick yet: every window gets what
-  `vtio.asm` `L1263`–`L1315` gives a window not displayed, `A=0`, `X=0`,
-  `Y=0`. One made from the keys (the arrows as the stick, `Ctrl` and
-  `Shift` as its buttons, or the keyboard mouse's pointer) was taken out:
-  `Ctrl` held was fire button 1, and Thexder, which clears its keys while
-  the button is down (`thexder+$2ADC`), never saw the `Ctrl+Q` that quits it.
-- Settle first, in §8, from `vtio.asm`, `joydrv_joy.asm` and a real
-  CoCo 3: what a port with nothing in it reads, how the two sticks and
-  their buttons are told apart, and how `SS.Joy` and `SS.Mouse` share them.
-- Choose the stick: a USB or Bluetooth gamepad on the Pico Plus 2 W, a
-  stick on the PicoCalc's GPIO header, or the keys, but only in a mode the
-  user asks for and the status bar shows, so that no key is both a
-  program's key and a button.
-- **Gate:** host tests with real NitrOS-9 programs that read the stick,
-  Thexder (`Ctrl+J`) among them, and the PicoCalc with the stick chosen.
+### M10 — Joystick (complete, 2026-12-17)
+- The arrows are a CoCo 3 joystick, as in pico-coco3, and a full-size stick is not
+  wanted: the PicoCalc is meant to be carried. Five modes, chosen in the `Alt+M`
+  menu and saved as `joystick` in `/os9/os9.ini`: L Analog, L Digital, Off, R Digital
+  and R Analog. Off, the default, is both ports empty.
+- While it is on the arrows (and `PgUp`/`PgDn`, Shift's up and down) are the stick,
+  `]` button 1 and `[` button 2, with Shift too, and none of them is a character or
+  an `SS.KySns` bit: no key is both a program's and a button, so Thexder's `Ctrl+Q`
+  reaches it. `Alt+Up`/`Alt+Down` stay the backlight's, and `Shift+Tab`/`Shift+Del`
+  keys. In a window with the keyboard mouse on, the arrows are the mouse's, the
+  brackets type, and the stick has no key held, even one held from before.
+- Digital, an axis is at its edge while its arrow is held, and at rest with neither
+  or both. Analog, a run moves one place as it starts, then at 8 places a second
+  rising to 48 over 600 ms (pico-coco3's `keymatrix_run_places`), and stops where it
+  is let go; on the 60 Hz tick (`os9_win_mouse_tick`). A key that goes down and up
+  between two ticks counts until the tick after the next: that tick may wake the
+  program that reads it, which runs after it.
+- `SS.Joy` is vtio.asm's `GSJoy` over `JoyDrv` (§8 row 30); the window displayed
+  reads the ports, and the status bar shows `JLA`, `JLD`, `JRD` or `JRA`.
+- **Gate:** `test_os9_joy` (the stick, the keys, `os9.ini`, the window manager, and a
+  6809 program reading `SS.Joy` through the trap), `test_gfx_oracle`'s `joy` case
+  recorded from NitrOS-9 3.3.0 in XRoar, and the PicoCalc with each mode, Thexder's
+  `Ctrl+J` among them.
 
 ---
 
@@ -850,3 +861,4 @@ measurement on the PicoCalc.
 | 27 | Characters `$80`-`$FF` | Which character each byte shows, on text and graphics screens | **Settled (2026-12-14, host only)** | Verified as row 18 was, for every byte from `$20`, and from `grfdrv.asm`: a font of `$700` bytes has 224 characters and `$E0`-`$FF` are its first 32 (`txt.fixa`). Any other has 128, and (`NormRMap`) `$C0`-`$FF` less `$C1`, bit 5 ignored, are characters 0-25, or a full stop; `$80`-`$BF` less `$90`, bit 4 ignored, are full stops up to 25 and themselves from there, so `$AA`-`$AF` and `$BA`-`$BF` are 26-31 and `$80`-`$9F` become `$F0`-`$FF`. A graphics font has none of those and shows a dot (`L0FFA`); the GIME looks at 7 bits and shows `p` to `~` and an underscore. On a text screen `^`, `_` and the grave accent are sent as `$60`, `$7F` and `$27` (`L0F7C`), where the GIME has the first two and an apostrophe. |
 | 28 | `F$MapBlk` & `F$ClrBlk` | Registers, errors, which slots are used, the stack check, and who owns a mapped block | **Settled (2026-12-15, host only)** | From `nitros9` `level2/modules/kernel/fmapblk.asm`, `fclrblk.asm`, `ffreehb.asm` and `krnp2.asm` at the `v3.3.0` tag: both are user calls (`$4F`, `$50`). `F$MapBlk` maps `B` blocks from `X` on into the highest run of `B` free slots, slot 0 included, and returns its address in `U`; 0 or more than 8 blocks is `E$IBA` (219), no run `E$MemFul` (207). `F$ClrBlk` empties `B` slots from `U`; `B` = 0 does nothing, `U` not at a slot's start is `E$IBA`, and so is emptying the slot of `P$SP` when `U` is at or below it (the VM traps `SWI2` before the frame, so `P$SP` is `S` less 12, or 14 in 6309 native mode). NitrOS-9 frees no block in either, and on `F$Exit` only the data slots'. Not copied: a block that is not RAM in the pool is `E$IBA` (when there is room; no room is still `E$MemFul`), where NitrOS-9 maps it; a mapped block is held, as an `SS.MpGPB` one is (row 17), and a free one claimed, until the slot is emptied, so no one else is given it. A process releases a block only from a slot it holds it in (`held_slots`: its data, `SS.MpGPB`, `F$MapBlk`), so a screen or module mapped into a hole `F$ClrBlk` left in the data area is only unmapped, and `SS.FScrn` unmaps every mapping of the screen before it frees it; and slots past the eighth are `E$IBA`, where NitrOS-9 writes past the DAT image. As in NitrOS-9, `F$ClrBlk` frees no block of the process's own data: EOU's Thexder empties three data slots, maps its window's screen there, and maps its own blocks back by number when it ends. They are kept (`parked`, `OS9_MAX_PARKED`) until `F$Exit` or `F$Chain`, which release them, where NitrOS-9 loses them until it reboots. Tested by `Worker6809` `B` in `test_os9_kernel`, and run by EOU's Thexder on the host and on a PicoCalc (2026-12-15). |
 | 29 | Memory a program may touch outside its own | What happens on a read from an empty slot, and a write to a module | **Settled (2026-12-15, host and PicoCalc)** | From `nitros9` `defs/coco.d` at the `v3.3.0` tag: an empty slot holds `DAT.Free` (`$333E`), which the GIME's MMU takes as a block of RAM, and NitrOS-9 write-protects nothing. EOU's Thexder relies on both: `ThexS` pulls 8 bytes with 7 left below `$8000` (`thexs.asm` line 178), and the game patches a branch in its own code (`Thexder+$247C`, `sta $0028,pcr`). So a read from an empty slot goes on, and a write to a module's R/O slot lands; both in `os9_vm_fault_read` and `os9_vm_fault_write`, off the fast path. A fetch from an empty slot and a write to one are still faults, so a program that runs away still stops. A fetch is a read of the byte just before the PC, as the CPU fetches with `RD(pc++)`; a TFM's reads (its PC back at the TFM), and stack, indexed and vector reads, are data. A fault ends the process, and the rest of the instruction it was in does nothing: its writes are dropped, the RAM's too, and its `SWI2` is not made, so an operand fetched as `$FF` cannot change a module other processes share (`test_vm_6809`). Ours: what a read from an empty slot gives, `$FF`. `DAT.Free` says which block is mapped, not what is in it. Not copied: a write to an empty slot, which NitrOS-9 lets go into that block. |
+| 30 | `SS.Joy` and an empty port | What `SS.Joy` returns, how `X` chooses a stick, the buttons' bits, and what a port with nothing in it reads | **Settled (2026-12-17, host; recorded in XRoar)** | From `nitros9` `level2/modules/vtio.asm` `GSJoy` and `level2/modules/joydrv_joy.asm` at the `v3.3.0` tag: a window that is not `G.CurDev` gets `A=0`, `X=0`, `Y=0`. The one displayed reads `J$JyBtn` (PIA0 `PA0`–`PA3` turned over: the right stick's button 1, the left's, the right's button 2, the left's), shifted right once if `R$X`'s low byte is not 0, then `A` bit 0 is button 1 and bit 1 button 2. Its position comes from `J$JyXY` low resolution, given that byte plus 1 and taking bit 1 for the left: so 1 and 2 are the left stick, 0, 3 and `$FF` the right, while the buttons are the left's for any but 0. `X` is the place JoyDrv's six-step search finds, 0 (left) to 63, and `Y` is 63 less it (63 up). The search reads a place's lower edge exactly, and XRoar's empty port (32767) as 32, so nothing in a port gives `X=32`, `Y=31`. Recorded from NitrOS-9 3.3.0 in XRoar 1.13 for `X` = 0, 1, 2, 3, `$FF` and `$100`, and from a window not displayed (`test_gfx_oracle` `joy`). Not from a real CoCo 3: an unplugged port's reading is XRoar's. Not copied: `J$MsBtn`, by which a stick's buttons are also the mouse's (`L0229`), a button sequence a `Clear` and a button a carriage return in a paused screen (`L0381`); the keyboard mouse (#24) is the mouse here. |

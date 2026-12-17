@@ -748,9 +748,10 @@ static int test_ascrn_montr_joy_unit(void) {
     CHECK(w0->ascrn_active == 0u && w0->ascrn_owner == 0u, "proc exit restores window");
     CHECK(mem.free_blocks == init_free, "proc exit releases leaked SS.AScrn blocks");
 
-    /* 5. SS.Joy ($13): there is no joystick (design.md §7 M10). Every window has
-     * what vtio.asm L1263-1315 gives one not displayed, whatever keys are held:
-     * Ctrl as a fire button made Thexder throw away its Ctrl+Q. */
+    /* 5. SS.Joy ($13), the keyboard joystick off (design.md §7 M10): a window not
+     * displayed has what vtio.asm GSJoy gives it, 0/0/0, and the one displayed
+     * reads two empty ports, at rest, whatever SS.KySns keys are held: Ctrl as a
+     * fire button made Thexder throw away its Ctrl+Q. test_os9_joy has the stick. */
     p1->vm.cpu.x = 1u; /* left joystick */
     CHECK(os9_win_getstt(w1, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy inactive window");
     CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 0u && p1->vm.cpu.y == 0u,
@@ -764,7 +765,8 @@ static int test_ascrn_montr_joy_unit(void) {
         os9_scf_set_kysns(&w0->scf, k_held[i]);
         p1->vm.cpu.x = (uint16_t)(i & 1u);
         CHECK(os9_win_getstt(w0, p1, OS9_SS_JOY) == OS9_E_OK, "SS.Joy %u", i);
-        CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == 0u && p1->vm.cpu.y == 0u,
+        CHECK(p1->vm.cpu.a == 0u && p1->vm.cpu.x == OS9_JOY_CENTRE &&
+              p1->vm.cpu.y == 63u - OS9_JOY_CENTRE,
               "SS.Joy with keys $%02X gave A=%u X=%u Y=%u", k_held[i],
               p1->vm.cpu.a, p1->vm.cpu.x, p1->vm.cpu.y);
     }
@@ -1587,14 +1589,16 @@ static int test_keyboard_mouse(void) {
     win_send(w, k_gfx, sizeof(k_gfx));
     CHECK(!os9_win_mouse_is_enabled(&wm), "off to begin with");
 
-    /* There is no joystick (design.md §7 M10): neither the keys held nor the
-     * pointer are one, with the keyboard mouse off or on. */
+    /* With the keyboard joystick off (design.md §7 M10) both ports are empty, at
+     * rest: neither the keys held nor the pointer are a stick, with the keyboard
+     * mouse off or on. */
     wm.mouse.x = 639u;
     wm.mouse.y = 0u;
     wm.mouse.btn_a = wm.mouse.btn_b = 1u;
     #define JOY_NONE() (p->vm.cpu.x = 0u, \
         os9_win_getstt(w, p, OS9_SS_JOY) == OS9_E_OK && \
-        p->vm.cpu.a == 0u && p->vm.cpu.x == 0u && p->vm.cpu.y == 0u)
+        p->vm.cpu.a == 0u && p->vm.cpu.x == OS9_JOY_CENTRE && \
+        p->vm.cpu.y == 63u - OS9_JOY_CENTRE)
     w->scf.kysns_bits = OS9_KYSNS_LEFT | OS9_KYSNS_UP | OS9_KYSNS_CTRL;
     CHECK(JOY_NONE(), "the arrows and Ctrl are not a stick");
     w->scf.kysns_bits = OS9_KYSNS_RIGHT | OS9_KYSNS_DOWN | OS9_KYSNS_SHIFT;

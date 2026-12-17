@@ -13,12 +13,12 @@ kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
 **MC6809 or HD6309 NitrOS-9 Level 2 binaries** inside a lightweight
 per-process VM whose `SWI2` system calls trap directly into ARM.
 
-**Status: M0–M9 complete (2026-12-11)** (`docs/design.md` §7,
-`docs/milestones.md`; all 14 rows of `docs/design.md` §8 settled). Host CTest
-(25/25, including the CPU and window-driver oracles against XRoar, real NitrOS-9 3.3.0
+**Status: M0–M10 complete (M10 2026-12-17)** (`docs/design.md` §7,
+`docs/milestones.md`; all 30 rows of `docs/design.md` §8 settled). Host CTest
+(26/26, including the CPU and window-driver oracles against XRoar, real NitrOS-9 3.3.0
 6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
 `display`, `setime`, `date`, concurrent multi-window + `/t1` shells,
-`F$Alarm`/`F$TimAlm`/`F$VIRQ`, `SS.Tone`, keyboard `SS.Mouse`/`SS.MsSig`,
+`F$Alarm`/`F$TimAlm`/`F$VIRQ`, `SS.Tone`, keyboard `SS.Mouse`/`SS.MsSig`, the keyboard joystick (`SS.Joy`, M10),
 resident `mount`/`pcalc`, `Alt+M` overlay, `/os9/os9.ini`, and VM benchmark
 oracle) and PicoCalc M9 hardware verification (150 MHz: boot 977–979 ms,
 6809 4.65–5.70 MHz / 6309 3.98–4.90 MHz, `/r0` 4.24/3.48 MB/s; 300 MHz via

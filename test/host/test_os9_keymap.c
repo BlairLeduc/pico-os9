@@ -135,7 +135,7 @@ int main(void) {
     /* OS-9's keyboard mouse (vtio.asm L017E). Ctrl+Tab turns it on and off, once
      * however long it is held, and even if the Tab comes up unseen. */
     os9_keymap_init(&km);
-    #define KEY(state, code) (r = os9_keymap_feed_ex(&km, (state), (code), false, mouse))
+    #define KEY(state, code) (r = os9_keymap_feed_ex(&km, (state), (code), false, mouse, false))
     #define IS_HK(hk, step)  (r.kind == OS9_KEY_HOTKEY && r.hotkey == (hk) && r.ch == (step))
     bool mouse = false;
     KEY(OS9_KBD_PRESS, OS9_PCKEY_CTRL);

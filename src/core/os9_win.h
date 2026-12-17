@@ -15,6 +15,7 @@
 #include "fm_scf.h"
 #include "os9_defs.h"
 #include "os9_gfx.h"
+#include "os9_joy.h"
 #include "os9_kernel.h"
 #include "os9_keymap.h"
 #include "os9_mem.h"
@@ -264,6 +265,7 @@ typedef struct os9_win_mgr {
     uint8_t             default_pal[16]; /* SS.DfPal 16-byte CoCo 3 defaults    */
 
     os9_mouse_state_t   mouse;           /* M8 keyboard-driven mouse state      */
+    os9_joy_t           joy;             /* the keyboard joystick (§7 M10)      */
 
     /* Where the graphics pointer is, in pixels of whichever screen is displayed:
      * selecting another window does not move it (grfdrv.asm <$3D, <$3F). */
@@ -371,6 +373,13 @@ bool os9_win_mouse_hotkey(os9_win_mgr_t *mgr, os9_hotkey_t hk, uint8_t step);
 void os9_win_mouse_move(os9_win_mgr_t *mgr, int16_t dx, int16_t dy);
 void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down);
 void os9_win_mouse_tick(os9_win_mgr_t *mgr);
+
+/* Plug the keyboard joystick in, or take it out (§7 M10); the status bar shows it. */
+void os9_win_set_joystick(os9_win_mgr_t *mgr, os9_joy_mode_t mode);
+
+/* The keys held for the stick (os9_keymap_t's `joy`), after each key and hotkey: the
+ * stick has none in a window where the keyboard mouse has the arrows. */
+void os9_win_joy_keys(os9_win_mgr_t *mgr, uint8_t keys);
 
 /* The graphics pointer (GCSet, PutGC) as the display has it, or false if there is
  * none. It belongs to the window displayed, and goes anywhere on its screen. */
