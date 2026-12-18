@@ -41,6 +41,7 @@ typedef struct {
     uint8_t       ov_x, ov_y;
     uint8_t       win_x, win_y, win_w, win_h;
     uint8_t       cw_x, cw_y, cw_w, cw_h;
+    uint8_t       arg_x, arg_y;
     uint16_t      cx;                 /* column (text) or pixel (gfx)  */
     uint8_t       cy;
     uint8_t       fg, bg;
@@ -82,6 +83,8 @@ typedef struct {
     uint16_t            ascrn_pal[16];/* RGB565 cache of coco_pal (SS.AScrn) */
     uint16_t            pal256[256];  /* 256-color RGB565 table (STy 21)     */
     os9_cfb_screen_t    text;
+    uint16_t            text_blk;     /* text.vram's block, once SS.ScInf asks */
+    uint32_t            text_epoch;   /* mem->vid_epoch as text.vram was last taken */
     os9_gfx_surface_t   gfx;          /* owns the pixels; windows copy it    */
 } os9_win_screen_t;
 
@@ -136,6 +139,8 @@ typedef struct {
     uint8_t             cw_y;
     uint8_t             cw_w;
     uint8_t             cw_h;
+    uint8_t             arg_x;        /* its start as DWSet, OWSet or CWArea */
+    uint8_t             arg_y;        /* was given it (Wt.CPX), for SS.ScInf */
     uint16_t            gfx_px;       /* gfx text cursor X (pixels, rel)     */
     uint8_t             gfx_cy;       /* gfx text cursor Y (rows, rel)       */
 

@@ -34,6 +34,8 @@ typedef struct {
     uint8_t  ul[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* underline bits */
     uint8_t  bl[OS9_TEXT_MAX_ROWS][(OS9_TEXT_MAX_COLS + 7u) / 8u]; /* blink bits */
     bool     blink_off;     /* blinking characters are drawn in their background */
+    uint8_t *vram;          /* the cells as a GIME's, for a program to map, or NULL */
+    uint8_t  vram_cols;
     uint32_t moves;         /* odd while rows are being moved, for os9_cfb_snapshot() */
 } os9_cfb_screen_t;
 
@@ -93,6 +95,14 @@ void os9_cfb_save_rect(const os9_console_fb_t *fb, uint8_t x, uint8_t y,
                        uint8_t w, uint8_t h, uint8_t *out);
 void os9_cfb_restore_rect(os9_console_fb_t *fb, uint8_t x, uint8_t y,
                           uint8_t w, uint8_t h, const uint8_t *in);
+/* Text screen memory as a CoCo 3 has it, for programs that map it (SS.ScInf): for
+ * each cell a character and a GIME attribute (blink, underline, 3 bits each of
+ * foreground and background). `vram` is 2 * cols * rows bytes, which are written
+ * here and from then on kept the same as the cells. */
+void os9_cfb_set_vram(os9_console_fb_t *fb, uint8_t *vram);
+/* Take what a program wrote there into the cells. What the cells have and the GIME
+ * does not, such as colours from 8 up, stays where the program changed nothing. */
+void os9_cfb_take_vram(os9_console_fb_t *fb);
 void os9_cfb_mark_all_dirty(os9_console_fb_t *fb);
 /* Show or hide the screen's blinking characters. Returns the rows that changes. */
 uint32_t os9_cfb_set_blink_off(os9_cfb_screen_t *scr, bool off);

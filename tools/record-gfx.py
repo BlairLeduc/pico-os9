@@ -99,6 +99,14 @@ class Case:
         """Write bytes into a buffer, through SS.MpGPB."""
         self.ops.append((10, bytes([group, buf]) + data))
 
+    def info(self):
+        """SS.ScInf: the screen's blocks, and where the working area is."""
+        self.ops.append((11, b''))
+
+    def poke(self, offset, data):
+        """Write to the screen's memory, through SS.ScInf and F$MapBlk."""
+        self.ops.append((12, w16(offset) + data))
+
     def follow(self, on):
         """SS.Mouse: no reads of the joystick, no button timeout, and auto-follow."""
         self.ops.append((9, struct.pack('>BHH', 0x89, 0, on)))
@@ -801,6 +809,72 @@ def cases():
     c.shut(1)
     c.getstat(JOY, 1)
 
+    # SS.ScInf: the blocks, where the working area starts in them, and its edges.
+    for name, sty in (('scinf40', 1), ('scinf80', 2), ('scinf5', 5), ('scinf6', 6),
+                      ('scinf7', 7), ('scinf8', 8)):
+        c = new(name, sty)
+        c.info()
+        c.w(cwarea(3, 2, 30, 12))
+        c.info()
+        c.w(esc(0x22, 1, 4, 5, 20, 6, 2, 3))       # an overlay, and its own area
+        c.info()
+        c.w(cwarea(1, 1, 10, 3))
+        c.info()
+        c.w(esc(0x23))
+        c.info()
+        if sty < 5:                             # X would be its place in a block
+            continue                            # that text screens share
+        c.w(cwarea(0, 0, COLS[sty], 24))
+        c.open(1)
+        c.w(dwset(sty, 0, 0, COLS[sty], 12, 2, 0, 0))
+        c.info()
+        c.shut(1)
+        c.info()
+
+    # Windows that share a screen share its memory.
+    c = Case('scinf-split', 2, rows=10)
+    out.append(c)
+    c.info()
+    c.open(1)
+    c.w(dwset(0xFF, 10, 12, 40, 8, 2, 0, 0))
+    c.info()
+    c.w(cwarea(3, 2, 30, 5))
+    c.info()
+    c.w(esc(0x22, 1, 4, 1, 20, 4, 2, 3))
+    c.info()
+    c.w(cwarea(2, 1, 9, 2))
+    c.info()
+    c.w(esc(0x22, 0, 1, 2, 12, 3, 2, 3))
+    c.info()
+    c.w(esc(0x23))
+    c.info()
+    c.w(esc(0x23))
+    c.info()
+    c.w(cwarea(0, 0, 40, 8))
+    c.info()
+    c.shut(1)
+
+    # Text written straight to the screen, and what the driver then does with it.
+    for name, sty in (('tpoke40', 1), ('tpoke80', 2)):
+        c = new(name, sty)
+        n = STRIDE[sty]
+        c.w(lines(23))
+        c.poke(2 * n + 8, b''.join(bytes([ch, at_]) for ch, at_ in
+                                   zip(b'Direct to the screen', range(0, 0x100, 13))))
+        c.dump()
+        c.w(xy(0, 23), b'\r\nScrolled\r\n')       # with it
+        c.dump()
+        c.w(esc(0x22, 1, 2, 0, 20, 5, 2, 3), b'Over')
+        c.poke(6 * n, b'A\x0aB\x53C\xbf')
+        c.poke(n + 10, b'o\x11v\x22')             # on the overlay
+        c.dump()
+        c.w(esc(0x23))                           # and what was under it is back
+        c.dump()
+        c.w(xy(0, 6), INS, xy(0, 3), DEL, xy(1, 5), b'new', xy(2, 0), b'\x04')
+        c.poke(23 * n, bytes([0x41, 0x3A]) * (n // 2))
+        c.w(xy(0, 23), b'\x0a')
+        c.dump()
+
     for c in out:
         c.use(0)
         c.w(b'\x1b\x24')                        # DWEnd
@@ -1006,13 +1080,17 @@ def save(log, batch, dest):
                     out += struct.pack('>BH', op, len(pl)) + pl
                 continue
             res = log[pos:pos + 8]
-            kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O', 9: b'S', 10: b'F'}[op]
+            kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O', 9: b'S', 10: b'F',
+                    11: b'S', 12: b'P'}[op]
             if len(res) < 8 or res[:1] != kind:
                 sys.exit('record-gfx.py: the log stops in %s: %r' % (c.name, res))
             pos += 8
             out += struct.pack('>BH', op, len(pl)) + pl + res[1:2]
             if op == 2:
                 out += res[2:8]
+            if op == 11:                        # A, X, Y, and U from the entry after
+                out += res[2:3] + res[4:8] + log[pos + 2:pos + 4]
+                pos += 8
             if op == 4:
                 size = be(pl)
                 packed = packbits(log[pos:pos + size])

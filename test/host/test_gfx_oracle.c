@@ -91,10 +91,13 @@ static const struct {
     { "gcursor-win", NULL },
     { "gpbufs", NULL },     { "gpdef", NULL },      { "tall25", NULL },
     { "joy", NULL },
+    { "scinf40", NULL },    { "scinf80", NULL },    { "scinf5", NULL },
+    { "scinf6", NULL },     { "scinf7", NULL },     { "scinf8", NULL },
+    { "scinf-split", NULL }, { "tpoke40", NULL },   { "tpoke80", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
-       OP_USE = 7, OP_SETSTT = 9, OP_FILL = 10 };
+       OP_USE = 7, OP_SETSTT = 9, OP_FILL = 10, OP_INFO = 11, OP_POKE = 12 };
 
 #define SCREEN_MAX (160u * 200u)
 
@@ -363,7 +366,14 @@ static int replay(const char *name, bool say) {
                 return -1;
             }
             i += 2u + packed;
+            os9_win_mouse_tick(&wm); /* takes in what was poked */
             size_t   have = screen_bytes(w, got, size);
+            if (!w->is_gfx && w->scr->text.vram != NULL &&
+                memcmp(w->scr->text.vram, want, size) != 0) {
+                bad++;
+                if (say) fprintf(stderr, "  %s: screen %u, as a program maps it, differs\n",
+                                 name, dumps);
+            }
             size_t   diff = 0u, first = 0u;
             for (size_t b = 0; !w->is_gfx && b < size; b += 2u) want[b] &= 0x7Fu;
             for (size_t b = 0; b < size; b++) {
@@ -388,6 +398,35 @@ static int replay(const char *name, bool say) {
                 err = OS9_E_BADBUF;
             } else {
                 memcpy(b->data, &pl[2], n - 2u);
+            }
+            break;
+        }
+        case OP_INFO: { /* SS.ScInf: A, X, Y and U; B is wherever the block is */
+            stats++;
+            proc.vm.cpu.a = proc.vm.cpu.b = 0xEEu;
+            proc.vm.cpu.x = proc.vm.cpu.y = proc.vm.cpu.u = 0xEEEEu;
+            err = os9_win_getstt(w, &proc, OS9_SS_SCINF);
+            unsigned wa = rec[i], wx = be16(&rec[i + 1u]), wy = be16(&rec[i + 3u]),
+                     wu = be16(&rec[i + 5u]);
+            if (err == OS9_E_OK && (proc.vm.cpu.a != wa || proc.vm.cpu.x != wx ||
+                                    proc.vm.cpu.y != wy || proc.vm.cpu.u != wu)) {
+                bad++;
+                if (say) {
+                    fprintf(stderr, "  %s: SS.ScInf %u gave A=%u X=%u Y=%04X U=%04X, "
+                            "NitrOS-9 A=%u X=%u Y=%04X U=%04X\n", name, stats, proc.vm.cpu.a,
+                            proc.vm.cpu.x, proc.vm.cpu.y, proc.vm.cpu.u, wa, wx, wy, wu);
+                }
+            }
+            i += 7u;
+            break;
+        }
+        case OP_POKE: { /* offset, bytes: where SS.ScInf says, held as F$MapBlk does */
+            err = os9_win_getstt(w, &proc, OS9_SS_SCINF);
+            if (err == OS9_E_OK) {
+                uint16_t blk = proc.vm.cpu.b;
+                (void)os9_mem_hold(&k.mem, blk);
+                memcpy(os9_mem_ptr(&k.mem, blk) + be16(pl), &pl[2], n - 2u);
+                os9_mem_release(&k.mem, blk);
             }
             break;
         }

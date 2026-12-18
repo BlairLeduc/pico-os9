@@ -4,6 +4,41 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## `SS.ScInf`, and text screens a program can map
+
+2026-12-17 on the host, 2026-12-18 on the PicoCalc (Plus 2 W, `dev-w`).
+
+`SS.ScInf` (GetStat `$8F`) tells a program where its screen is, so that it can map it
+with `F$MapBlk` and write to it. For a text window it gave block 0, whatever that held.
+
+- **What NitrOS-9 gives.** From `cowin.asm` (`SS.SInf`), and recorded: `A` the number of
+  blocks, `B` the first, `X` where the working area starts in them, and `Y` and `U` its
+  start and size, across and down. `X` was 0 here for graphics windows too, wrong for any
+  whose working area was not at the top left. The start in `Y` and `U` is as `DWSet`,
+  `OWSet` or `CWArea` was given it, not a place on the screen; `X` is the one to use.
+- **A text screen's memory.** Its cells are not in memory that programs can map, so the
+  first `SS.ScInf` on a screen gives it a block with them as a GIME has them: a
+  character and an attribute each. The driver keeps that up to date, and takes what a
+  program writes there back at each tick while it is mapped, once more after it is let go,
+  and before it scrolls, saves what is under an overlay or reads a cell. Windows that
+  never ask have no block.
+- **What differs.** Each text screen has a block of its own, where NitrOS-9 puts four in
+  one, so `X` is from the block's start. The text cursor is not in the memory, as with
+  graphics. The GIME has 8 foreground colours and 8 backgrounds, so in a native window
+  colours 8 to 15 read as 0 to 7, and stay as they were unless the program changes them. A
+  screen past block 255, which `B` cannot hold, is error 237.
+- **Tests.** Nine recordings from NitrOS-9 join `test_gfx_oracle`, 95 now: `scinf*` for
+  the six screen types and a shared screen, and `tpoke40` and `tpoke80`, which write to the
+  screen and then scroll, insert and delete lines and open overlays over it. The recorder
+  gained `SS.ScInf` and writes through `F$MapBlk`. `test_os9_win` and `test_console_fb`
+  have the rest. 30 planted bugs were each caught; nine that were not at first had tests
+  added, and a tenth showed code that did nothing, which was taken out.
+- **On the PicoCalc.** A 6809 program, `tmap`, built into a `dev-w` image for the check
+  only, maps its text window and writes to it: eight colour bars, underlined and blinking
+  text, and a star moved each tick. It then checks that printed text is in the memory, that
+  text written there scrolls, and that it is back after an overlay. It passed, as it
+  had on the host in all six text window types.
+
 ## Alt is the program's: F3, F4 and F5 are ours
 
 2026-12-17, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
@@ -748,7 +783,8 @@ command can reach, did not.
   is now; see "The graphics pointer" above), nor is a text cursor in graphics
   windows (nor that: see "The text cursor, as NitrOS-9 shows it").
 - `F$MapBlk` and `F$ClrBlk` are missing (no longer; see "`F$MapBlk` and `F$ClrBlk`"),
-  and `SS.ScInf` is wrong for text windows.
+  and `SS.ScInf` is wrong for text windows (no longer; see "`SS.ScInf`, and text
+  screens a program can map").
 - Overlays nest 4 deep; GrfDrv took 7.
 - Characters `$80`-`$FF` differ (no longer; see "Characters `$80` to `$FF`"), unknown escapes return no error, and
   CoVDG-style windows are not there.
