@@ -3307,7 +3307,7 @@ os9_win_t *os9_win_active(os9_win_mgr_t *mgr) {
 bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
     if (mgr == NULL || win_id >= OS9_MAX_WINDOWS) return false;
     os9_win_t *target = &mgr->wins[win_id];
-    /* Auto-define window if user switches directly via Alt+N. */
+    /* Auto-define window if user switches directly to it. */
     if (!target->defined) {
         auto_define_if_needed(target);
     }
@@ -3338,17 +3338,25 @@ bool os9_win_select(os9_win_mgr_t *mgr, uint8_t win_id) {
     return changed;
 }
 
-uint8_t os9_win_cycle(os9_win_mgr_t *mgr) {
+static uint8_t win_cycle(os9_win_mgr_t *mgr, unsigned dir) {
     if (mgr == NULL) return 0u;
     uint8_t cur = mgr->active_win;
     for (unsigned step = 1u; step < OS9_MAX_WINDOWS; step++) {
-        uint8_t cand = (uint8_t)((cur + step) % OS9_MAX_WINDOWS);
+        uint8_t cand = (uint8_t)((cur + step * dir) % OS9_MAX_WINDOWS);
         if (mgr->wins[cand].defined || mgr->wins[cand].open_refs > 0u) {
             (void)os9_win_select(mgr, cand);
             return cand;
         }
     }
     return cur;
+}
+
+uint8_t os9_win_cycle(os9_win_mgr_t *mgr) {
+    return win_cycle(mgr, 1u);
+}
+
+uint8_t os9_win_cycle_back(os9_win_mgr_t *mgr) {
+    return win_cycle(mgr, OS9_MAX_WINDOWS - 1u);
 }
 
 /* Rows `*y`..`*y + *h` of a screen that goes from `old` rows to `rows`: one of

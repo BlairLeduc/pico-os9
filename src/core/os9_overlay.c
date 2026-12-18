@@ -1,4 +1,4 @@
-/* os9_overlay.c — Portable PicoCalc Alt+M System Overlay Menu (M8). */
+/* os9_overlay.c — Portable PicoCalc F5 System Overlay Menu (M8). */
 
 #include "os9_overlay.h"
 
@@ -14,9 +14,9 @@
 #define OV_PAD_X    8u
 #define OV_PAD_Y    8u
 #define OV_BOX_W    (OV_COLS * 6u + OV_PAD_X * 2u)   /* 268 px */
-#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 186 px */
+#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 196 px */
 #define OV_BOX_X    ((OS9_PANEL_W - OV_BOX_W) / 2u)  /* 26 px  */
-#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 67 px  */
+#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 62 px  */
 
 /* Main menu item indices. */
 enum {
@@ -26,13 +26,14 @@ enum {
     ITEM_D3 = 3,
     ITEM_SPEED = 4,
     ITEM_BAR = 5,
-    ITEM_JOY = 6,
-    ITEM_LCD_BKL = 7,
-    ITEM_KBD_BKL = 8,
-    ITEM_SAVE_INI = 9,
-    ITEM_REBOOT = 10,
-    ITEM_CLOSE = 11,
-    ITEM_COUNT = 12,
+    ITEM_VIEW = 6,
+    ITEM_JOY = 7,
+    ITEM_LCD_BKL = 8,
+    ITEM_KBD_BKL = 9,
+    ITEM_SAVE_INI = 10,
+    ITEM_REBOOT = 11,
+    ITEM_CLOSE = 12,
+    ITEM_COUNT = 13,
 };
 
 #define PICKER_VISIBLE 10u
@@ -86,6 +87,9 @@ static void refresh_state(os9_overlay_t *ov) {
     if (ov->ops.on_get_joy != NULL) {
         ov->joystick = ov->ops.on_get_joy(ov->ops.ctx);
     }
+    if (ov->ops.on_get_view != NULL) {
+        ov->subpixel = ov->ops.on_get_view(ov->ops.ctx);
+    }
 }
 
 static void format_row(const os9_overlay_t *ov, uint8_t r,
@@ -126,6 +130,7 @@ void os9_overlay_init(os9_overlay_t *ov, const os9_overlay_ops_t *ops) {
     memset(ov, 0, sizeof(*ov));
     ov->lcd_bkl  = 128u;
     ov->joystick = OS9_JOY_OFF;
+    ov->subpixel = true;
     if (ops != NULL) {
         ov->ops = *ops;
     }
@@ -198,6 +203,12 @@ static void handle_main_adjust(os9_overlay_t *ov, int dir) {
             ov->ops.on_set_bar(ov->ops.ctx, ov->status_bar);
         }
         break;
+    case ITEM_VIEW:
+        ov->subpixel = !ov->subpixel;
+        if (ov->ops.on_set_view != NULL) {
+            ov->ops.on_set_view(ov->ops.ctx, ov->subpixel);
+        }
+        break;
     case ITEM_JOY:
         ov->joystick = os9_joy_mode_step(ov->joystick, dir);
         if (ov->ops.on_set_joy != NULL) {
@@ -230,15 +241,14 @@ static void handle_main_adjust(os9_overlay_t *ov, int dir) {
     publish_snapshot(ov);
 }
 
-bool os9_overlay_handle_key(os9_overlay_t *ov, uint8_t state, uint8_t code,
-                            bool alt_held) {
+bool os9_overlay_handle_key(os9_overlay_t *ov, uint8_t state, uint8_t code) {
     if (ov == NULL || !ov->open) return false;
     if (state != OS9_KBD_PRESS && state != OS9_KBD_HOLD) {
         return true;
     }
 
-    /* Alt+M closes immediately from any view. */
-    if (alt_held && (code == 'm' || code == 'M') && state == OS9_KBD_PRESS) {
+    /* F5 closes it from any view, as it opened it. */
+    if (code == OS9_PCKEY_F5 && state == OS9_KBD_PRESS) {
         os9_overlay_close(ov);
         return true;
     }
@@ -376,7 +386,7 @@ static void format_row(const os9_overlay_t *ov, uint8_t r,
         *fg = COL_TITLE_FG;
         *bg = COL_TITLE_BG;
         if (ov->view == OS9_OV_VIEW_MAIN) {
-            snprintf(tmp, sizeof(tmp), " PicoCalc System Menu   [Alt+M/Esc:Exit]");
+            snprintf(tmp, sizeof(tmp), " PicoCalc System Menu       [F5/Esc:Exit]");
         } else {
             snprintf(tmp, sizeof(tmp), " Select Image for /d%u      [Esc:Back]",
                      (unsigned)ov->pick_drive);
@@ -424,6 +434,10 @@ static void format_row(const os9_overlay_t *ov, uint8_t r,
             case ITEM_BAR:
                 snprintf(tmp, sizeof(tmp), "%s Status Bar: %s",
                          mark, ov->status_bar ? "ON" : "OFF");
+                break;
+            case ITEM_VIEW:
+                snprintf(tmp, sizeof(tmp), "%s View      : %s",
+                         mark, ov->subpixel ? "Sub-pixel" : "Averaged");
                 break;
             case ITEM_JOY:
                 snprintf(tmp, sizeof(tmp), "%s Joystick  : %s",

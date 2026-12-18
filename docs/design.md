@@ -255,7 +255,7 @@ Following the hardware invariants in HW §9.7 and §10:
   - Owns `spi1` (LCD): tracks dirty tiles/rows of the active window and
     streams RGB565 updates via DMA without stalling Core 0.
   - Owns `i2c1` (southbridge): polls keyboard FIFO, decodes keys and
-    hotkey chords (`Alt+1..8`, `Alt+Tab`, backlight/status bar), tracks
+    hotkeys (`F3`–`F5`, §6.2), tracks
     battery state, and pushes key/signal events to Core 0.
   - Owns `spi0` (SD card / FatFs): services Core 0's sector and FAT32
     file requests while keeping every SD wait bounded well below the
@@ -583,10 +583,10 @@ foreground onto the 320×320 RGB565 LCD.
 | `STy` | Mode | Dimensions | Colors | PicoCalc 320×320 Rendering |
 |---:|---|---|---:|---|
 | 1 | Text | 40×24 | 8 fg / 8 bg | 8×10 font (320×240 centered or top-aligned + status bar) |
-| 2 | Text | 80×24 | 8 fg / 8 bg | Crisp 4×10 font (320×240, 1:1 no blur!), or 8×10 by sub-pixel (`Alt+V`) |
-| 5 | Graphics | 640×192 | 2 | 2:1 horizontal average, or by sub-pixel (`Alt+V`) |
+| 2 | Text | 80×24 | 8 fg / 8 bg | Crisp 4×10 font (320×240, 1:1 no blur!), or 8×10 by sub-pixel (the `F5` menu's View) |
+| 5 | Graphics | 640×192 | 2 | 2:1 horizontal average, or by sub-pixel (the `F5` menu's View) |
 | 6 | Graphics | 320×192 | 4 | 1:1 exact pixel mapping (centered vertically) |
-| 7 | Graphics | 640×192 | 4 | 2:1 horizontal average, or by sub-pixel (`Alt+V`) |
+| 7 | Graphics | 640×192 | 4 | 2:1 horizontal average, or by sub-pixel (the `F5` menu's View) |
 | 8 | Graphics | 320×192 | 16 | 1:1 exact pixel mapping (centered vertically) |
 
 #### PicoCalc-native extended screen types (`STy >= 16`)
@@ -596,7 +596,7 @@ foreground onto the 320×320 RGB565 LCD.
 | 16 (`$10`) | Native Text | 40×32 | 16 fg / 16 bg | 8×10 font, full 320×320 (40×31 when 10 px status bar enabled) |
 | 17 (`$11`) | Native Text | 53×32 | 16 fg / 16 bg | 6×10 font, 318×320 |
 | 18 (`$12`) | Native Text | 64×32 | 16 fg / 16 bg | 5×10 font (from Starter), full 320×320 — default console |
-| 19 (`$13`) | Native Text | 80×32 | 16 fg / 16 bg | 4×10 font, full 320×320, or 8×10 by sub-pixel (`Alt+V`) |
+| 19 (`$13`) | Native Text | 80×32 | 16 fg / 16 bg | 4×10 font, full 320×320, or 8×10 by sub-pixel (the `F5` menu's View) |
 | 20 (`$14`) | Native Graphics | 320×320 | 16 (palette) | 4 bpp, 51,200 bytes in PSRAM |
 | 21 (`$15`) | Native Graphics | 320×320 | 256 (palette) | 8 bpp, 102,400 bytes in PSRAM |
 | 22 (`$16`) | Native Graphics | 320×320 | 65,536 (RGB565) | 16 bpp, 204,800 bytes in PSRAM |
@@ -613,15 +613,14 @@ foreground onto the 320×320 RGB565 LCD.
   into a 16-row SRAM RGB565 strip, and DMAs to the LCD (`HW §4`, §10).
   A text window is drawn from a copy made as the redraw begins, so a
   picture is of one moment however much is printed meanwhile.
-- **The sub-pixel view** (on by default; `Alt+V`, or `view = averaged` in `os9.ini`, for the other):
+- **The sub-pixel view** (on by default; the `F5` menu's View, or `view = averaged` in `os9.ini`, for the other):
   as in pico-coco3 (CoCo3 M5), what is 640 wide is drawn by the panel's red, green and
   blue stripes, which run in that order from the left (CoCo3 §7). Each takes the third
   of its panel pixel that it covers, filtered over five stripes (1, 2, 3, 2, 1). That is
   types 5 and 7, the mapped 640-wide screens, and 80-column text, which then uses the
   8×10 font made bold: an upright one pixel wide is half a panel pixel, and faint.
-- **Optional 10 px PicoCalc status bar:** Toggleable via **`Alt+F5`**
-  (not `Alt+S`, a program's key, nor `Alt+B`, which the STM32 southbridge
-  consumes internally per `HW §6.3`), displaying active window (`/term`, `/w1`–`/w7`), screen mode,
+- **Optional 10 px PicoCalc status bar:** Toggleable via **`F4`**, or the
+  `F5` menu, displaying active window (`/term`, `/w1`–`/w7`), screen mode,
   window indicators `0..7` with unread background-output markers (`*`), free
   RAM, battery %, and clock.
 
@@ -639,29 +638,31 @@ system hotkeys — with zero CoCo keyboard matrix distortion:
 - Signal keys driven by SCF device options (`IT.INT`, `IT.QUT`, `IT.PSC`,
   `IT.EOF`): default `Ctrl+C` → `S$Intrpt`, `Ctrl+E` → `S$Abort`,
   `Ctrl+W` → output pause, `Ctrl+D` → EOF.
-- **System hotkeys (intercepted by Core 1 / Window Manager):**
-  - `Alt+Tab` / `Alt+1`–`Alt+8`: switch foreground OS-9 window
-    (`/term`, `/w1`–`/w7`), sending `S$Window` if requested.
+- **Alt is the program's** (§8 #31), as on a CoCo 3: every key that gives a
+  character gives it with bit 7 set under Alt, `@` to `Z` made lower case first
+  (`Alt+S` is `$F3`, Thexder's sound off; `Alt+1` `$B1`; `Alt+Up` `$8C`), Ctrl's
+  characters too (`Ctrl+Alt+C` is `$83`). `$9B` (`Alt+Esc`, `Ctrl+Alt+Break`) is
+  VTIO's, for a debugger there is not, and reaches no program. The southbridge
+  sends `Alt+I` as Insert, taken back as `$E9`, and keeps `Alt+,`, `Alt+.`,
+  `Alt+Space` and `Alt+B` for its backlights and battery (`HW §6.3`).
+- **System hotkeys (intercepted by Core 1 / Window Manager):** `F3`, `F4` and
+  `F5`, which a CoCo 3 has not, with or without Alt; Shift's `F8`–`F10` come as
+  keys of their own.
+  - `F3`: the next window in use (`/term`, `/w1`–`/w7`); `Shift+F3` the one before.
   - There is no hotkey for a window's font. A window's type is its program's,
     and is changed as NitrOS-9 changes it: `DWEnd` and `DWSet` (`display`,
-    `wcreate -s=16`…`19`), or `deiniz` and `iniz`. `Alt+F1`–`Alt+F4` once
-    switched it under the running program, and took a screen from under
-    Thexder; they now do nothing. The console's font at boot is `font` in
-    `/os9/os9.ini`.
-  - `Alt+F5`: toggle PicoCalc 10 px status bar. `Alt+S` is the program's
-    (`'s'|$80`, Thexder's sound off), and `Alt+B` is consumed by the STM32
-    southbridge (`HW §6.3`).
-  - `Alt+Up` / `Alt+Down`: adjust LCD backlight brightness via southbridge.
-  - `Alt+M`: open/close PicoCalc system overlay menu (mount/swap `.dsk`/`.vhd`
-    on `/d0`–`/d3`, VM speed, status bar, LCD/keyboard backlight,
-    reboot). Note: `Alt+M` is always intercepted by the menu and no longer
-    reaches OS-9 applications as `'m'|$80`; `Ctrl+Alt+Del` remains active while
-    the overlay is open.
+    `wcreate -s=16`…`19`), or `deiniz` and `iniz`. The console's font at boot is
+    `font` in `/os9/os9.ini`.
+  - `F4`: toggle PicoCalc 10 px status bar.
+  - `F5`: open/close PicoCalc system overlay menu (mount/swap `.dsk`/`.vhd`
+    on `/d0`–`/d3`, VM speed, status bar, view, joystick, LCD/keyboard backlight,
+    save, reboot). `Ctrl+Alt+Del` reboots, the one Alt chord kept, and stays
+    active while the overlay is open.
   - `Ctrl+Tab`: OS-9's keyboard mouse on or off in the window displayed, for
     VTIO's `Ctrl+Clear`. While it is on, the arrows move the `SS.Mouse` pointer
     and `F1`/`F2` are its buttons (§8 #24). There is no mouse mode of our own,
     and no pointer but the program's (§8 #23).
-- **The keyboard joystick** (§7 M10, §8 #30), chosen in the `Alt+M` menu: while it
+- **The keyboard joystick** (§7 M10, §8 #30), chosen in the `F5` menu: while it
   is on, the arrows are the stick of the left or right port, analog or digital, and
   `]` and `[` its buttons 1 and 2; none of them types. In a window where the
   keyboard mouse is on, the arrows are the mouse's and the brackets type.
@@ -760,7 +761,7 @@ verification on the PicoCalc (`EL §14.3`).
   `DefColr`/`Palette`/`Font`, CoCo 3 screen types 1–8 + PicoCalc native
   types 16–22, 2D graphics primitives (`Line`, `Box`, `Bar`, `Circle`,
   `Ellipse`, `Arc`, `FFill`), Get/Put buffers (`GetBlk`/`PutBlk`/
-  `GPLoad`), `Alt+1..8` / `Alt+Tab` window switcher, and toggleable
+  `GPLoad`), a window switcher (now `F3`, §6.2), and toggleable
   PicoCalc status bar.
 - **Gate:** Multiple shells running concurrently in `/term`, `/w1`,
   `/w2`; CoCo 3 `wcreate` and `GrfDrv` drawing demos render accurately
@@ -781,7 +782,7 @@ verification on the PicoCalc (`EL §14.3`).
   (adding keyboard-driven `SS.Mouse` / `SS.MsSig` pointer support).
 - Add small PicoCalc-aware OS-9 utilities (or built-in modules):
   `mount` (attach/swap `.dsk`/`.vhd` on `/d0`–`/d3`), `pcalc` (display
-  mode, backlight, battery, status bar), and the `Alt+M` quick overlay.
+  mode, backlight, battery, status bar), and the quick overlay (now `F5`, §6.2).
 - **Gate:** BASIC09 program runs and draws graphics, C or `rma`
   assembles and runs a binary natively on the PicoCalc, `mount` swaps a
   disk image cleanly.
@@ -799,13 +800,13 @@ verification on the PicoCalc (`EL §14.3`).
 
 ### M10 — Joystick (complete, 2026-12-17)
 - The arrows are a CoCo 3 joystick, as in pico-coco3, and a full-size stick is not
-  wanted: the PicoCalc is meant to be carried. Five modes, chosen in the `Alt+M`
+  wanted: the PicoCalc is meant to be carried. Five modes, chosen in the `F5`
   menu and saved as `joystick` in `/os9/os9.ini`: L Analog, L Digital, Off, R Digital
   and R Analog. Off, the default, is both ports empty.
 - While it is on the arrows (and `PgUp`/`PgDn`, Shift's up and down) are the stick,
   `]` button 1 and `[` button 2, with Shift too, and none of them is a character or
   an `SS.KySns` bit: no key is both a program's and a button, so Thexder's `Ctrl+Q`
-  reaches it. `Alt+Up`/`Alt+Down` stay the backlight's, and `Shift+Tab`/`Shift+Del`
+  reaches it. Under Alt they are the program's keys (§8 #31), and `Shift+Tab`/`Shift+Del`
   keys. In a window with the keyboard mouse on, the arrows are the mouse's, the
   brackets type, and the stick has no key held, even one held from before.
 - Digital, an axis is at its edge while its arrow is held, and at rest with neither
@@ -862,3 +863,4 @@ measurement on the PicoCalc.
 | 28 | `F$MapBlk` & `F$ClrBlk` | Registers, errors, which slots are used, the stack check, and who owns a mapped block | **Settled (2026-12-15, host only)** | From `nitros9` `level2/modules/kernel/fmapblk.asm`, `fclrblk.asm`, `ffreehb.asm` and `krnp2.asm` at the `v3.3.0` tag: both are user calls (`$4F`, `$50`). `F$MapBlk` maps `B` blocks from `X` on into the highest run of `B` free slots, slot 0 included, and returns its address in `U`; 0 or more than 8 blocks is `E$IBA` (219), no run `E$MemFul` (207). `F$ClrBlk` empties `B` slots from `U`; `B` = 0 does nothing, `U` not at a slot's start is `E$IBA`, and so is emptying the slot of `P$SP` when `U` is at or below it (the VM traps `SWI2` before the frame, so `P$SP` is `S` less 12, or 14 in 6309 native mode). NitrOS-9 frees no block in either, and on `F$Exit` only the data slots'. Not copied: a block that is not RAM in the pool is `E$IBA` (when there is room; no room is still `E$MemFul`), where NitrOS-9 maps it; a mapped block is held, as an `SS.MpGPB` one is (row 17), and a free one claimed, until the slot is emptied, so no one else is given it. A process releases a block only from a slot it holds it in (`held_slots`: its data, `SS.MpGPB`, `F$MapBlk`), so a screen or module mapped into a hole `F$ClrBlk` left in the data area is only unmapped, and `SS.FScrn` unmaps every mapping of the screen before it frees it; and slots past the eighth are `E$IBA`, where NitrOS-9 writes past the DAT image. As in NitrOS-9, `F$ClrBlk` frees no block of the process's own data: EOU's Thexder empties three data slots, maps its window's screen there, and maps its own blocks back by number when it ends. They are kept (`parked`, `OS9_MAX_PARKED`) until `F$Exit` or `F$Chain`, which release them, where NitrOS-9 loses them until it reboots. Tested by `Worker6809` `B` in `test_os9_kernel`, and run by EOU's Thexder on the host and on a PicoCalc (2026-12-15). |
 | 29 | Memory a program may touch outside its own | What happens on a read from an empty slot, and a write to a module | **Settled (2026-12-15, host and PicoCalc)** | From `nitros9` `defs/coco.d` at the `v3.3.0` tag: an empty slot holds `DAT.Free` (`$333E`), which the GIME's MMU takes as a block of RAM, and NitrOS-9 write-protects nothing. EOU's Thexder relies on both: `ThexS` pulls 8 bytes with 7 left below `$8000` (`thexs.asm` line 178), and the game patches a branch in its own code (`Thexder+$247C`, `sta $0028,pcr`). So a read from an empty slot goes on, and a write to a module's R/O slot lands; both in `os9_vm_fault_read` and `os9_vm_fault_write`, off the fast path. A fetch from an empty slot and a write to one are still faults, so a program that runs away still stops. A fetch is a read of the byte just before the PC, as the CPU fetches with `RD(pc++)`; a TFM's reads (its PC back at the TFM), and stack, indexed and vector reads, are data. A fault ends the process, and the rest of the instruction it was in does nothing: its writes are dropped, the RAM's too, and its `SWI2` is not made, so an operand fetched as `$FF` cannot change a module other processes share (`test_vm_6809`). Ours: what a read from an empty slot gives, `$FF`. `DAT.Free` says which block is mapped, not what is in it. Not copied: a write to an empty slot, which NitrOS-9 lets go into that block. |
 | 30 | `SS.Joy` and an empty port | What `SS.Joy` returns, how `X` chooses a stick, the buttons' bits, and what a port with nothing in it reads | **Settled (2026-12-17, host; recorded in XRoar)** | From `nitros9` `level2/modules/vtio.asm` `GSJoy` and `level2/modules/joydrv_joy.asm` at the `v3.3.0` tag: a window that is not `G.CurDev` gets `A=0`, `X=0`, `Y=0`. The one displayed reads `J$JyBtn` (PIA0 `PA0`–`PA3` turned over: the right stick's button 1, the left's, the right's button 2, the left's), shifted right once if `R$X`'s low byte is not 0, then `A` bit 0 is button 1 and bit 1 button 2. Its position comes from `J$JyXY` low resolution, given that byte plus 1 and taking bit 1 for the left: so 1 and 2 are the left stick, 0, 3 and `$FF` the right, while the buttons are the left's for any but 0. `X` is the place JoyDrv's six-step search finds, 0 (left) to 63, and `Y` is 63 less it (63 up). The search reads a place's lower edge exactly, and XRoar's empty port (32767) as 32, so nothing in a port gives `X=32`, `Y=31`. Recorded from NitrOS-9 3.3.0 in XRoar 1.13 for `X` = 0, 1, 2, 3, `$FF` and `$100`, and from a window not displayed (`test_gfx_oracle` `joy`). Not from a real CoCo 3: an unplugged port's reading is XRoar's. Not copied: `J$MsBtn`, by which a stick's buttons are also the mouse's (`L0229`), a button sequence a `Clear` and a button a carriage return in a paused screen (`L0381`); the keyboard mouse (#24) is the mouse here. |
+| 31 | Alt on a CoCo 3 | What a program reads for a key with Alt held, and which Alt chords the system keeps | **Settled (2026-12-17, host)** | From `nitros9` `level2/modules/keydrv_cc3.asm` at the `v3.3.0` tag, `L00E0`: with Alt down, a character from `$40` to `$5A` gets `$20`, then every character gets `$80` (`ora #$80`), including the special keys' table (`L01DC`): the arrows `$8C`/`$8A`/`$88`/`$89` (Shift `$9C`…, Ctrl `$93`…), Enter `$8D`, Break `$85`, digits `$B0`–`$B9`, and Ctrl's letters `$81`–`$9A`. F1 and F2 already have bit 7 (`$B1`–`$B6`). Clear's `$82`–`$84` go to VTIO for the windows and keyboard mouse and are not characters. `vtio.asm` `L03C8` takes `$9B` (Ctrl+Alt+Break) for `F$Debug` and never buffers it. Nothing else under Alt is the system's: `pico-os9` keeps only `Ctrl+Alt+Del`, and its own keys are `F3`–`F5`, which a CoCo 3 has not. `test_os9_keymap` checks each code. |

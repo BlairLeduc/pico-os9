@@ -252,10 +252,13 @@ static int test_keys(void) {
     (void)feed(&km, OS9_KBD_RELEASE, ' ', false, true);
     r = feed(&km, OS9_KBD_PRESS, OS9_PCKEY_HOME, false, true);
     CHK(r.kind == OS9_KEY_CHAR && r.ch == 0x18u && km.joy == 0u);
-    /* Alt+Up and Alt+Down stay the backlight's. */
+    /* Under Alt they are the program's keys, as a CoCo 3 sends them. */
     (void)feed(&km, OS9_KBD_PRESS, OS9_PCKEY_ALT, false, true);
     r = feed(&km, OS9_KBD_PRESS, OS9_PCKEY_UP, false, true);
-    CHK(r.kind == OS9_KEY_HOTKEY && r.hotkey == OS9_HOTKEY_BKL_UP && km.joy == 0u);
+    CHK(r.kind == OS9_KEY_CHAR && r.ch == 0x8Cu && km.joy == 0u);
+    r = feed(&km, OS9_KBD_PRESS, ']', false, true);
+    CHK(r.kind == OS9_KEY_CHAR && r.ch == 0xDDu && km.joy == 0u);
+    (void)feed(&km, OS9_KBD_RELEASE, ']', false, true);
     (void)feed(&km, OS9_KBD_RELEASE, OS9_PCKEY_UP, false, true);
     (void)feed(&km, OS9_KBD_RELEASE, OS9_PCKEY_ALT, false, true);
     /* The keyboard mouse wins where it is on, and the brackets type there. */

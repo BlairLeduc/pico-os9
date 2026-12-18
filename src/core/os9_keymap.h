@@ -69,21 +69,12 @@ typedef enum {
 
 typedef enum {
     OS9_HOTKEY_NONE = 0,
-    OS9_HOTKEY_WIN_0,          /* Alt+1: switch to /term (window 0)           */
-    OS9_HOTKEY_WIN_1,          /* Alt+2: switch to /w1                        */
-    OS9_HOTKEY_WIN_2,          /* Alt+3: switch to /w2                        */
-    OS9_HOTKEY_WIN_3,          /* Alt+4: switch to /w3                        */
-    OS9_HOTKEY_WIN_4,          /* Alt+5: switch to /w4                        */
-    OS9_HOTKEY_WIN_5,          /* Alt+6: switch to /w5                        */
-    OS9_HOTKEY_WIN_6,          /* Alt+7: switch to /w6                        */
-    OS9_HOTKEY_WIN_7,          /* Alt+8: switch to /w7                        */
-    OS9_HOTKEY_WIN_NEXT,       /* Alt+Tab: cycle to next active window        */
-    OS9_HOTKEY_STATUS_BAR,     /* Alt+F5: toggle 10 px status bar             */
-    OS9_HOTKEY_VIEW,           /* Alt+V: 640 wide by sub-pixel, or averaged   */
-    OS9_HOTKEY_BKL_UP,         /* Alt+Up: increase LCD backlight              */
-    OS9_HOTKEY_BKL_DOWN,       /* Alt+Down: decrease LCD backlight            */
+    /* Every Alt chord is the program's, as on a CoCo 3; F3 to F5 are ours. */
+    OS9_HOTKEY_WIN_NEXT,       /* F3: the next window                         */
+    OS9_HOTKEY_WIN_PREV,       /* Shift+F3: the window before                 */
+    OS9_HOTKEY_STATUS_BAR,     /* F4: toggle 10 px status bar                 */
     OS9_HOTKEY_REBOOT,         /* Ctrl+Alt+Del: clean soft reboot             */
-    OS9_HOTKEY_MENU,           /* Alt+M: toggle PicoCalc system overlay menu  */
+    OS9_HOTKEY_MENU,           /* F5: toggle PicoCalc system overlay menu     */
     /* OS-9's keyboard mouse (vtio.asm L017E); the moves have a step in `ch`. */
     OS9_HOTKEY_MOUSE_TOGGLE,   /* Ctrl+Tab, for VTIO's Ctrl+Clear             */
     OS9_HOTKEY_MOUSE_UP,       /* the arrows, while the keyboard mouse is on  */
@@ -120,7 +111,7 @@ typedef struct {
 } os9_keymap_t;
 
 void os9_keymap_init(os9_keymap_t *km);
-/* Clear transient held non-modifier bits (e.g. when Alt+M overlay opens). */
+/* Clear transient held non-modifier bits (e.g. when the F5 menu opens). */
 void os9_keymap_clear_transient(os9_keymap_t *km);
 
 /* Process one southbridge `[state, code]` event.
