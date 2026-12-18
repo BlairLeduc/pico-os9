@@ -50,7 +50,9 @@ puts them. Use the module's board definition for its on-board peripherals.
 
 | GP | Used by | Function |
 |---:|---|---|
-| 0–5 | — | Free on the carrier. Debug UART on GP2/GP3 (UART0) or GP4/GP5 (UART1); an add-on I²C device such as a DS3231 on GP4/GP5 (`i2c0`); see below |
+| 0–1 | carrier | UART0 → CH340C → USB-C serial; see below |
+| 2–3 | carrier | The carrier's 8 MB PSRAM: MOSI, MISO. A debug UART (UART0) **only** in a firmware that does not use that PSRAM; see the warning below |
+| 4–5 | — | Free on the carrier. Debug UART (UART1), or an add-on I²C device such as a DS3231 (`i2c0`); see below |
 | 6 | carrier | `i2c1` SDA → southbridge |
 | 7 | carrier | `i2c1` SCL → southbridge |
 | 8–9 | — | free |
@@ -64,7 +66,7 @@ puts them. Use the module's board definition for its on-board peripherals.
 | 17 | carrier | SD CS — plain GPIO |
 | 18 | carrier | `spi0` SCK |
 | 19 | carrier | `spi0` TX → SD MOSI |
-| 20–21 | — | free |
+| 20–21 | carrier | The carrier's 8 MB PSRAM: CS, SCK |
 | 22 | carrier | SD card detect, **active low**, needs an internal pull-up |
 | 23 | *board* | SMPS mode (non-W) / `WL_REG_ON` (W) |
 | 24 | *board* | VBUS sense (non-W) / CYW43 data (W) |
@@ -74,11 +76,21 @@ puts them. Use the module's board definition for its on-board peripherals.
 | 28 | — | free (ADC2) |
 | 29 | *board* | VSYS/3 on ADC3 (non-W) / CYW43 clock (W) |
 
-So a PicoCalc application has roughly **eleven free GPIOs** (0–5, 8–9, 20–21,
-28) plus, on a Plus 2 W, the RP2350B's extra pins that are not on the header.
+So a PicoCalc application has **five free GPIOs** (4–5, 8–9, 28), and up to six
+more if it gives up the USB-C serial (0–1) and the carrier's PSRAM (2–3, 20–21),
+plus, on a Plus 2 W, the RP2350B's extra pins that are not on the header.
 "Free" here means *not assigned to the peripherals listed above*; confirm against the
 PicoCalc schematic before you route a signal to one, because the carrier may
 still connect it.
+
+> **Warning: no wires on GP2/GP3 in a firmware that uses the carrier's PSRAM**
+> (pico-os9 does, for `/r0`). They are that chip's data lines (an APS6404L, with CS on
+> GP20 and SCK on GP21). Seen on a Plus 2 W on 2026-12-18, with the Debug Probe's
+> UART left on them: the chip's ID still read correctly, but its memory test failed
+> at 75 MHz and at 25 MHz, with about 66,000 errors in 8 MB, and `/r0` was missing.
+> With the wires off and the power off for 10 s, `/r0` was back. If that test
+> fails, look for wires on these four pins first. Take the log from the USB-C serial, or
+> from UART1 on GP4/GP5 if no clock is fitted there; SWD needs none of these pins.
 
 GP0–GP5 offer two UARTs and one I²C bus between them, and two uses
 compete for them:
@@ -86,7 +98,7 @@ compete for them:
 | GP | Functions | Typical use |
 |---:|---|---|
 | 0 / 1 | UART0 TX/RX, `i2c0` SDA/SCL | The PicoCalc's USB-C serial is the Pico's default serial port (ClockworkPi wiki), so leave these to it: the carrier takes GP0 (TX) and GP1 (RX) through a CH340C to the USB-C connector |
-| 2 / 3 | UART0 CTS/RTS; on RP2350, UART0 TX/RX through the `UART_AUX` function | Debug UART when GP4/GP5 are taken |
+| 2 / 3 | UART0 CTS/RTS; on RP2350, UART0 TX/RX through the `UART_AUX` function | Debug UART when GP4/GP5 are taken **and the carrier's PSRAM is not used** (the warning above) |
 | 4 / 5 | UART1 TX/RX, `i2c0` SDA/SCL | Debug UART, **or** an add-on I²C device |
 
 UART0 cannot be routed to GP4/GP5; those pins carry only UART1 or `i2c0`.
@@ -111,7 +123,8 @@ disable it when the ring is empty, or it stays asserted. And at a
 the LCD's SPI shares.
 A DS3231 real-time clock (which the carrier lacks, §1.2) fitted on `i2c0`
 at GP4 (SDA) and GP5 (SCL), 100 kHz, alone on the bus, takes those pins.
-The debug UART then moves to UART0 on GP2 (TX) and GP3 (RX): set
+The debug UART then moves to UART0 on GP2 (TX) and GP3 (RX), if the firmware
+does not use the carrier's PSRAM (the warning above): set
 `PICO_DEFAULT_UART=0`, `PICO_DEFAULT_UART_TX_PIN=2` and
 `PICO_DEFAULT_UART_RX_PIN=3`, and the SDK selects the pins' `UART_AUX`
 function itself. Used this way on a Plus 2 W since October 2026, in a
