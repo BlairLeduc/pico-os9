@@ -22,13 +22,20 @@ Every Alt chord now reaches the program as a CoCo 3's keyboard driver sends it, 
   status bar, `F5` the menu, opened and closed. The menu gained a View row (sub-pixel or
   averaged) for `Alt+V`; its LCD row already set the backlight that `Alt+Up`/`Alt+Down`
   stepped. The boot banner names the new keys.
-- **Tests.** `test_os9_keymap` checks the code of 30 Alt chords, `$9B`, and the four
+- **Tests.** `test_os9_keymap` checks the code of 31 Alt chords, `$9B`, and the four
   hotkeys with and without Alt; `test_os9_m8` the View row and `F5` closing the menu
-  from the picker; `test_os9_win` `Shift+F3`'s order. 16 planted bugs were each caught.
+  from the picker; `test_os9_win` `Shift+F3`'s order. 20 planted bugs were each caught.
 - **On the PicoCalc.** In EOU's Thexder, `Alt+S` turns the sound off. `F3` and
   `Shift+F3` went to the next window and the one before, `F4` turned the status bar
   on and off, and `F5` opened and closed the menu. The board booted to the shell in
   1117 ms with nothing wrong in its log.
+- **Review.** Gemini 4 Neon found `Ctrl+Alt+I` sent as `$E9`, not `$89`, and a key left
+  held in `SS.KySns`: an arrow or Space held as the menu opened, or a modifier let go
+  in it, stayed held for the program. The window displayed now gets the keys as they
+  are after a hotkey and from the menu, and a window left has none held. That is in
+  `main.c`, which no host test covers. It was checked on the PicoCalc, in a second
+  build: an arrow let go in the menu, one let go in another window, and a modifier let
+  go in the menu were none of them still held. That build's boot log was not captured.
 
 ## M10 — the keyboard joystick
 
