@@ -38,6 +38,10 @@ with `F$MapBlk` and write to it. For a text window it gave block 0, whatever tha
   text, and a star moved each tick. It then checks that printed text is in the memory, that
   text written there scrolls, and that it is back after an overlay. It passed, as it
   had on the host in all six text window types.
+- **With it, what the UF2 says of itself**, for `picocalc-shell`'s `uf2info` and
+  `picotool info`: the version, and the board it is for. The build date was the day the
+  build directory was made, and is now the day of the build (`program_info.c`). Checked
+  on the host, with the shell's own reader (`bininfo.c`).
 
 ## Alt is the program's: F3, F4 and F5 are ours
 

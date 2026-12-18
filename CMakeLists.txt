@@ -93,8 +93,10 @@ else()
     add_custom_target(pico_os9_version ALL
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
                 -DOUT=${PICO_OS9_GENERATED}/pico_os9_version.h
+                -DDATE_OUT=${PICO_OS9_GENERATED}/pico_os9_build_date.h
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake
         BYPRODUCTS ${PICO_OS9_GENERATED}/pico_os9_version.h
+                   ${PICO_OS9_GENERATED}/pico_os9_build_date.h
         COMMENT "pico-os9: version from git describe"
         VERBATIM)
 
@@ -172,6 +174,7 @@ else()
         src/port/carrier_psram.c
         src/port/audio.c
         src/port/serial_t1.c
+        src/port/program_info.c
     )
 
     pico_generate_pio_header(pico-os9 ${CMAKE_CURRENT_SOURCE_DIR}/src/port/carrier_psram.pio)
@@ -186,6 +189,7 @@ else()
         PICO_OS9_RAM_TIER=${PICO_OS9_RAM_TIER}
         PICO_OS9_CLK_MHZ=${PICO_OS9_CLK_MHZ}
         PICO_OS9_BENCH_BOOT=${PICO_OS9_BENCH_BOOT_ON}
+        PICO_NO_BI_PROGRAM_BUILD_DATE=1     # program_info.c has it
         PICO_CLOCK_ADJUST_PERI_CLOCK_WITH_SYS_CLOCK=1
         PICO_STACK_SIZE=0x1000
         PICO_CORE1_STACK_SIZE=0x1000
