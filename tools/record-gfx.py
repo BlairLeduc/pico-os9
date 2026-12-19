@@ -769,6 +769,22 @@ def cases():
         c.w(esc(0x2A, 7, buf))
     c.dump()
 
+    # Codes there are none of: an error after $1B, which ends the write; nothing after
+    # $1F; and the control codes left over. ($1B $60 to $63 are pico-os9's own.)
+    none = (0x00, 0x1B, 0x1F, 0x26, 0x27, 0x28, 0x37, 0x38, 0x3B, 0x3E, 0x4C, 0x4D, 0x55, 0x56,
+            0x5B, 0x5F, 0x64, 0x7F, 0x80, 0xA0, 0xA1, 0xFF)
+    for name, sty in (('badesc80', 2), ('badesc6', 6)):
+        c = new(name, sty, fore=2, back=0)
+        for i, code in enumerate(none):
+            c.w(xy(i % 4 * 9, i // 4), b'%02X' % code, esc(code), b'no')
+            c.w(b'yes')
+        c.w(xy(0, 7), b'split', b'\x1b')          # the code in a write of its own
+        c.w(b'\x26no')
+        c.w(b'yes')
+        c.w(xy(0, 8), *(b'\x1f%cf' % v for v in (0x00, 0x1B, 0x26, 0x2F, 0x32, 0x40, 0xFF)))
+        c.w(xy(0, 9), *(b'%cc' % v for v in (*range(0x0E, 0x1B), 0x1C, 0x1D, 0x1E)), b'end')
+        c.dump()
+
     # 25 rows on a graphics screen of 24 that is there already.
     c = new('tall25', 6, fore=2, back=1, rows=12)
     c.open(1)
