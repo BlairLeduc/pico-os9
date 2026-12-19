@@ -69,6 +69,67 @@ static inline void set_flags(os9_console_fb_t *fb, uint8_t row, uint8_t col,
     set_bit(fb->scr->bl[row], col, blink);
 }
 
+/* The GIME's code for a character: these are not where ASCII has them, and it has
+ * no grave accent. */
+static uint8_t gime_char(uint8_t ch) {
+    return (ch == '^') ? 0x60u : (ch == '_') ? 0x7Fu : (ch == '`') ? (uint8_t)'\'' : ch;
+}
+
+/* And back, its arrows at $5E and $5F being the nearest that the fonts have. */
+static uint8_t from_gime_char(uint8_t ch) {
+    ch &= 0x7Fu;
+    return (ch == 0x60u) ? (uint8_t)'^' : (ch == 0x7Fu) ? (uint8_t)'_' : ch;
+}
+
+static uint8_t gime_attr(const os9_cfb_screen_t *scr, uint8_t row, uint8_t col) {
+    uint8_t a = scr->attr[row][col];
+    return (uint8_t)((get_bit(scr->bl[row], col) ? 0x80u : 0u) |
+                     (get_bit(scr->ul[row], col) ? 0x40u : 0u) |
+                     ((a & 7u) << 3) | ((a >> 4) & 7u));
+}
+
+/* Put `n` cells in the screen memory programs map, if there is any. */
+static void show_cells(os9_console_fb_t *fb, uint8_t row, uint8_t col, uint8_t n) {
+    const os9_cfb_screen_t *scr = fb->scr;
+    if (scr->vram == NULL) return;
+    uint8_t *v = &scr->vram[((unsigned)row * scr->vram_cols + col) * 2u];
+    for (; n > 0u && col < scr->vram_cols; n--, col++) {
+        *v++ = gime_char(scr->ch[row][col]);
+        *v++ = gime_attr(scr, row, col);
+    }
+}
+
+void os9_cfb_set_vram(os9_console_fb_t *fb, uint8_t *vram) {
+    fb->scr->vram      = vram;
+    fb->scr->vram_cols = fb->cols;
+    for (uint8_t r = 0; r < fb->rows; r++) show_cells(fb, r, 0u, fb->cols);
+}
+
+void os9_cfb_take_vram(os9_console_fb_t *fb) {
+    os9_cfb_screen_t *scr = fb->scr;
+    const uint8_t    *v   = scr->vram;
+    if (v == NULL) return;
+    for (uint8_t r = 0; r < fb->rows; r++) {
+        bool changed = false;
+        for (uint8_t c = 0; c < scr->vram_cols; c++, v += 2) {
+            if (v[0] != gime_char(scr->ch[r][c])) {
+                uint8_t ch = from_gime_char(v[0]);
+                changed |= ch != scr->ch[r][c];
+                scr->ch[r][c] = ch;
+            }
+            if (v[1] != gime_attr(scr, r, c)) {
+                uint8_t a = scr->attr[r][c], fg = (v[1] >> 3) & 7u, bg = v[1] & 7u;
+                if (fg == (a & 7u)) fg = a & 0x0Fu;
+                if (bg == ((a >> 4) & 7u)) bg = a >> 4;
+                scr->attr[r][c] = pack_attr(fg, bg);
+                set_flags(fb, r, c, (v[1] & 0x40u) != 0u, (v[1] & 0x80u) != 0u);
+                changed = true;
+            }
+        }
+        if (changed) mark_row(fb, r);
+    }
+}
+
 static const os9_font_t *font_for_mode(os9_cfb_mode_t mode) {
     switch (mode) {
     case OS9_CFB_40X32: return &os9_font_8x10;
@@ -173,6 +234,7 @@ void os9_cfb_set_geometry(os9_console_fb_t *fb, const os9_font_t *font,
             memset(fb->scr->attr[r], a, cols);
             memset(fb->scr->ul[r], 0, sizeof(fb->scr->ul[r]));
             memset(fb->scr->bl[r], 0, sizeof(fb->scr->bl[r]));
+            show_cells(fb, r, 0u, cols);
         }
     }
     if (fb->cx >= cols) fb->cx = (uint8_t)(cols - 1u);
@@ -217,6 +279,7 @@ void os9_cfb_clear_all(os9_console_fb_t *fb) {
         memset(fb->scr->attr[r], a, fb->cols);
         memset(fb->scr->ul[r], 0, sizeof(fb->scr->ul[r]));
         memset(fb->scr->bl[r], 0, sizeof(fb->scr->bl[r]));
+        show_cells(fb, r, 0u, fb->cols);
         mark_row(fb, r);
     }
     fb->cx = fb->cw_x;
@@ -233,6 +296,7 @@ void os9_cfb_clear(os9_console_fb_t *fb) {
         for (uint8_t c = fb->cw_x; c < c1; c++) {
             set_flags(fb, r, c, false, false);
         }
+        show_cells(fb, r, fb->cw_x, fb->cw_w);
         mark_row(fb, r);
     }
     fb->cx = fb->cw_x;
@@ -262,6 +326,7 @@ static void copy_cw_row(os9_console_fb_t *fb, uint8_t dst_r, uint8_t src_r) {
         set_flags(fb, dst_r, c, get_bit(fb->scr->ul[src_r], c),
                   get_bit(fb->scr->bl[src_r], c));
     }
+    show_cells(fb, dst_r, x0, w);
     mark_row(fb, dst_r);
 }
 
@@ -276,6 +341,7 @@ static void clear_cw_row(os9_console_fb_t *fb, uint8_t row, uint8_t start_abs_co
     for (uint8_t c = start_abs_col; c < c1; c++) {
         set_flags(fb, row, c, false, false);
     }
+    show_cells(fb, row, start_abs_col, n);
     mark_row(fb, row);
 }
 
@@ -296,6 +362,7 @@ bool os9_cfb_snapshot(const os9_cfb_screen_t *scr, os9_cfb_screen_t *out) {
 static void scroll_up(os9_console_fb_t *fb) {
     uint8_t y0 = fb->cw_y;
     uint8_t y1 = cw_bottom(fb);
+    os9_cfb_take_vram(fb);
     moving(fb);
     for (uint8_t r = (uint8_t)(y0 + 1u); r < y1; r++) {
         copy_cw_row(fb, (uint8_t)(r - 1u), r);
@@ -308,6 +375,7 @@ static void scroll_up(os9_console_fb_t *fb) {
 void os9_cfb_insert_line(os9_console_fb_t *fb) {
     uint8_t y1 = cw_bottom(fb);
     if (fb->cy < fb->cw_y || fb->cy >= y1) return;
+    os9_cfb_take_vram(fb);
     moving(fb);
     for (uint8_t r = (uint8_t)(y1 - 1u); r > fb->cy; r--) {
         copy_cw_row(fb, r, (uint8_t)(r - 1u));
@@ -319,6 +387,7 @@ void os9_cfb_insert_line(os9_console_fb_t *fb) {
 void os9_cfb_delete_line(os9_console_fb_t *fb) {
     uint8_t y1 = cw_bottom(fb);
     if (fb->cy < fb->cw_y || fb->cy >= y1) return;
+    os9_cfb_take_vram(fb);
     moving(fb);
     for (uint8_t r = fb->cy; (uint8_t)(r + 1u) < y1; r++) {
         copy_cw_row(fb, r, (uint8_t)(r + 1u));
@@ -350,7 +419,10 @@ void os9_cfb_restore_rect(os9_console_fb_t *fb, uint8_t x, uint8_t y,
             fb->scr->attr[r][c] = in[1];
             set_flags(fb, (uint8_t)r, (uint8_t)c, (in[2] & 1u) != 0u, (in[2] & 2u) != 0u);
         }
-        if (r < fb->rows) mark_row(fb, (uint8_t)r);
+        if (r < fb->rows) {
+            show_cells(fb, (uint8_t)r, x, w);
+            mark_row(fb, (uint8_t)r);
+        }
     }
 }
 
@@ -394,6 +466,7 @@ void os9_cfb_put_printable(os9_console_fb_t *fb, uint8_t uc) {
         fb->scr->ch[fb->cy][fb->cx]   = uc;
         fb->scr->attr[fb->cy][fb->cx] = current_attr(fb);
         set_flags(fb, fb->cy, fb->cx, fb->underline, fb->blink);
+        show_cells(fb, fb->cy, fb->cx, 1u);
         mark_row(fb, fb->cy);
     }
     if ((uint8_t)(fb->cx + 1u) < cw_right(fb)) {
@@ -421,6 +494,7 @@ void os9_cfb_putc(os9_console_fb_t *fb, char c) {
             fb->scr->ch[fb->cy][fb->cx] = ' ';
             fb->scr->attr[fb->cy][fb->cx] = pack_attr(fb->fg, fb->bg);
             set_flags(fb, fb->cy, fb->cx, false, false);
+            show_cells(fb, fb->cy, fb->cx, 1u);
         }
         return;
     }

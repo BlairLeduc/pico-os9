@@ -59,7 +59,31 @@ static int test_international(void) {
     return 0;
 }
 
+/* The cells as a program may map them: kept up by everything that changes one, and
+ * what is written there goes where the rows go. */
+static int test_vram(void) {
+    static os9_cfb_screen_t scr;
+    static uint8_t          v[2u * 40u * 32u];
+    os9_console_fb_t        fb;
+    os9_cfb_init(&fb, &scr, &os9_font_8x10);
+    os9_cfb_set_vram(&fb, v);
+    CHECK(v[0] == ' ' && v[1] == 0x38u && v[sizeof(v) - 2u] == ' ', "a blank screen is not there");
+    os9_cfb_puts(&fb, "ab\b");
+    CHECK(v[0] == 'a' && v[2] == ' ', "what a backspace rubs out is still there");
+    v[80] = 'r';
+    os9_cfb_goto(&fb, 0u, 1u);
+    os9_cfb_insert_line(&fb);
+    CHECK(scr.ch[2][0] == 'r' && v[160] == 'r' && v[80] == ' ', "an inserted line lost a write");
+    v[160] = 's';
+    os9_cfb_delete_line(&fb);
+    CHECK(scr.ch[1][0] == 's' && v[80] == 's' && v[160] == ' ', "a deleted line lost a write");
+    os9_cfb_clear_all(&fb);
+    CHECK(v[0] == ' ' && v[80] == ' ', "the clear screen is not there");
+    return 0;
+}
+
 int main(void) {
+    if (test_vram() != 0) return 1;
     if (test_international() != 0) return 1;
     os9_console_fb_t fb;
     static os9_cfb_screen_t screen;

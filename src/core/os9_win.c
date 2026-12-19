@@ -420,11 +420,16 @@ static void leave_screen(os9_win_t *w) {
         *own      = *w->scr;           /* the palette and border, as they were */
         own->refs = 1u;
         memset(&own->gfx, 0, sizeof(own->gfx));
+        own->text.vram = NULL;         /* the others' still */
         w->scr      = own;
         w->text.scr = &own->text;
     }
     os9_gfx_surface_free(&w->scr->gfx, w->mgr->mem);
     w->gfx = w->scr->gfx;
+    if (w->scr->text.vram != NULL) {   /* a program may have it mapped yet */
+        w->scr->text.vram = NULL;
+        os9_mem_release(w->mgr->mem, w->scr->text_blk);
+    }
 }
 
 static void join_screen(os9_win_t *w, os9_win_screen_t *on) {
@@ -532,6 +537,8 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
     w->cw_y              = cpy;
     w->cw_w              = szx;
     w->cw_h              = szy;
+    w->arg_x             = cpx;
+    w->arg_y             = cpy;
     w->mv_wtype          = OS9_WT_NBOX;
     w->mv_owner_pid      = 0u;
     w->mv_desc_addr      = 0u;
@@ -623,6 +630,8 @@ static uint8_t apply_cwarea(os9_win_t *w, uint8_t x, uint8_t y, uint8_t ww, uint
     w->cw_y   = y;
     w->cw_w   = ww;
     w->cw_h   = hh;
+    w->arg_x  = (uint8_t)(x - w->win_x);
+    w->arg_y  = (uint8_t)(y - w->win_y);
     w->gfx_px = 0u;
     w->gfx_cy = 0u;
     w->dp_x   = 0;
@@ -1003,6 +1012,8 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->cw_y         = w->cw_y;
     ov->cw_w         = w->cw_w;
     ov->cw_h         = w->cw_h;
+    ov->arg_x        = w->arg_x;
+    ov->arg_y        = w->arg_y;
     ov->cx           = w->is_gfx ? w->gfx_px : (uint16_t)(w->text.cx - w->text.cw_x);
     ov->cy           = w->is_gfx ? w->gfx_cy : (uint8_t)(w->text.cy - w->text.cw_y);
     ov->fg           = w->fg_idx;
@@ -1057,6 +1068,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
             }
             mgr_unlock(w->mgr);
             if (err == OS9_E_OK) {
+                os9_cfb_take_vram(&w->text);
                 os9_cfb_save_rect(&w->text, cpx, cpy, szx, szy, b->data);
             }
         }
@@ -1090,6 +1102,8 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
 
     uint8_t err = apply_cwarea(w, cpx, cpy, szx, szy);
     if (err != OS9_E_OK) w->overlay_depth--;
+    w->arg_x = a[1];
+    w->arg_y = a[2];
     mgr_unlock(w->mgr);
     if (err != OS9_E_OK) return err;
     /* The overlay is only cleared when its save switch is on (L046A). */
@@ -1164,6 +1178,8 @@ static uint8_t exec_owend(os9_win_t *w) {
     w->mv_nmenus    = ov->mv_nmenus;
     memcpy(w->mv_menus, ov->mv_menus, sizeof(w->mv_menus));
     (void)apply_cwarea(w, ov->cw_x, ov->cw_y, ov->cw_w, ov->cw_h);
+    w->arg_x = ov->arg_x;
+    w->arg_y = ov->arg_y;
 
     w->fg_idx = ov->fg;
     w->bg_idx = ov->bg;
@@ -1764,6 +1780,65 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
 
 static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc);
 
+/* SS.ScInf (cowin.asm SS.SInf): the screen's blocks, for F$MapBlk, and where in
+ * them the working area is (X); its start in Y and U is as the program gave it, from
+ * the window's corner for CWArea and the working area's for OWSet. A text screen's
+ * cells are not in program memory, so it is given a block with a copy of them, and
+ * what a program writes there is taken back before the driver next reads a cell, and
+ * at each tick while it is mapped. Not copied: text screens have a block each, where
+ * NitrOS-9 puts four in one; and the text cursor is not in it, as it is only put on
+ * the display. */
+static uint8_t handle_scinf(os9_win_t *w, os9_proc_t *proc) {
+    uint32_t x;
+    uint16_t first, n;
+    if (w->is_gfx) {
+        const os9_sty_info_t *info = os9_sty_lookup(w->sty);
+        first = w->gfx.first_blk;
+        n     = w->gfx.num_blks;
+        x     = (uint32_t)w->cw_y * info->cell_h * w->gfx.stride +
+                (uint32_t)w->cw_x * info->cell_w * w->gfx.bpp / 8u;
+    } else {
+        os9_mem_t *mem = w->mgr->mem;
+        if (w->scr->text.vram == NULL) {
+            uint16_t blk = (mem != NULL) ? os9_mem_alloc(mem, OS9_BLK_VID_RAM, true) : OS9_DAT_FREE;
+            if (blk == OS9_DAT_FREE) return OS9_E_NORAM;
+            if (blk > 255u) {
+                os9_mem_release(mem, blk);
+                return OS9_E_NORAM;
+            }
+            w->scr->text_blk   = blk;
+            w->scr->text_epoch = mem->vid_epoch;
+            os9_cfb_set_vram(&w->text, os9_mem_ptr(mem, blk));
+        }
+        first = w->scr->text_blk;
+        n     = 1u;
+        x     = ((uint32_t)w->cw_y * w->full_cols + w->cw_x) * 2u;
+    }
+    if ((uint32_t)first + n > 256u) return OS9_E_NORAM; /* B cannot say where it is */
+    proc->vm.cpu.a = (uint8_t)n;
+    proc->vm.cpu.b = (uint8_t)first;
+    proc->vm.cpu.x = (uint16_t)x;
+    proc->vm.cpu.y = (uint16_t)(((uint16_t)w->arg_x << 8) | w->cw_w);
+    proc->vm.cpu.u = (uint16_t)(((uint16_t)w->arg_y << 8) | w->cw_h);
+    return OS9_E_OK;
+}
+
+/* Take in what programs have written to text screens they have mapped, or had
+ * since the last tick. */
+static void take_mapped_text(os9_win_mgr_t *mgr) {
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        os9_win_t        *w   = &mgr->wins[i];
+        os9_win_screen_t *scr = w->scr;
+        if (!w->defined || w->is_gfx || scr->text.vram == NULL) continue;
+        if (mgr->mem->refcnt[scr->text_blk] > 1u || scr->text_epoch != mgr->mem->vid_epoch) {
+            os9_cfb_take_vram(&w->text);
+        }
+    }
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        if (mgr->mem != NULL) mgr->screens[i].text_epoch = mgr->mem->vid_epoch;
+    }
+}
+
 uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
     if (w == NULL || w->mgr == NULL) return OS9_E_BPNUM;
 
@@ -1844,6 +1919,7 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
         proc->vm.cpu.x = (uint16_t)(rx + 0x20u);
         proc->vm.cpu.y = (uint16_t)(ry + 0x20u);
         if (!w->is_gfx && w->text.cy < w->text.rows && w->text.cx < w->text.cols) {
+            os9_cfb_take_vram(&w->text);
             proc->vm.cpu.a = w->scr->text.ch[w->text.cy][w->text.cx];
         } else {
             proc->vm.cpu.a = ' ';
@@ -1874,12 +1950,7 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
 
     case OS9_SS_SCINF:
         auto_define_if_needed(w);
-        proc->vm.cpu.x = 0u;
-        proc->vm.cpu.a = w->is_gfx ? (uint8_t)w->gfx.num_blks : 1u;
-        proc->vm.cpu.b = w->is_gfx ? (uint8_t)(w->gfx.first_blk & 0xFFu) : 0u;
-        proc->vm.cpu.y = (uint16_t)(((uint16_t)w->cw_x << 8) | w->cw_w);
-        proc->vm.cpu.u = (uint16_t)(((uint16_t)w->cw_y << 8) | w->cw_h);
-        return OS9_E_OK;
+        return handle_scinf(w, proc);
 
     case OS9_SS_MNSEL:
         return handle_mv_mnsel(w, proc);
@@ -3731,6 +3802,7 @@ void os9_win_mouse_button(os9_win_mgr_t *mgr, uint8_t btn_idx, bool down) {
 
 void os9_win_mouse_tick(os9_win_mgr_t *mgr) {
     if (mgr == NULL) return;
+    take_mapped_text(mgr);
     os9_mouse_state_t *m = &mgr->mouse;
     /* The keyboard mouse may have taken the arrows from the stick since the keys
      * last changed: Ctrl+Tab, or a window that has it displayed. */

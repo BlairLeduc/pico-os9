@@ -12,6 +12,10 @@
 *   8 note where this window's screen starts, for op 4; logs nothing
 *   9 I$SetStt: code, X (2), Y (2)     logs S, error, D, X, Y
 *  10 fill: group, buffer, bytes       logs F, error: SS.MpGPB, copy, unmap
+*  11 SS.ScInf                         logs S, error, A and 0, X, Y; then U, 0, U
+*  12 poke: offset (2), bytes          logs P, error: into the screen's memory
+* Op 11's X is from where op 8 noted the screen starts, as that depends on what
+* else is in the block, and so is op 12's offset. B is the block, likewise.
 * Each log entry is 8 bytes.
 I$Create equ    $83
 I$Open  equ     $84
@@ -41,6 +45,7 @@ len     rmb     2
 nblk    rmb     1
 mapu    rmb     2
 orgn    rmb     2
+infu    rmb     2
 log     rmb     8
 buf     rmb     2600
 stk     rmb     250
@@ -99,6 +104,10 @@ nopay   lda     op
         beq     doss
         cmpa    #10
         lbeq    dofill
+        cmpa    #11
+        lbeq    doinfo
+        cmpa    #12
+        lbeq    dopoke
 done    lda     outp
         os9     I$Close
         clrb
@@ -285,6 +294,78 @@ fill2   lda     cur
         puls    u
 filerr  lbsr    seterr
         lda     #'F
+        lbsr    wlog
+        lbra    loop
+
+* SS.ScInf gives back U too, so U is kept under the call and swapped for it.
+doinfo  lda     cur
+        ldb     #SS.ScInf
+        pshs    u
+        os9     I$GetStt
+        pshs    cc,b
+        exg     u,y             Y is the caller's U, U the caller's Y
+        pshs    u
+        ldu     4,s
+        sty     infu,u
+        puls    y
+        puls    cc,b
+        leas    2,s
+        pshs    cc,b
+        sta     log+2,u
+        clr     log+3,u
+        sty     log+6,u
+        tfr     x,d
+        subd    orgn,u
+        std     log+4,u
+        puls    cc,b
+        lbsr    seterr
+        lda     #'S
+        lbsr    wlog
+        clr     log+1,u
+        ldd     infu,u
+        std     log+2,u
+        lda     #'U
+        lbsr    wlog
+        lbra    loop
+
+* Map the screen in, copy the bytes to it, and map it out again.
+dopoke  lda     cur
+        ldb     #SS.ScInf
+        pshs    u
+        os9     I$GetStt
+        puls    u
+        bcs     pokerr
+        sta     nblk,u
+        pshs    a
+        clra
+        tfr     d,x
+        puls    b
+        pshs    u
+        os9     F$MapBlk
+        tfr     u,y
+        puls    u
+        bcs     pokerr
+        sty     mapu,u
+        tfr     y,d
+        addd    orgn,u
+        addd    buf,u
+        tfr     d,x
+        leay    buf+2,u
+        ldd     len,u
+        subd    #2
+poke1   pshs    d
+        lda     ,y+
+        sta     ,x+
+        puls    d
+        subd    #1
+        bne     poke1
+        ldb     nblk,u
+        pshs    u
+        ldu     mapu,u
+        os9     F$ClrBlk
+        puls    u
+pokerr  lbsr    seterr
+        lda     #'P
         lbsr    wlog
         lbra    loop
 

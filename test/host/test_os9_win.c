@@ -2295,6 +2295,147 @@ static int test_unused_windows(void) {
     return 0;
 }
 
+/* SS.ScInf on a text window: a block with the cells in it as a GIME's, which a
+ * program may map (test_gfx_oracle has what NitrOS-9 answers and does with it). */
+static uint8_t *text_memory(os9_kernel_t *k, os9_win_t *w, os9_proc_t *p) {
+    if (os9_win_getstt(w, p, OS9_SS_SCINF) != OS9_E_OK) return NULL;
+    return os9_mem_ptr(&k->mem, p->vm.cpu.b);
+}
+
+static int test_text_memory(void) {
+    static uint8_t       ram[300u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static os9_proc_t    p;
+    bool is_text, full, st;
+
+    os9_kernel_init(&k, ram, 300u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_80X32);
+    os9_win_t *w = os9_win_get(&wm, 0u);
+    uint16_t   idle = k.mem.free_blocks;
+
+    /* A native window, in colours 15 on 0: the GIME has 3 bits of each. */
+    const uint8_t hello[] = "Hi ^_` \x1b\x32\x0a" "A";
+    win_send(w, hello, sizeof(hello) - 1u);
+    uint8_t *v = text_memory(&k, w, &p);
+    CHECK(v != NULL && k.mem.free_blocks == idle - 1u, "no block for a text screen");
+    CHECK(p.vm.cpu.a == 1u && p.vm.cpu.x == 0u && p.vm.cpu.y == 80u && p.vm.cpu.u == 32u,
+          "SS.ScInf: A=%u X=%u Y=%04X U=%04X", p.vm.cpu.a, p.vm.cpu.x, p.vm.cpu.y, p.vm.cpu.u);
+    const uint8_t is[] = { 'H', 0x38, 'i', 0x38, ' ', 0x38, 0x60, 0x38, 0x7F, 0x38, 0x27, 0x38,
+                           ' ', 0x38, 'A', 0x10 };
+    CHECK(memcmp(v, is, sizeof(is)) == 0, "the cells are not there as a GIME's");
+    CHECK(text_memory(&k, w, &p) == v && k.mem.free_blocks == idle - 1u, "asked again, it moved");
+
+    /* Nothing is taken from it, or drawn, while nobody has it mapped. */
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    v[0] = 'h';
+    os9_win_mouse_tick(&wm);
+    CHECK(w->text.scr->ch[0][0] == 'H', "read with nobody writing to it");
+    /* Mapped, what is written shows at the next tick, and only those rows. */
+    uint16_t blk = p.vm.cpu.b;
+    CHECK(os9_mem_hold(&k.mem, blk), "map it, as F$MapBlk does");
+    v[5u * 160u + 4u] = 'x';                /* (2, 5) */
+    v[5u * 160u + 5u] = 0xC0u | (3u << 3) | 4u;
+    v[0] = 'J';                             /* its attribute left */
+    v[6] = 0x5Eu;                           /* the GIME's up arrow, shown as ^ is */
+    os9_win_mouse_tick(&wm);
+    uint32_t rows = os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    CHECK(is_text && rows == ((1u << 5) | 1u), "rows $%08X redrawn", (unsigned)rows);
+    const os9_cfb_screen_t *c = w->text.scr;
+    CHECK(c->ch[0][0] == 'J' && c->attr[0][0] == 0x0Fu, "(0, 0) is $%02X $%02X",
+          c->ch[0][0], c->attr[0][0]);
+    CHECK(c->ch[0][3] == '^' && c->ch[0][4] == '_' && c->ch[0][5] == '`' &&
+          c->attr[0][7] == 0x0Au, "what was not written to changed");
+    CHECK(c->ch[5][2] == 'x' && c->attr[5][2] == 0x43u && c->ul[5][0] == 4u && c->bl[5][0] == 4u,
+          "(2, 5) is $%02X $%02X", c->ch[5][2], c->attr[5][2]);
+    os9_win_mouse_tick(&wm);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u, "unchanged, it is drawn again");
+    v[4] = '!';                             /* some ticks after it was mapped */
+    v[1] |= 0x80u;                          /* blinking, and its colours kept */
+    os9_win_mouse_tick(&wm);
+    CHECK(c->ch[0][2] == '!', "still mapped, it is read no more");
+    CHECK(c->attr[0][0] == 0x0Fu && (c->bl[0][0] & 1u) != 0u, "(0, 0) is in $%02X", c->attr[0][0]);
+    win_send(w, (const uint8_t *)"\x1b\x33\x0c" "B\x1b\x33\x00", 7u);
+    v[8u * 2u + 1u] |= 0x80u;
+    os9_win_mouse_tick(&wm);
+    CHECK(c->attr[0][8] == 0xCAu, "(8, 0) is in $%02X", c->attr[0][8]);
+
+    /* Written and let go between two ticks, it is still taken, and once. */
+    v[2] = 'o';
+    os9_mem_release(&k.mem, blk);
+    os9_win_mouse_tick(&wm);
+    CHECK(c->ch[0][1] == 'o', "what was written just before F$ClrBlk is lost");
+    v[2] = 'q';
+    os9_win_mouse_tick(&wm);
+    CHECK(c->ch[0][1] == 'o', "still read after F$ClrBlk");
+    v[2] = 'o';
+
+    /* The driver reads a cell only after taking what was written to it. */
+    CHECK(os9_mem_hold(&k.mem, blk), "map it again");
+    v[5u * 160u] = 'y';
+    win_send(w, (const uint8_t *)"\x02\x20\x25", 3u);
+    CHECK(os9_win_getstt(w, &p, OS9_SS_CURSR) == OS9_E_OK && p.vm.cpu.a == 'y',
+          "SS.Cursr read $%02X", p.vm.cpu.a);
+
+    /* And so for what goes under an overlay. Within one, its start is as OWSet had
+     * it, and is that again when one over it ends. */
+    v[5u * 160u] = 'w';
+    win_send(w, (const uint8_t *)"\x1b\x22\x01\x00\x04\x14\x05\x02\x03", 9u);
+    win_send(w, (const uint8_t *)"\x1b\x22\x01\x01\x02\x05\x02\x02\x03\x1b\x23", 11u);
+    CHECK(text_memory(&k, w, &p) == v && p.vm.cpu.x == 4u * 160u && p.vm.cpu.y == 20u &&
+          p.vm.cpu.u == 0x0405u, "in an overlay X=%u Y=%04X U=%04X", p.vm.cpu.x, p.vm.cpu.y,
+          p.vm.cpu.u);
+    win_send(w, (const uint8_t *)"\x1b\x23", 2u);
+    CHECK(c->ch[5][0] == 'w' && v[5u * 160u] == 'w', "an overlay lost what was written under it");
+
+    /* The status bar takes the last row, and gives a blank one back. */
+    v[31u * 160u] = 'z';
+    os9_win_mouse_tick(&wm);
+    os9_win_set_status_bar(&wm, true);
+    os9_win_set_status_bar(&wm, false);
+    CHECK(c->ch[31][0] == ' ' && v[31u * 160u] == ' ', "the new row is not blank in both");
+
+    /* An end to the window leaves the program its block, until it lets go. */
+    win_send(w, (const uint8_t *)"\x1b\x24", 2u);
+    CHECK(w->scr->text.vram == NULL && k.mem.free_blocks == idle - 1u, "taken from the program");
+    os9_mem_release(&k.mem, blk);
+    CHECK(k.mem.free_blocks == idle, "the block was not given back");
+
+    /* A window that leaves a shared screen leaves its memory to the others. */
+    os9_win_t *w1 = os9_win_get(&wm, 1u), *w2 = os9_win_get(&wm, 2u);
+    win_send(w1, (const uint8_t *)"\x1b\x20\x02\x00\x00\x50\x0a\x00\x01\x01\x1b\x21", 12u);
+    win_send(w2, (const uint8_t *)"\x1b\x20\xff\x00\x0c\x50\x0a\x02\x00\x00", 10u);
+    v = text_memory(&k, w2, &p);
+    CHECK(v != NULL && p.vm.cpu.x == 12u * 160u, "its start is %u", p.vm.cpu.x);
+    CHECK(text_memory(&k, w1, &p) == v && p.vm.cpu.x == 0u, "two windows, two memories");
+    win_send(w2, (const uint8_t *)"two", 3u);
+    CHECK(v[12u * 160u] == 't', "the second window's text is not in it");
+    win_send(w2, (const uint8_t *)"\x1b\x24", 2u);
+    CHECK(w2->scr != w1->scr && w2->scr->text.vram == NULL && w1->scr->text.vram == v,
+          "the one that left took it");
+    win_send(w1, (const uint8_t *)"one", 3u);
+    CHECK(v[0] == 'o' && k.mem.free_blocks == idle - 1u, "the one that stayed has lost it");
+    win_send(w1, (const uint8_t *)"\x1b\x24", 2u);
+    CHECK(k.mem.free_blocks == idle, "the shared screen's block was not given back");
+
+    /* B holds a block's number up to 255, and memory may run out. */
+    static uint16_t took[300];
+    unsigned n = 0u;
+    while (n < 300u) {
+        took[n] = os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, false);
+        if (took[n++] == 255u) break;
+    }
+    CHECK(took[n - 1u] == 255u, "blocks up to 255 not taken");
+    uint16_t left = k.mem.free_blocks;
+    CHECK(os9_win_getstt(w, &p, OS9_SS_SCINF) == OS9_E_NORAM && k.mem.free_blocks == left &&
+          w->scr->text.vram == NULL, "a block that B cannot say");
+    win_send(w1, (const uint8_t *)"\x1b\x20\x08\x00\x00\x28\x18\x00\x01\x01", 10u);
+    CHECK(os9_win_getstt(w1, &p, OS9_SS_SCINF) == OS9_E_NORAM, "nor of a graphics screen");
+    while (os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, false) != OS9_DAT_FREE) { }
+    CHECK(os9_win_getstt(w, &p, OS9_SS_SCINF) == OS9_E_NORAM, "no memory at all");
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -2311,6 +2452,7 @@ int main(void) {
     if (test_wide_pointer() != 0) return 1;
     if (test_two_cores() != 0) return 1;
     if (test_unused_windows() != 0) return 1;
+    if (test_text_memory() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);
