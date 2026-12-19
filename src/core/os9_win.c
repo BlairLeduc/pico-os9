@@ -1720,7 +1720,7 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
         int need = esc_1b_arg_count(ch);
         if (need < 0) {
             w->esc_state = WESC_IDLE;
-            return OS9_E_OK; /* Ignore unknown ESC cleanly */
+            return OS9_E_UNKSVC; /* which ends the write (cowin.asm L0A96) */
         }
         w->esc_cmd = ch;
         if (need == 0) {

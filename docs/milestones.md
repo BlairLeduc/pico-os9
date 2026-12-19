@@ -4,6 +4,24 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Escape codes there are none of are an error
+
+2026-12-18, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+`$1B` followed by a code that does nothing gave no error here, and the rest of the write
+was printed. NitrOS-9 gives error 208 (`cowin.asm` `L0A96`), which ends the write.
+
+- **Which.** Every code below `$20` or above `$55`, and the ten between with no
+  function: `$26`-`$28`, `$37`, `$38`, `$3B`, `$3E`, `$4C`, `$4D` and `$55`. `$60`-`$63`
+  are pico-os9's own colour codes and still work. An unknown code after `$1F`, and the
+  control codes with no function, are ignored with no error, as they were.
+- **What it changes.** A program or file that sends another terminal's codes (`ESC [`) to a
+  window now stops there with error 208, as on a CoCo 3.
+- **Tests.** `badesc80` and `badesc6` join `test_gfx_oracle`, 97 now: 22 such codes, one
+  split between two writes, what is printed after each, and the codes that are ignored.
+- **On the PicoCalc.** The owner tried `display` with two such codes, with none, and with
+  a colour code, and each did as expected. `ded` and `vim` ran as before.
+
 ## `SS.ScInf`, and text screens a program can map
 
 2026-12-17 on the host, 2026-12-18 on the PicoCalc (Plus 2 W, `dev-w`).
@@ -790,8 +808,8 @@ command can reach, did not.
   and `SS.ScInf` is wrong for text windows (no longer; see "`SS.ScInf`, and text
   screens a program can map").
 - Overlays nest 4 deep; GrfDrv took 7.
-- Characters `$80`-`$FF` differ (no longer; see "Characters `$80` to `$FF`"), unknown escapes return no error, and
-  CoVDG-style windows are not there.
+- Characters `$80`-`$FF` differ (no longer; see "Characters `$80` to `$FF`"), unknown escapes return no error
+  (no longer; see "Escape codes there are none of are an error"), and CoVDG-style windows are not there.
 
 ## Get/Put buffers share blocks (`gshell` text fault)
 

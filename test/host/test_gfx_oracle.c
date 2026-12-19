@@ -90,6 +90,7 @@ static const struct {
     { "gcursor-ov", NULL },
     { "gcursor-win", NULL },
     { "gpbufs", NULL },     { "gpdef", NULL },      { "tall25", NULL },
+    { "badesc80", NULL },   { "badesc6", NULL },
     { "joy", NULL },
     { "scinf40", NULL },    { "scinf80", NULL },    { "scinf5", NULL },
     { "scinf6", NULL },     { "scinf7", NULL },     { "scinf8", NULL },
