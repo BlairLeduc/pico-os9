@@ -122,12 +122,16 @@ class Case:
     def use(self, slot):
         self.ops.append((7, bytes([slot])))
 
+    def close(self, slot):
+        """Close this, and leave its window as it is."""
+        self.ops.append((6, bytes([slot])))
+
     def shut(self, *slots):
         """End and close these, and go back to the first window."""
         for slot in slots:
             self.use(slot)
             self.w(esc(0x24))
-            self.ops.append((6, bytes([slot])))
+            self.close(slot)
         self.use(0)
 
     def dump(self, slot=None):
@@ -246,6 +250,48 @@ def cases():
         c.w(b'\x1b\x23back')
         c.getstat(0x26)
         c.dump()
+
+    # Overlays nested as deep as they go: each one a window table of CoWin's 32.
+    for name, sty in (('ovnest', 2), ('govnest', 6)):
+        c = new(name, sty, fore=2, back=0)
+        c.w(b'under them all ' * 40)
+        for i in range(12):
+            c.w(esc(0x22, 1, 1, 1, 36 - 2 * i, 20 - i, i % 4, 3 - i % 4))
+            c.w(b'overlay %d' % (i + 1))
+        c.dump()
+        for i in range(12):
+            c.w(b'\x1b\x23')
+            c.w(b'back %d' % (11 - i))
+        c.dump()
+    # /term and this window have two tables, the overlays the other 30. One more is
+    # error 193, and an OWEnd with none left 195. Another window's overlays count too,
+    # and a window opened and not yet used.
+    c = new('ovfull', 2, fore=2, back=0)
+    for i in range(31):
+        c.w(esc(0x22, 1, 2 * i, i % 3, 2, 1, i % 4, 3 - i % 4))
+        c.w(bytes([0x41 + i]))
+    c.w(esc(0x22, 1, 0, 0, 0, 0, 1, 2))           # the table is looked for first
+    c.dump()
+    for i in range(31):
+        c.w(b'\x1b\x23')
+    c.dump()
+    c.open(1)
+    c.w(dwset(2, 0, 0, 80, 24, 2, 0, 1))
+    for i in range(10):
+        c.w(esc(0x22, 1, i, i, 10, 5, 1, 2), b'w%d' % i)
+    c.open(2)                                      # opened, and no more: a table too
+    c.use(0)
+    for i in range(20):
+        c.w(esc(0x22, 0, 3 * i, 4, 3, 2, 3, 1), b'%02d' % i)
+    c.dump()
+    for i in range(20):
+        c.w(b'\x1b\x23')
+    c.use(1)
+    for i in range(10):
+        c.w(b'\x1b\x23')
+    c.close(2)
+    c.shut(1)
+    c.dump()
 
     # Text windows.
     for n, sty in (('40', 1), ('80', 2)):
