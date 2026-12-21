@@ -29,7 +29,7 @@ open, NitrOS-9 nests 30.
   only window in use: 31 overlays, then error 193, and 31 `OWEnd`s, then 195. With
   a shell on `/w1` and 5 overlays there, `/term` took 25, and 31 again once that shell
   had ended. Three overlays of their own put back what was under each, through `F5`.
-  `gshell` behaved as before. `F4` with an overlay open left the bottom row in the
+  A program with menus behaved as before. `F4` with an overlay open left the bottom row in the
   overlay's colour, which was there before this (see "The row the status bar gives
   back, under an overlay").
 - Six planted bugs each failed a test: 4 a window, windows in use not counted,
