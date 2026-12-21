@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## Overlays as deep as CoWin's window tables go
 
-2026-12-21, on the host. Not yet checked on the PicoCalc.
+2026-12-21, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 Overlays nested 4 deep in each window here, and a fifth was error 193. The note
 below said GrfDrv took 7. It takes neither: CoWin has 32 window tables (`MaxWind`).
@@ -25,6 +25,13 @@ open, NitrOS-9 nests 30.
   is only open. They join `test_gfx_oracle`, 100 now, which opens and closes windows as
   the recorder does. `test_os9_win` makes 66 overlays, each lost to a `DWSet` or `DWEnd`,
   to check that the tables come back.
+- **On the PicoCalc.** The owner filled `/term` with `display` and `Ctrl+A`, the
+  only window in use: 31 overlays, then error 193, and 31 `OWEnd`s, then 195. With
+  a shell on `/w1` and 5 overlays there, `/term` took 25, and 31 again once that shell
+  had ended. Three overlays of their own put back what was under each, through `F5`.
+  `gshell` behaved as before. `F4` with an overlay open left the bottom row in the
+  overlay's colour, which was there before this (see "The row the status bar gives
+  back, under an overlay").
 - Six planted bugs each failed a test: 4 a window, windows in use not counted,
   an open window that is not yet defined not counted, other windows' overlays not counted, a
   table `DWSet` does not give back, and coordinates checked before the table.
