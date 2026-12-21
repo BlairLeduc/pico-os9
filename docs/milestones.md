@@ -4,6 +4,18 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The row the status bar gives back, under an overlay
+
+2026-12-21, on the host. Found on the PicoCalc (Plus 2 W, `dev-w`) by the owner.
+
+With an overlay open in a text window, turning the status bar off (`F4`) left the
+bottom row in the overlay's background colour, across the whole screen. The row is
+the window's: it is blank now in the window's colours, and the overlay keeps its own.
+
+- **Tests.** `test_os9_win` opens an overlay of other colours, turns the bar on and
+  off, and checks the row and the overlay's colours. It fails without the fix, and
+  with the overlay's colours left on the window.
+
 ## Escape codes there are none of are an error
 
 2026-12-18, on the host and on the PicoCalc (Plus 2 W, `dev-w`).

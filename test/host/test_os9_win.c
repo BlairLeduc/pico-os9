@@ -1221,6 +1221,20 @@ static int test_overlays_and_lines(void) {
     os9_win_set_status_bar(&wm, false);
     CHECK(w->win_h == 32u && w->cw_h == 32u, "then 32 again");
 
+    /* The row the bar gives back is the window's, in its colours, though an overlay
+     * with others is open. */
+    const uint8_t under = w->scr->text.attr[31][0];
+    win_send(w, ow_open, sizeof(ow_open));
+    os9_win_set_status_bar(&wm, true);
+    os9_win_set_status_bar(&wm, false);
+    for (unsigned c = 0; c < 53u; c++) {
+        CHECK(w->scr->text.ch[31][c] == ' ' && w->scr->text.attr[31][c] == under,
+              "row 31 col %u is blank in the window's colours ($%02X, not $%02X)", c,
+              under, w->scr->text.attr[31][c]);
+    }
+    CHECK(w->text.fg == 3u && w->text.bg == 4u, "and the overlay keeps its own");
+    win_send(w, ow_close, sizeof(ow_close));
+
     /* Defining the window again drops its overlay, and what that had saved. */
     os9_win_t *w1 = os9_win_get(&wm, 1u);
     win_send(w1, (const uint8_t *)"x", 1u);

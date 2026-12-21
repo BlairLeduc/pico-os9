@@ -3484,7 +3484,16 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
             }
             w->full_rows = new_rows;
             w->scr->rows = new_rows;
+            /* A row the bar gives back is blank in the window's colours, not those
+             * of an overlay open on it. */
+            const uint8_t fg = w->text.fg, bg = w->text.bg;
+            if (w->overlay_depth > 0u) {
+                w->text.fg = (uint8_t)(w->overlays[0].fg & 0x0Fu);
+                w->text.bg = (uint8_t)(w->overlays[0].bg & 0x0Fu);
+            }
             os9_cfb_set_geometry(&w->text, w->text.font, w->full_cols, new_rows);
+            w->text.fg = fg;
+            w->text.bg = bg;
             if (full_cw) {
                 w->cw_h      = new_rows;
                 w->text.cw_x = 0u;
