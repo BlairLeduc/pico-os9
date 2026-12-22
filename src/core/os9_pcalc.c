@@ -378,6 +378,9 @@ static uint8_t exec_pcalc(os9_pcalc_t *pc, const char *args,
                        (unsigned long)((hw.vm_speed_khz % 1000u) / 10u));
         }
         out_append(out, cap, len, "\n");
+        if (hw.net[0] != '\0') {
+            out_append(out, cap, len, "%s\n", hw.net);
+        }
         return OS9_E_OK;
     }
 

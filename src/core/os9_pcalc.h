@@ -34,6 +34,7 @@ typedef struct {
     uint16_t clk_mhz;       /* RP2350 clk_sys in MHz (0=host)  */
     uint16_t cfg_clk_mhz;   /* configured os9.ini clock (0/150/300) */
     uint32_t vm_speed_khz;  /* VM cycle limit in kHz (0 = Max) */
+    char     net[64];       /* a line about the network, or empty */
 } os9_pcalc_hw_info_t;
 
 typedef struct {

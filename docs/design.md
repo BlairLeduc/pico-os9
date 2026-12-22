@@ -224,7 +224,7 @@ SPI PSRAM without conflicting with the debug/serial strategy:
 | Core 0 & Core 1 stacks + SDK/FatFs BSS | ~40 KB | Both cores have dedicated stacks |
 | **Total estimated SRAM** | **~208 KB** | **~312 KB headroom** for SRAM caching / future Wi-Fi or accelerators |
 | **Measured (M9, 2026-12-11)** | **~241 KB `.bss` + ~104 KB `.time_critical`/`.data` (`~345 KB` total)** | `text=323,660 B`, `bss=246,960 B` (includes 32 KB `pcalc bench` SRAM buffer); stacks `2,172/4,096 B` Core 0, `932/4,096 B` Core 1; ~175 KB SRAM headroom |
-| **Measured (`dev-w`, 2026-12-22)** | **~395 KB total** | `.bss` and everything before it end at `0x20062B48` (`__end__`), below the stacks' scratch banks at `0x20080000`: 119,992 B (~117 KB) free |
+| **Measured (2026-12-22)** | **~411 KB, or ~453 KB with Wi-Fi** | `.bss` and everything before it end at `0x20066CC8` (`__end__`), below the stacks' scratch banks at `0x20080000`: 103,224 B (~101 KB) free. `dev-w`, with Wi-Fi, ends at `0x200713B4`: 60,492 B (~59 KB) free |
 
 #### QSPI PSRAM layout (8 MB = 1,024 × 8 KB blocks)
 
@@ -913,21 +913,23 @@ verification on the PicoCalc (`EL §14.3`).
   with a ring each way for each channel, as `/t1` has. Core 0 never calls lwIP. A
   full ring blocks the writer (`OS9_PROC_WAIT_IO`) or closes the TCP window; no byte is
   dropped. The SDK's poll context waits in `sleep_until`, which Core 1 must not call
-  (`HW §9.7`), so it needs a context of our own that waits busily. The radio's bus
+  (`HW §9.7`), so `net.c` puts its own waits in it. The radio's bus
   divider follows `clock_mhz` (`HW §3`).
-- **Memory:** the driver and lwIP cost 40,696 B of SRAM and 307,004 B of flash, measured
-  2026-12-22 as the difference between two small programs (SDK 2.3.1, 6 TCP
-  connections, 16 packet buffers), not in this firmware. The `dev-w` build has 119,992 B
-  of SRAM free, so about 79 KB would be left before the rings (about 16 KB). lwIP
-  must fit Core 1's 4 KB stack, or that grows.
+- **Memory:** the driver and lwIP cost 42,732 B of SRAM and 290,904 B of flash in `dev-w`
+  (2026-12-22, against the same build without; two small programs had said 40,696 B). It has 60,492 B (~59 KB) of SRAM free with them, before the
+  rings (about 16 KB). Core 1's stack is at most 868 of 4,096 B, joining a network that
+  is not there.
 - **Settings:** the network's name and password are in `/os9/wifi.ini`, and without it the
   radio is never powered. It is not in `os9.ini` because programs can read `/sd`,
   and `httpd` serves absolute paths: `GET //sd/os9/os9.ini` would hand the password
-  to anyone on the network. `/sd` neither lists nor opens `wifi.ini`.
+  to anyone on the network. `/sd` neither lists nor opens `wifi.ini`, by any name FatFs
+  takes for it (`os9_wifi_is_secret`, `test_os9_wifi`).
+- **Not in the `release-*` builds:** the radio's driver may be used only with Raspberry Pi's
+  chips, which the GPL does not allow for (`THIRD-PARTY.md`).
 - **Listening is off by default** (`net_listen = off` in `os9.ini`): `telnet` and `httpd` are
   unencrypted, and `httpd` serves every file the system can read.
 - In three steps, each its own pull request:
-  1. **The radio alone:** join the network, and measure the join time, SRAM, Core 1's
+  1. **The radio alone** (built 2026-12-22, not yet joined to a network; §8 row 38): join the network, and measure the join time, SRAM, Core 1's
      stack, and what it does to the LCD, `/sd` and audio at 150 and 300 MHz. If audio
      runs late or the panel stutters, stop here and think again.
   2. **`/N` and `tcp connect`:** `telnet` to a BBS.
@@ -985,4 +987,4 @@ measurement on the PicoCalc.
 | 35 | Speech/Sound Cartridge under NitrOS-9 | What `SSPak` does with each character, when a write returns, what else it answers, and how much text the cartridge holds | **Settled (2026-12-22, host, from the source and the cartridge's firmware)** | From `nitros9` `level1/coco1/modules/sspak.asm` and `ssp.asm`, `level1/modules/scf.asm` and `ioman.asm`. Bit 7 is cleared; a control character is sent as a space, and a carriage return as itself; a space with 200 characters or more sent is a carriage return. The write returns when the cartridge stops speaking. SInit and STerm write 1 then 0 to `$FF7D`. Read is `E$BMode`, GetStat and SetStat `E$UnkSvc`. The descriptor's mode is `$52` (SHARE, PWRIT, WRITE), and IOMan refuses an open outside it with `E$BMode`. How much text the firmware holds, 254 characters, and that it wedges on the next, are from running it (the owner's dump) on `pico-coco3`'s model, not from a real cartridge. |
 | 36 | Artifact colours | What colours black and white pixels on a VDG screen make, and which pixel has which | **Settled (2026-12-22, host; against XRoar's renderer)** | XRoar 1.13's `vo_render.c`: its 2-bit table for *simple*, and its 5-bit one, XRoar's default, for *full*, with the phases its inputs KBRW (*blue*) and KRBW (*red*). `test_artifact_oracle` links that renderer and compares 16,000 lines drawn from random bytes, half of them with random palettes, in both modes, sets of colours and phases: every pixel is the same. Its colours are XRoar's, not measured on a real CoCo 3; nor is it known which phase a CoCo 3 starts in, so the setting's names say only which pair is blue. |
 | 37 | DriveWire's `tcp` commands on `/N` | What a program writes to a network channel, what comes back, and what ends it | **Partly settled (2026-12-22, from the source; nothing executed)** | From `nitros9` `lib/net.as`, `level1/cmds/telnet.as` and `inetd.as`, and `DriveWire/DriveWireServer` `DWAPITCP.java`, `DWVPortHandler.java` and `DWDefs.java`. A program opens `/N`, turns off echo and auto line feed, and writes the command ended by `$0D`. The answer is a line, `OK <text>` or `FAIL <nnn> <text>`, and `net.as` returns `nnn` as the error: 10 syntax, 120 network, 121 I/O, 122 unknown host, 123 no such connection. A listening channel gets `<n> <local port> <host>` and `$0D` for each caller, and `inetd` opens another `/N` to `tcp join <n>`, or `tcp kill <n>`s it. **Open:** what a program sees when the other end closes (`telnet` leaves on `S$HUP`), what the server's `telnet`, `protect` and `banner` options send, and whether the 3.3.0 binaries, older than this source, do the same |
-| 38 | The radio beside everything else | SRAM, Core 1 stack, join time, and its effect on the LCD, `/sd` and audio, at 150 and 300 MHz | **Open** | Settled by M11's first step on the PicoCalc |
+| 38 | The radio beside everything else | SRAM, Core 1 stack, join time, and its effect on the LCD, `/sd` and audio, at 150 and 300 MHz | **Open: measured with no network only (2026-12-22, PicoCalc)** | On the Plus 2 W, `uart1-w` with `PICO_OS9_NET_TEST`, read through the Debug Probe: starting the radio takes 720 ms at 300 MHz and 727 ms at 150, before the shell, so the boot goes from 1,122 to 1,855 ms at 300 MHz, only where there is a `wifi.ini`. Looking for a network that is not there holds Core 1 for 43 ms at each try (5 s apart at first, then up to 60), and otherwise for at most 327 us; `aud_late=0`, Core 1's stack 868 B. The bus runs at 37.5 MHz at both clocks. **To do:** the same joined, and under load |

@@ -440,6 +440,17 @@ bool sd_blk_core1_read_file(const char *path, void *buf, uint32_t len) {
     return ok;
 }
 
+int sd_blk_core1_read_text(const char *path, void *buf, uint32_t cap, uint32_t *len) {
+    if (!s_fat_mounted || f_open(&s_aux_fp, path, FA_READ) != FR_OK) {
+        return 0;
+    }
+    UINT br = 0u;
+    int  rc = (f_size(&s_aux_fp) <= cap && f_read(&s_aux_fp, buf, cap, &br) == FR_OK) ? 1 : -1;
+    (void)f_close(&s_aux_fp);
+    *len = br;
+    return rc;
+}
+
 static bool save_ini_core1(size_t len) {
     if (!s_fat_mounted || len == 0u || len >= sizeof(s_ini_buf)) {
         return false;

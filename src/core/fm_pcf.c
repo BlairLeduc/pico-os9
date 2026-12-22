@@ -6,6 +6,8 @@
 
 #include <string.h>
 
+#include "os9_wifi.h"
+
 /* ---- Internal helpers ------------------------------------------------- */
 
 static uint8_t to_upper_ascii(uint8_t c) {
@@ -212,7 +214,8 @@ static uint8_t pcf_resolve_path(const os9_pcf_vol_t *vol,
         out_len += clen;
         out[out_len] = '\0';
     }
-    return OS9_E_OK;
+    /* The Wi-Fi password: to a program, there is no such file. */
+    return os9_wifi_is_secret(out) ? OS9_E_PNNF : OS9_E_OK;
 }
 
 static uint32_t pcf_intern_dir(os9_pcf_vol_t *vol, const char *norm_path) {
@@ -596,6 +599,10 @@ static uint8_t pcf_load_dir_record(os9_pcf_path_t *p, uint32_t want_idx) {
         } else {
             memcpy(child_path, ent.name, (nlen < OS9_PCF_PATH_MAX) ? nlen : (OS9_PCF_PATH_MAX - 1u));
             child_path[(nlen < OS9_PCF_PATH_MAX) ? nlen : (OS9_PCF_PATH_MAX - 1u)] = '\0';
+        }
+
+        if (os9_wifi_is_secret(child_path)) {
+            continue;
         }
 
         uint32_t cid = pcf_path_id(child_path);

@@ -41,6 +41,7 @@
 #include "kbd.h"
 #include "lcd.h"
 #include "log.h"
+#include "net.h"
 #include "os9_bench.h"
 #include "os9_ini.h"
 #include "os9_io.h"
@@ -459,6 +460,8 @@ static void core1_main(void) {
         }
     }
     load_ssp_roms();
+    /* Before the shell: Core 1 does nothing else while the radio starts. */
+    net_core1_init();
     log_core1("  die temp     : ~%d C\n", temp_c);
 
     /* Render initial boot banner into /term (Window 0) before releasing Core 0. */
@@ -535,6 +538,9 @@ static void core1_main(void) {
             busy = true;
         }
         log_pump();
+        if (net_core1_poll()) {
+            busy = true;
+        }
 
         /* 4. Handle backlight requests from pcalc or the F5 menu. */
         uint32_t lcd_seq = g_req_lcd_seq;
@@ -854,6 +860,7 @@ static void pcalc_get_hw_info(void *ctx, os9_pcalc_hw_info_t *out) {
     out->clk_mhz      = (uint16_t)(g_board.clk_sys_hz / 1000000u);
     out->cfg_clk_mhz  = g_ini.clock_mhz;
     out->vm_speed_khz = s_vm_speed_khz;
+    net_describe(out->net, sizeof(out->net));
 }
 
 static bool pcalc_set_clock_mhz(void *ctx, uint16_t mhz) {
@@ -1885,6 +1892,16 @@ int main(void) {
                            (unsigned long)s_ssp.resets);
             }
             s_ssp_worst_us = 0u;
+            if (g_net.state != NET_OFF) {
+                char net[64];
+                net_describe(net, sizeof(net));
+                log_printf("hb: net %s joins=%lu poll=%luus ctl=%luus test_rx=%lu test_tx=%lu\n", net,
+                           (unsigned long)g_net.joins, (unsigned long)g_net.poll_us,
+                           (unsigned long)g_net.ctl_us, (unsigned long)g_net.test_rx,
+                           (unsigned long)g_net.test_tx);
+                g_net.poll_us = 0u;
+                g_net.ctl_us  = 0u;
+            }
         }
 
         if (!ran) {

@@ -119,6 +119,18 @@ Its one condition applies to source, and `ffconf.h` carries the notice for
 that reason. Binary redistribution has no condition in this version of the
 licence; the notice is reproduced here anyway.
 
+## The radio's driver and lwIP
+
+In the `dev-w` and `uart1-w` firmware, from the Pico SDK's submodules, and not in the tree:
+
+- **lwIP**, Copyright (c) 2001-2004 Swedish Institute of Computer Science and others, under
+  a BSD-3-Clause licence.
+- **cyw43-driver**, Copyright (C) 2019-2022 George Robotics Pty Ltd, with the radio's
+  firmware. Its `LICENSE.RP` allows its use and redistribution "solely with" Raspberry
+  Pi's chips, a restriction the GPL does not allow for, so whether a binary with both may
+  be distributed is not settled. Until it is, `tools/build.sh` builds the `release-*`
+  variants with `PICO_OS9_WIFI=OFF`, and neither is in them.
+
 ## The artifact colours — XRoar
 
 The tables `k_art2` and `k_art5` in `src/core/os9_vdg_gfx.c` (`docs/design.md` §6.1) are the
