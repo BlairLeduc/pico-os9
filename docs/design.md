@@ -897,7 +897,7 @@ verification on the PicoCalc (`EL §14.3`).
   recorded from NitrOS-9 3.3.0 in XRoar, and the PicoCalc with each mode, Thexder's
   `Ctrl+J` among them.
 
-### M11 — Wi-Fi: `/N` and NitrOS-9's network commands (begun 2026-12-22)
+### M11 — Wi-Fi: `/N` and NitrOS-9's network commands (done 2026-12-22)
 - On the Plus 2 W only, `telnet`, then `inetd` and `httpd`, run unmodified from
   NitrOS-9 3.3.0's DriveWire disk. On a CoCo a DriveWire server on a PC makes their
   connections; here the board does, with the SDK's `cyw43-driver` and lwIP. There is
@@ -961,8 +961,7 @@ verification on the PicoCalc (`EL §14.3`).
      stack, and what it does to the LCD, `/sd` and audio at 150 and 300 MHz. If audio
      runs late or the panel stutters, stop here and think again.
   2. **`/N` and `tcp connect`** (done, 2026-12-22): `telnet`.
-  3. **`tcp listen`, `join` and `kill`** (built 2026-12-22; not yet checked on the PicoCalc):
-     `inetd`, with `login` and `httpd` under it.
+  3. **`tcp listen`, `join` and `kill`** (done, 2026-12-22): `inetd`, with `login` and `httpd` under it.
 - **Gate:** `test_os9_net` runs the real `telnet` and `inetd` on the host against the fake,
   with refused, unknown, dropped and slow connections; on the PicoCalc, a `telnet`
   session of 30 minutes with `aud_late=0`, a lost access point that ends the session

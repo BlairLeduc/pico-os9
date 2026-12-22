@@ -6,8 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## M11, step 3: `tcp listen`, `join` and `kill`
 
-2026-12-22, on the host only. **Not yet checked on the PicoCalc,** and lwIP's side of it
-(`src/port/net.c`) runs nowhere else.
+2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`). M11's gate is met.
 
 NitrOS-9 3.3.0's own `inetd` answers calls, with `login` and a shell, or `httpd`, for each
 (`design.md` §7 M11, §8 #37). It is off unless `net_listen = on` is in `os9.ini`.
@@ -19,6 +18,19 @@ NitrOS-9 3.3.0's own `inetd` answers calls, with `login` and a shell, or `httpd`
   commands, the callers' lines, and telnet's own bytes. All 61 planted bugs fail.
 - **A fault it found:** a second `tcp listen` on a port already listened on was refused, and
   took the first one's `telnet` with it.
+- **On the PicoCalc,** with the owner's own disk: `login` and a shell by `telnet` from two
+  computers at once, and Ctrl+C from one ends `tee` and gives the prompt back. Beside
+  them a third caller had the login prompt, and later ones were hung up on. Callers who
+  left, at `login` and from a shell, gave their channels back.
+- **Pages:** a browser shows one from `httpd`. Of 20 requests in a row 19 came whole, in 0.14 s
+  at worst; the first was hung up on, probably because the only free channel was still
+  closing.
+- **A page the browser refused** was that disk's `inetd.conf`: `telnet` on `httpd`'s line puts
+  telnet's own bytes before the page. Without it the page loads.
+- **After 32 minutes:** `aud_late=0`, no key lost, Core 1's stack at most 996 of 4,096 B and
+  Core 0's 3,012.
+- **Not checked:** a full waiting list on the PicoCalc, a listen kept through a lost access
+  point, 150 MHz, and the battery.
 - **Memory:** 968 B of SRAM more than step 2, with 49,256 B free in `dev-w`.
 
 ## M11, step 2: `/N` and `tcp connect`
