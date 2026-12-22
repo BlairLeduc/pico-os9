@@ -164,6 +164,10 @@ typedef struct {
     bool                by_w;         /* found for /w, which only opens windows */
     os9_vdg_t           vdg;
     uint16_t            vdg_blk;      /* the block vdg.scr starts            */
+    uint16_t            vdg_gfx_blk[OS9_VDG_GFX_BUFS]; /* its graphics screens' */
+    uint8_t             vdg_gfx_at;   /* which is drawn on                   */
+    os9_vdgfx_view_t    vdg_view;     /* the one displayed, if one is        */
+    uint16_t            vdg_view_blk;
 
     /* Direct-mapped CoCo 3 application screens (co3hires.asm, handles 1..3). */
     os9_ascrn_t         ascrns[OS9_MAX_ASCRNS];

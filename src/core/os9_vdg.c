@@ -114,9 +114,17 @@ static void cursor_switch(os9_vdg_t *v, uint8_t ch) {
     v->scr[v->cur] = v->colour;
 }
 
+static os9_vdg_act_t graphics(os9_vdg_t *v, uint8_t code) {
+    if (code == 0x11u) return OS9_VDG_GFX_COLOUR;
+    if (code == 0x12u) return OS9_VDG_GFX_END;
+    return os9_vdgfx_draw(&v->gfx, code, v->arg[0], v->arg[1]) == OS9_E_OK ? OS9_VDG_DONE
+                                                                           : OS9_VDG_GFX_FULL;
+}
+
 static os9_vdg_act_t complete(os9_vdg_t *v) {
     const uint8_t cmd = v->cmd;
     v->need = 0u;
+    if (cmd >= 0x10u && cmd <= 0x1Du && cmd != 0x1Bu) return graphics(v, cmd);
     switch (cmd) {
     case 0x02u: cur_xy(v);                   return OS9_VDG_DONE;
     case 0x05u: cursor_switch(v, v->arg[0]); return OS9_VDG_DONE;
@@ -205,7 +213,11 @@ os9_vdg_act_t os9_vdg_put(os9_vdg_t *v, uint8_t ch) {
     case 0x1Fu: return wait_for(v, ch, 1u);             /* VTIO takes it for either */
     case 0x00u:
     case 0x1Eu: break;
-    default:    return OS9_VDG_NO_GRAPHICS;
+    default:                                            /* $10-$1D */
+        if (v->gfx.pix == NULL) return OS9_VDG_NO_GRAPHICS;
+        os9_vdgfx_begin(&v->gfx, ch);
+        if (os9_vdgfx_need(ch) == 0u) return graphics(v, ch);
+        return wait_for(v, ch, os9_vdgfx_need(ch));
     }
     return OS9_VDG_DONE;
 }
