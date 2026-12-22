@@ -300,10 +300,10 @@ def cases():
     c.shut(1)
     c.dump()
 
-    # VDG screens, from CoVDG: /w6, which the startup makes one with xmode.
-    def vdg(name):
+    # VDG screens, from CoVDG: /w6 and /w5, which the startup makes so with xmode.
+    def vdg(name, path=b'/w6'):
         c = new(name, 2, fore=2, back=0)
-        c.open(1, b'/w6')
+        c.open(1, path)
         c.vdg()
         return c
 
@@ -368,22 +368,22 @@ def cases():
     c.vdg()
     c.shut(1)
 
-    # SS.ComSt: lower case as itself or as inverse capitals, by bit 0 of the type.
-    c = vdg('vcase')
-    chars = b'Aa Zz @[]\\^_ `{}|~\x7f 09'
-    for y in (0x0000, 0x0100, 0x0200, 0x0300, 0x8000, 0x8100, 0x0001, 0x0100):
-        c.setstat(0x28, y=y)
+    # Lower case, and what SS.Cursr reads back: on /w6, and on /w5, whose descriptor
+    # says capitals only (PD.PAR bit 0 clear). They are the same.
+    for name, path in (('vcase', b'/w6'), ('vcase-caps', b'/w5')):
+        c = vdg(name, path)
+        chars = bytes(range(0x20, 0x90))
         c.w(CLS, chars)
         c.vdg()
-        for x in range(0, 25, 1):
-            c.w(xy(x, 0))
+        for i in range(len(chars)):
+            c.w(xy(i % 32, i // 32))
             c.getstat(0x25)
-    c.shut(1)
+        c.shut(1)
 
     # What it answers, and what is a window's only.
     c = vdg('vstat')
     c.w(xy(5, 3), b'here')
-    for code in (0x01, 0x06, 0x12, 0x25, 0x26, 0x28, 0x93, 0x96, 0x8B, 0x8F, 0x92, 0x9A):
+    for code in (0x12, 0x25, 0x26, 0x93, 0x96, 0x8B, 0x8F, 0x92, 0x9A):
         c.getstat(code)
     for code in (0x80, 0x81, 0x84, 0x8C, 0x8D, 0x8E, 0x8F, 0x97):
         c.setstat(code)
@@ -1144,7 +1144,7 @@ def boot_disk(cpu):
     img = bytearray(open(os.path.join(ROOT, 'roms', name), 'rb').read())
     old = read_file(img, 'startup')
     new = (b'merge sys/stdfonts sys/stdptrs sys/stdpats_2 sys/stdpats_4 sys/stdpats_16>/w7\r'
-           b'load /d1/covdg\rxmode /w6 par=1 pag=10\r/d1/gfx_replay\r')
+           b'load /d1/covdg\rxmode /w6 par=1 pag=10\rxmode /w5 par=0 pag=10\r/d1/gfx_replay\r')
     i = img.find(old[:200])
     if i < 0 or len(old) < len(new) + 1:
         sys.exit('record-gfx.py: no startup to replace on ' + name)
