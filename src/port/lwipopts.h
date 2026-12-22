@@ -25,6 +25,7 @@
 #define LWIP_IPV4                   1
 #define LWIP_IPV6                   0
 #define LWIP_DHCP                   1
+#define LWIP_DHCP_DOES_ACD_CHECK    0 /* it takes seconds to look for another with our address */
 #define LWIP_DNS                    1
 #define LWIP_ICMP                   1
 #define LWIP_RAW                    0
