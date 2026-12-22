@@ -22,8 +22,9 @@ and blue are the defaults, so such a screen is in colour unless they are turned 
 - **On the PicoCalc.** The owner drew two lines and a circle with `display` on `/w6` in white
   on black, and all was as expected: one line orange and the other blue in *simple* and
   *blue*, swapped by *red* in the `F5` menu, softer edges in *full*, and plain white on black
-  when off. The boot log was not captured, and the settings in `os9.ini` and `random` were
-  not tried there.
+  when off. With `/ssp` (the entry below) in the same build, the picture and the speech both
+  worked as expected. The boot log was not captured, and the settings in `os9.ini` and
+  `random` were not tried there.
 - **Not measured:** what *full* costs Core 1, which goes over each line again.
 
 ## `/ssp`, the Speech/Sound Cartridge
