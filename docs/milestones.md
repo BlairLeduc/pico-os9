@@ -848,25 +848,28 @@ until their entry is taken out.
 14 planted bugs each failed a test. A fifteenth, in a bound that no window
 command can reach, did not.
 
-**Still open**, the first five as the test's known gaps:
+**Still open:** CoVDG-style windows are not there.
 
-- Windows cannot share a screen: each has one to itself, so a split screen
-  shows one window. `DWSet` over another window should be error 195.
-- `PSet` patterns are misread on 4- and 16-colour screens, and only bars use
-  them.
-- Coordinates off the window should be error 189 and draw nothing.
-- Diagonal lines take a different path, and are thinner.
-- Text windows do not keep the blink attribute.
-- The graphics pointer a program selects (`GCSet`, `PutGC`) is not drawn (it
-  is now; see "The graphics pointer" above), nor is a text cursor in graphics
-  windows (nor that: see "The text cursor, as NitrOS-9 shows it").
-- `F$MapBlk` and `F$ClrBlk` are missing (no longer; see "`F$MapBlk` and `F$ClrBlk`"),
-  and `SS.ScInf` is wrong for text windows (no longer; see "`SS.ScInf`, and text
-  screens a program can map").
-- Overlays nest 4 deep; GrfDrv took 7 (no longer, and it was 30: see "Overlays as deep as
-  CoWin's window tables go").
-- Characters `$80`-`$FF` differ (no longer; see "Characters `$80` to `$FF`"), unknown escapes return no error
-  (no longer; see "Escape codes there are none of are an error"), and CoVDG-style windows are not there.
+**Open when this was written, and closed since**, the first five having been the test's
+known gaps. Each is under the heading named, above:
+
+- Windows could not share a screen: each had one to itself, so a split screen
+  showed one window, and `DWSet` over another window was not error 195
+  ("Windows that share a screen").
+- `PSet` patterns were misread on 4- and 16-colour screens, and only bars used
+  them ("Lines, patterns, fills and coordinates off the window").
+- Coordinates off the window were not error 189 (the same).
+- Diagonal lines took a different path, and were thinner (the same).
+- Text windows did not keep the blink attribute ("Blinking text").
+- The graphics pointer a program selects (`GCSet`, `PutGC`) was not drawn ("The
+  graphics pointer"), nor was a text cursor in graphics windows ("The text cursor, as
+  NitrOS-9 shows it").
+- `F$MapBlk` and `F$ClrBlk` were missing ("`F$MapBlk` and `F$ClrBlk`").
+- `SS.ScInf` was wrong for text windows ("`SS.ScInf`, and text screens a program can map").
+- Overlays nested 4 deep. This said GrfDrv took 7, which was wrong: it is 30 with
+  `/term` and one window open ("Overlays as deep as CoWin's window tables go").
+- Characters `$80`-`$FF` differed ("Characters `$80` to `$FF`").
+- Unknown escapes returned no error ("Escape codes there are none of are an error").
 
 ## Get/Put buffers share blocks (`gshell` text fault)
 
