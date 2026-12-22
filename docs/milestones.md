@@ -23,8 +23,10 @@ window and working area are as many rows as before the bar.
 - **Tests.** `test_os9_win` turns the bar on and off with overlays that stop short of the
   bottom, reach it, lie on one another, have no save switch, or were opened under the
   bar, and with two windows on a screen. Eleven planted bugs each failed it.
-- **On the PicoCalc.** With an overlay that stops short of the bottom, `F4` on and off gives
-  the bottom row back blank. Those that reach it are not yet checked there.
+- **On the PicoCalc.** The owner turned the bar on and off with `F4`. A 30 by 32 overlay had
+  its part of the bottom row back in its colour, took text there and scrolled from it, and
+  `OWEnd` left none of its colour. One of 31 rows opened under the bar stayed 31, and left
+  none either. One that stops short of the bottom gave the row back blank.
 
 ## Overlays as deep as CoWin's window tables go
 
