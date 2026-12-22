@@ -10,6 +10,8 @@
 
 #include "hot.h"
 
+_Static_assert((OS9_SPEECH_RING & (OS9_SPEECH_RING - 1u)) == 0,
+               "OS9_SPEECH_RING must be a power of two");
 _Static_assert((OS9_TONE_QUEUE_LEN & (OS9_TONE_QUEUE_LEN - 1u)) == 0,
                "OS9_TONE_QUEUE_LEN must be a power of two");
 
@@ -107,6 +109,65 @@ bool os9_audio_push_bell(os9_audio_synth_t *s) {
     return false;
 }
 
+/* ---- speech ------------------------------------------------------------- */
+
+void os9_audio_speech_rate(os9_audio_synth_t *s, uint32_t hz) {
+    s->sp_step = (uint32_t)(((uint64_t)hz << 16) / s->sample_rate);
+}
+
+uint32_t os9_audio_speech_room(const os9_audio_synth_t *s) {
+    return OS9_SPEECH_RING - (uint32_t)(s->sp_head - s->sp_tail);
+}
+
+void os9_audio_speech_push(os9_audio_synth_t *s, const int16_t *pcm, uint32_t n) {
+    uint32_t head = s->sp_head;
+    for (uint32_t i = 0; i < n; i++) {
+        s->sp_ring[(head + i) & (OS9_SPEECH_RING - 1u)] = pcm[i];
+    }
+    s->sp_ended = false;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    s->sp_head = head + n;
+}
+
+void os9_audio_speech_end(os9_audio_synth_t *s) {
+    s->sp_ended = true;
+}
+
+bool os9_audio_speech_pending(const os9_audio_synth_t *s) {
+    return s->sp_head != s->sp_tail;
+}
+
+/* The speech for one frame, between two of its samples. */
+static inline int32_t OS9_HOT1(speech_next)(os9_audio_synth_t *s) {
+    if (!s->sp_playing) {
+        uint32_t n = s->sp_head - s->sp_tail;
+        if (n < OS9_SPEECH_START && !(s->sp_ended && n > 0u)) {
+            /* Nothing to say: what is left of the last sample dies away. */
+            if (s->sp_a != 0) s->sp_a -= s->sp_a / 32 + (s->sp_a > 0 ? 1 : -1);
+            return s->sp_a;
+        }
+        s->sp_playing = true;
+        s->sp_b       = s->sp_a;
+        s->sp_pos     = 0x10000u;
+    } else {
+        s->sp_pos += s->sp_step;
+    }
+    while (s->sp_pos >= 0x10000u) {
+        uint32_t tail = s->sp_tail;
+        s->sp_a = s->sp_b;
+        s->sp_pos -= 0x10000u;
+        if (tail == s->sp_head) {
+            if (!s->sp_ended) s->sp_underruns++;
+            s->sp_playing = false;
+            return s->sp_a;
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        s->sp_b    = s->sp_ring[tail & (OS9_SPEECH_RING - 1u)];
+        s->sp_tail = tail + 1u;
+    }
+    return s->sp_a + (int32_t)(((s->sp_b - s->sp_a) * (int32_t)(s->sp_pos >> 2)) >> 14);
+}
+
 static inline void OS9_HOT1(synth_pop_next)(os9_audio_synth_t *s) {
     uint32_t tail = s->q_tail;
     uint32_t head = s->q_head;
@@ -178,6 +239,8 @@ static inline int16_t OS9_HOT1(synth_next_sample)(os9_audio_synth_t *s) {
         if (s->env_amp < 0) s->env_amp = 0;
         sample = 0;
     }
+
+    sample += speech_next(s);
 
     if (sample > 32767)  sample = 32767;
     if (sample < -32768) sample = -32768;

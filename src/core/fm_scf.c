@@ -221,6 +221,9 @@ uint8_t os9_scf_open(os9_scf_dev_t *dev, uint8_t mode, os9_scf_path_t *out) {
     if (dev == NULL || !dev->active || out == NULL) {
         return OS9_E_NOTRDY;
     }
+    if (dev->modes != 0u && (mode & dev->modes) != mode) {
+        return OS9_E_BMODE; /* ioman.asm AttachCheckModes */
+    }
     memset(out, 0, sizeof(*out));
     out->dev        = dev;
     out->mode       = mode;
@@ -236,6 +239,13 @@ void os9_scf_close(os9_scf_path_t *p, uint8_t pid) {
     if (p->dev->ssig_pid == pid) {
         p->dev->ssig_pid  = 0u;
         p->dev->ssig_code = 0u;
+    }
+    os9_scf_release(p->dev, pid);
+}
+
+void os9_scf_release(os9_scf_dev_t *dev, uint8_t pid) {
+    if (dev != NULL && dev->busy_pid == pid) {
+        dev->busy_pid = 0u;
     }
 }
 
@@ -448,15 +458,10 @@ os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
     }
 }
 
-os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
+static os9_scf_step_t write_chars(os9_scf_path_t *p, os9_proc_t *proc,
                                   uint16_t buf_addr, uint16_t req,
                                   bool line_mode, uint16_t *io_done,
                                   uint8_t *out_err) {
-    *out_err = OS9_E_OK;
-    if (p == NULL || p->dev == NULL) {
-        *out_err = OS9_E_BPNUM;
-        return OS9_SCF_STEP_DONE;
-    }
     os9_scf_dev_t *dev = p->dev;
     if (req == 0u || *io_done >= req) {
         return OS9_SCF_STEP_DONE;
@@ -530,6 +535,42 @@ os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
     return OS9_SCF_STEP_DONE;
 }
 
+os9_scf_step_t os9_scf_write_step(os9_scf_path_t *p, os9_proc_t *proc,
+                                  uint16_t buf_addr, uint16_t req,
+                                  bool line_mode, uint16_t *io_done,
+                                  uint8_t *out_err) {
+    *out_err = OS9_E_OK;
+    if (p == NULL || p->dev == NULL) {
+        *out_err = OS9_E_BPNUM;
+        return OS9_SCF_STEP_DONE;
+    }
+    os9_scf_dev_t *dev = p->dev;
+    if (dev->tx_done == NULL) {
+        return write_chars(p, proc, buf_addr, req, line_mode, io_done, out_err);
+    }
+
+    if (dev->busy_pid != 0u && dev->busy_pid != proc->pid) {
+        return OS9_SCF_STEP_BLOCK;
+    }
+    dev->busy_pid = proc->pid;
+
+    /* All sent already, and only the device is waited for? A line ends short of
+     * `req` at its end of record, so its last character says. */
+    uint8_t last = 0u;
+    bool    sent = line_mode && *io_done > 0u &&
+                os9_vm_read8(&proc->vm, (uint16_t)(buf_addr + *io_done - 1u), &last) &&
+                last != 0u && last == p->opts[OS9_SCF_EOR];
+    if (!sent && write_chars(p, proc, buf_addr, req, line_mode, io_done, out_err) ==
+                     OS9_SCF_STEP_BLOCK) {
+        return OS9_SCF_STEP_BLOCK;
+    }
+    if (*out_err == OS9_E_OK && !dev->tx_done(dev->tx_ctx)) {
+        return OS9_SCF_STEP_BLOCK;
+    }
+    dev->busy_pid = 0u;
+    return OS9_SCF_STEP_DONE;
+}
+
 uint8_t os9_scf_write(os9_scf_path_t *p, os9_proc_t *proc,
                       uint16_t buf_addr, uint16_t req,
                       bool line_mode, uint16_t *out_put) {
@@ -545,6 +586,9 @@ uint8_t os9_scf_getstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code) {
         return OS9_E_BPNUM;
     }
     os9_scf_dev_t *dev = p->dev;
+    if (dev->modes != 0u && code != OS9_SS_OPT) {
+        return OS9_E_UNKSVC;
+    }
 
     switch (code) {
     case OS9_SS_OPT: {
@@ -604,6 +648,9 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         return OS9_E_BPNUM;
     }
     os9_scf_dev_t *dev = p->dev;
+    if (dev->modes != 0u && code != OS9_SS_OPT) {
+        return OS9_E_UNKSVC;
+    }
 
     switch (code) {
     case OS9_SS_OPT: {

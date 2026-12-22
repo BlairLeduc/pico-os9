@@ -17,3 +17,16 @@ the tests that boot real NitrOS-9 skip, and a skip is not a pass.
 it, and the tests then run on something else. `tools/run-host.sh` boots a
 copy in `out/host/`. A disk found altered is kept as `NAME.altered` when
 the released one is put back.
+
+## The Speech/Sound Cartridge's ROMs
+
+For `/ssp` (`docs/design.md` §6.4), dumped by their owner from Tandy's 26-3144.
+Nothing fetches them. `test_ssp_rom` is built only where both are here when
+CMake configures, and is not run in CI.
+
+| ROM | Size | CRC-32 | SHA-1 |
+|---|---:|---|---|
+| `pic-7040-510.bin` (its TMS7040's firmware) | 4096 | `a8e2eb98` | `7c17dcbc21757535ce0b3a9e1ce5ca61319d3606` |
+| `sp0256-al2.bin` (its SP0256-AL2's speech) | 2048 | `b504ac15` | `e60fcb5fa16ff3f3b69d36c7a6e955744d3feafc` |
+
+To hear them on a computer: `tools/run-host.sh -- --ssp roms --wav out/ssp.wav`.

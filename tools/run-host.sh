@@ -6,6 +6,7 @@
 #   tools/run-host.sh --fresh           # start again from the released disk
 #   tools/run-host.sh --disk my.dsk     # your own image, written to in place
 #   tools/run-host.sh -- --sd ~/card    # the rest goes to pico-os9-host
+#   tools/run-host.sh -- --ssp roms --wav out/ssp.wav   # /ssp, and what it says
 #
 # The released disks in roms/ are test fixtures, so this boots a copy, in
 # out/host/, which keeps what you do to it. EX at the prompt leaves.

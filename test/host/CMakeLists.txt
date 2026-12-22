@@ -71,7 +71,19 @@ set(PICO_OS9_HOST_TESTS
     test_os9_ini
     test_nitros9_shell
     test_embedded_mods
+    test_tms7000
+    test_sp0256
+    test_os9_ssp
 )
+
+# The Speech/Sound Cartridge's ROMs are their owner's and nothing fetches them,
+# so CI has none (roms/README.md). test_os9_ssp runs without.
+if (EXISTS ${CMAKE_SOURCE_DIR}/roms/pic-7040-510.bin AND
+    EXISTS ${CMAKE_SOURCE_DIR}/roms/sp0256-al2.bin)
+    list(APPEND PICO_OS9_HOST_TESTS test_ssp_rom)
+else()
+    message(STATUS "pico-os9: no Speech/Sound Cartridge ROMs in roms/; test_ssp_rom left out")
+endif()
 
 foreach(t ${PICO_OS9_HOST_TESTS})
     if (t STREQUAL "test_fm_pcf")

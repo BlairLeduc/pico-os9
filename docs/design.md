@@ -507,6 +507,7 @@ RBF RAM disk**, and a **native FAT32 file manager**.
 | `/term` | `SCF` (`DT.SCF`) | Primary PicoCalc console window (Window 0) |
 | `/w`, `/w1`–`/w7` | `SCF` (`DT.SCF`) | Additional PicoCalc graphics/text windows (`/w` dynamically allocates next free window) |
 | `/t1` | `SCF` (`DT.SCF`) | PicoCalc USB-C UART0 (GP0/GP1) serial port |
+| `/ssp` | `SCF` (`DT.SCF`) | The Tandy Speech/Sound Cartridge's text to speech, write only; there when its two ROMs are on the SD card (§6.4) |
 | `/pipe` | `PipeMan` (`DT.Pipe`) | Unnamed (`/pipe`) and named (`/pipe/<name>`) IPC pipes |
 | `/nil` | `SCF` (`DT.SCF`) | Null sink/source device |
 
@@ -695,7 +696,41 @@ system hotkeys — with zero CoCo keyboard matrix distortion:
   - Console bell (`$07` BEL) — clean short chime.
   - OS-9 `SS.Tone` (`$98`) SetStat — exact CoCo 3 pitch/duration/volume
     tone generator used by `BASIC09` `RUN GFX2("BELL")` and OS-9 games.
+  - `/ssp`'s speech (§6.4), added to whichever of those is sounding.
   - Future optional `/snd` device for native PCM/chiptune output.
+
+### 6.4 Speech: `/ssp`, the Speech/Sound Cartridge
+
+`echo I can talk. >/ssp` speaks, as it does on a CoCo 3 with Tandy's
+Speech/Sound Cartridge (26-3144) and NitrOS-9's `SSPak` driver and `SSP`
+descriptor (§8 row 35).
+
+- **A device, not the cartridge.** A program sees `/ssp` through SCF. There is
+  nothing at `$FF7D`/`$FF7E`, so software that pokes the cartridge itself
+  belongs on `pico-coco3`.
+- **The voice is the cartridge's own.** `ssc.c` runs its firmware, on a TMS7040
+  (`tms7000.c`), and its SP0256-AL2 (`sp0256.c`), copied from `pico-coco3`
+  (CoCo3 §12.9). The AY-3-8913 is left out: `SSPak` passes only text, which
+  never sounds it.
+- **The ROMs are the owner's:** `/os9/pic-7040-510.bin` (4096 B, CRC-32
+  `a8e2eb98`) and `/os9/sp0256-al2.bin` (2048 B, `b504ac15`), read once at boot.
+  Without both, or with another dump, there is no `/ssp`, and the boot log says
+  which file is at fault.
+- **`os9_ssp.c` is the driver.** Bit 7 is dropped, control characters are
+  spaces, and a carriage return speaks the line. A line of 200 characters is
+  spoken at its next space. The write returns when the speech has been heard;
+  another writer waits for it. The first open and the last close reset the
+  cartridge, which stops it. A read or an open for one is `E$BMode`, and only
+  `SS.Opt` is answered.
+- **One difference:** the firmware wedges on a 255th character, which a word
+  that long would reach under `SSPak`. Here a line is spoken at 250 regardless.
+- **Core 0 pumps it** (`os9_ssp_pump`), 5 ms of speech at a time, or up to 20 if
+  it is behind, into a 1024-sample ring that the audio interrupt resamples from
+  10 kHz. It is pumped in the main loop, and while Core 0 waits for the SD card
+  (`sd_blk_set_wait_work`). The heartbeat log has the longest pump and the times
+  the ring ran dry (`hb: ssp`). Measured on 2026-12-22: 5 ms of speech takes
+  1.4 ms at most at 150 MHz and 0.9 ms at 300, about 28% and 18% of Core 0 while
+  it speaks.
 
 ---
 
@@ -886,3 +921,4 @@ measurement on the PicoCalc.
 | 32 | How deep overlays nest | How many `OWSet` overlays a window may have, what else counts, and the error past it | **Settled (2026-12-21, host and PicoCalc; recorded in XRoar)** | From `nitros9` `level2/modules/cowin.asm` and `defs/cocovtio.d` at the `v3.3.0` tag: there are 32 window tables (`MaxWind`). A window device takes one at Init (`L01F4`) and an overlay one at `OWSet`, before GrfDrv checks its coordinates (`L07B0`), from any window; with none left it is `E$TblFul` (193). GrfDrv has no limit of its own. Recorded from NitrOS-9 3.3.0 6309 in XRoar (`test_gfx_oracle` `ovnest`, `govnest`, `ovfull`): with `/term` and one window open 30 nest, and a 31st is 193 even with no size; a second window with 10 overlays and a third only opened leave 18; `OWEnd` with no overlay is 195. On the PicoCalc the same day, `/term` alone took 31, and 25 beside `/w1` with 5. Not copied: `L07CF` searches a 33rd entry, past the table, which was not free in XRoar; and CoWin's Init ignores a full table (`L01F4`), where here each window has its own. |
 | 33 | CoVDG's text screen | What makes a device one, what each code and character does, what `SS.AlfaS`, `SS.Cursr` and the rest answer, and its colours | **Settled (2026-12-22, host and PicoCalc; recorded in XRoar)** | From `nitros9` `level2/modules/covdg.asm` and `vtio.asm` at the `v3.3.0` tag: VTIO's Init takes CoVDG where `IT.PAR` has bit 7 clear, and bit 0 of it is `VD.CFlag`, lower case or inverse capitals. The screen is 512 bytes of VDG codes with the cursor one of them (`$AF`), taken off and put back by every move. Recorded from the larger CoVDG on the release's second disk, on NitrOS-9 3.3.0 6309 in XRoar (`test_gfx_oracle` `vtext`, `vctrl`, `vcursor`, `vescape`, `vcase`, `vcase-caps`, `vstat`): a `CurXY` past the end is ignored and leaves the cursor off; `$1B` does `$21`, `$30` and `$31` and ignores the rest without taking their parameters; a palette register over 16 or a colour over 63 is `E$IllArg` (187), and 16 is taken; `$1F` takes one byte; `$10`-`$1D` with no graphics screen, `SS.AAGBf`, `SS.SLGBf` and `SS.DStat` are `E$NotRdy` (246). A set `SS.ComSt` never reaches CoVDG in this release, and is 208. The palette is CoVDG's `L011A`; slots 12 and 13 for text and 8 for a block's dark part are from XRoar's `tcc1014.c`, not from a real CoCo 3. Not copied: palette register 16 writes past the table; a set `SS.ComSt` is SCF's here, and returns no error; `CurXY` before the screen's start is ignored, where NitrOS-9 compares only with its end; and `/term` cannot be one. |
 | 34 | CoVDG's CoCo 2 graphics | What `$0F`-`$1D` draw, pixel for pixel, what `SS.DStat`, `SS.AAGBf` and `SS.SLGBf` answer, and the colours | **Settled (2026-12-22, host and PicoCalc; recorded in XRoar)** | From `nitros9` `level2/modules/covdg.asm` at the `v3.3.0` tag, and recorded on NitrOS-9 3.3.0 6309 in XRoar (`test_gfx_oracle` `vg256`, `vg128`, their `-circles` and `-fill`, `vgmode`, `vgbuf`). The 6809's CoVDG gives the same but for the two `-fill` cases, where it fills nothing and says nothing, as it does with no memory for the stack. Y goes up from the bottom and is 191 at most; X is halved in the 128 wide mode, but for a circle. `$17`, `$19` and `$1C` erase one shape. `$0F` with a mode over 1 is `E$BMode` (203), with the colour changed; its colour has bit 2 for the other set, and in the 128 wide mode bit 3 to be shown as 256 wide. A fill that needs over 128 spans kept goes on with those it has, and is error 245. `SS.DStat` gives the pixel at the cursor in A, the screen in X and the cursor in Y. `SS.AAGBf` gives 1, then 2, then is 203. `SS.SLGBf` past 2, or of one not there, is 187; it displays the screen only if X is not 0. The palette slots, 0-7 for 4 colours and 8-11 for 2, and the border, 9 or 11, are from XRoar's `tcc1014.c`, not from a real CoCo 3. Not copied: a line of one step across starts with what was on the stack; `$12` leaves its buffers' numbers behind, to be freed again; a fill from past the right edge, or in the stripes a bad mode leaves for a colour (it would never end); and a window come back to displays the screen that was displayed, not the one drawn on. A 256 wide screen has no colours of a television's making. |
+| 35 | Speech/Sound Cartridge under NitrOS-9 | What `SSPak` does with each character, when a write returns, what else it answers, and how much text the cartridge holds | **Settled (2026-12-22, host, from the source and the cartridge's firmware)** | From `nitros9` `level1/coco1/modules/sspak.asm` and `ssp.asm`, `level1/modules/scf.asm` and `ioman.asm`. Bit 7 is cleared; a control character is sent as a space, and a carriage return as itself; a space with 200 characters or more sent is a carriage return. The write returns when the cartridge stops speaking. SInit and STerm write 1 then 0 to `$FF7D`. Read is `E$BMode`, GetStat and SetStat `E$UnkSvc`. The descriptor's mode is `$52` (SHARE, PWRIT, WRITE), and IOMan refuses an open outside it with `E$BMode`. How much text the firmware holds, 254 characters, and that it wedges on the next, are from running it (the owner's dump) on `pico-coco3`'s model, not from a real cartridge. |

@@ -4,6 +4,38 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## `/ssp`, the Speech/Sound Cartridge
+
+2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+`echo I can talk. >/ssp` speaks with the voice of Tandy's Speech/Sound Cartridge, as
+NitrOS-9's `SSPak` driver has it (`design.md` §6.4, §8 #35). It needs the cartridge's two
+ROMs in `/os9/` on the SD card, and without them there is no `/ssp`.
+
+- **The cartridge** is `pico-coco3`'s, less its AY-3-8913, which text never sounds. Given the
+  same text, the two gave the same 59,999 samples, and spoke the same 56 allophones. Its 7040
+  and SP0256 were checked against MAME there, not here.
+- **Resetting it spoke.** A reset drops the 7040's ports, and the SP0256 took what was left on
+  one as an allophone. `test_os9_ssp` found it.
+- **A signal could lose its error.** A program waiting to write to a serial device or `/ssp`,
+  and woken by a signal, could return without the signal's number. It was there before.
+- **Tests.** `test_os9_ssp` has the driver, the voice, and both NitrOS-9 shells speaking, with
+  a firmware of the test's own, as the ROMs cannot be in CI. `test_ssp_rom` has the real
+  ones, and is built only where they are in `roms/`. `test_tms7000` and `test_sp0256` came with
+  the chips. All 24 planted bugs fail; three were missed at first.
+- **On the PicoCalc, 300 MHz.** The owner typed two `echo`s to `/ssp`, and it spoke. The longest
+  pump was 836 us for the first and 898 us for the second, each at most 5 ms of speech, so at
+  worst about 18% of Core 0 while it speaks. The ring never ran dry (`late=0`), and no audio
+  refill was late (`aud_late=0`). The log was read from RAM through the Debug Probe.
+- **At 150 MHz it ran dry 12 times** beside `dir -e /dd/cmds`. Its longest pump was 1389 us for
+  5 ms of speech, so there was time for it; but a turn of the main loop could be longer than
+  the 5 ms it made, and it made none while Core 0 waited for the SD card. Now a pump makes up
+  to 20 ms if the ring is not half full, and one runs in those waits. Both were flashed and the
+  same lines typed again, one alone and one beside `dir -e`: `late=0` and `aud_late=0`, the
+  longest pumps 4499 and 4342 us, and the owner heard no gaps. `test_os9_ssp` has a caller that
+  slow, and fails without the first change; the second has no host test.
+- **Not checked:** the corrected build at 300 MHz.
+
 ## The CoCo 2's graphics, on a VDG screen
 
 2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).

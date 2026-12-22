@@ -129,6 +129,22 @@ through `test/host/xroar_cpu.c`, pico-coco3's driver. The cycle counts in
 `src/core/mc6809.c` were checked against it. XRoar is Ciaran Anscomb's,
 under the GPL-3.0-or-later.
 
+## The Speech/Sound Cartridge
+
+Its two ROMs are not in the tree and not in the firmware: the owner puts their
+own dumps on the SD card (`roms/README.md`). `src/core/tms7000.[ch]`,
+`src/core/sp0256.[ch]` and `src/core/ssc.[ch]`, which run them, are copied from
+pico-coco3 and are this project's own code. What they were written from:
+
+- the TMS7040 from Texas Instruments' TMS7000 Family Data Manual (SPND001C);
+- the SP0256's microcode format and filter from Joe Zbiciak's reverse
+  engineering for jzIntv, as MAME 0.289's `sp0256.cpp` carries it, read as a
+  description;
+- the board from MAME's `coco_ssc.cpp`, read the same way.
+
+`src/core/os9_ssp.c` follows what NitrOS-9's `sspak.asm` and `ssp.asm` do (Bruce
+Isted, 1987, public domain); no code is copied from them.
+
 ## The BSD-3-Clause licence
 
 The text that the notices above refer to, each holder in place of *the

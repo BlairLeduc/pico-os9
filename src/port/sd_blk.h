@@ -48,6 +48,9 @@ void sd_blk_early_boot_ini(os9_ini_t *cfg, sd_blk_boot_t *out);
  * Reuses FatFs mount from sd_blk_early_boot_ini() if already mounted. */
 void sd_blk_core1_init(const os9_ini_t *cfg, sd_blk_boot_t *out);
 
+/* Core 1, before Core 0 runs: read a file of exactly `len` bytes. */
+bool sd_blk_core1_read_file(const char *path, void *buf, uint32_t len);
+
 /* Core 1: service one pending block RPC from Core 0 if present.
  * Returns true if an RPC was handled. */
 bool sd_blk_core1_poll(void);
@@ -61,6 +64,11 @@ bool sd_blk_is_fat_mounted(void);
 /* Core 0: build an os9_block_dev_t bound to slot `slot` (0=/h0, 1..4=/d0../d3).
  * Returns false if `slot` is not mounted. */
 bool sd_blk_make_bdev(unsigned slot, os9_block_dev_t *out);
+
+/* Core 0: what to do while it waits for Core 1 and the card. It runs inside a
+ * system call, so it must touch neither the kernel nor the card. */
+void sd_blk_set_wait_work(void (*work)(void));
+void sd_blk_wait_work(void);
 
 /* Core 0: query current live metadata for `slot` (0=/h0, 1..4=/d0../d3). */
 void sd_blk_get_slot_info(unsigned slot, sd_blk_slot_info_t *out);
