@@ -6,12 +6,13 @@ file keeps the record (`EL §14.3`).
 
 ## A VDG screen in a window's place
 
-2026-12-21, on the host only: not yet seen on the PicoCalc.
+2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 NitrOS-9 has two drivers for its screens, CoWin for windows and CoVDG for the CoCo 2's
 32 by 16 text, and a device's descriptor says which. There was only the first here. Now
 `xmode /w6 par=1 pag=10` and then `shell i=/w6&` is a shell on a VDG screen, which `F3`
-comes to as to any window (`design.md` §6.1, §8 #33).
+comes to as to any window (`design.md` §6.1, §8 #33). EOU's `xmode` has other names for
+the options: there it is `xmode /w6 type=1 pag=10`.
 
 - **Checked against NitrOS-9.** Seven cases recorded from the release's own CoVDG in
   XRoar: every character and control code, the cursors, the palette and other escapes,
@@ -25,6 +26,12 @@ comes to as to any window (`design.md` §6.1, §8 #33).
 - **Tests.** `test_os9_win` has which devices are one, the memory's life with a program
   that maps it, the picture, what is redrawn, and NitrOS-9's `xmode` and `shell` on both
   CPUs. Of 22 planted bugs five were missed at first; with tests added all 22 fail.
+- **On the PicoCalc.** The owner ran a shell on `/w6` with `type=1 pag=10 pause`: black on
+  green with a blue cursor, `32x16` in the status bar, and `dir -e` wrapped, scrolled and
+  paused at a full screen. `F4` centred it again and left nothing behind, `$1B $31` made
+  the green red and `$1B $30` put it back, and `ex` closed it. `type=0` had inverse
+  capitals, and `type=80` was a window again. Its boot log was not captured. The colours
+  and the font have not been compared with a real CoCo 3's.
 - **Not there:** the CoCo 2's graphics screens. `$0F`, which starts one, is error 208.
 
 ## The row the status bar gives back, under an overlay
