@@ -415,20 +415,32 @@ static void feed_cmd(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev, const ch
     pump_until_idle(k, io, dev, 6000u);
 }
 
-static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu_mode) {
+typedef struct {
+    uint8_t        *ram, *img;
+    os9_kernel_t   *k;
+    os9_io_t       *io;
+    os9_win_mgr_t  *wm;
+    os9_rbf_vol_t  *vol;
+    mem_img_t       mimg;
+    os9_block_dev_t bdev;
+    char            shell[OS9_MOD_NAME_MAX + 1u];
+} booted_t;
+
+/* NitrOS-9's own shell on /term, from a released disk; 77 if it is not here. */
+static int boot_nitros9(booted_t *b, const char *disk_name, os9_vm_cpu_mode_t cpu_mode) {
     char path[512];
     snprintf(path, sizeof(path), "%s/%s", PICO_OS9_ROMS_DIR, disk_name);
     size_t img_len = 0u;
-    uint8_t *img_data = load_file_bytes(path, &img_len);
-    if (img_data == NULL) {
+    b->img = load_file_bytes(path, &img_len);
+    if (b->img == NULL) {
         return 77; /* disk absent -> skip */
     }
 
-    uint8_t       *ram = calloc(256u, OS9_BLOCK_SIZE);
-    os9_kernel_t  *k   = calloc(1, sizeof(*k));
-    os9_io_t      *io  = calloc(1, sizeof(*io));
-    os9_win_mgr_t *wm  = calloc(1, sizeof(*wm));
-    os9_rbf_vol_t *vol = calloc(1, sizeof(*vol));
+    uint8_t       *ram = b->ram = calloc(256u, OS9_BLOCK_SIZE);
+    os9_kernel_t  *k   = b->k   = calloc(1, sizeof(*k));
+    os9_io_t      *io  = b->io  = calloc(1, sizeof(*io));
+    os9_win_mgr_t *wm  = b->wm  = calloc(1, sizeof(*wm));
+    os9_rbf_vol_t *vol = b->vol = calloc(1, sizeof(*vol));
     CHECK(ram && k && io && wm && vol, "alloc host buffers");
 
     os9_kernel_init(k, ram, 256u, cpu_mode);
@@ -440,12 +452,12 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     lock_check_start(wm);
     CHECK(os9_io_register_win_mgr(io, wm), "register window manager");
 
-    mem_img_t mimg = { img_data, (uint32_t)(img_len / OS9_SECTOR_SIZE) };
-    os9_block_dev_t bdev = {
-        .ctx = &mimg, .total_sectors = mimg.sectors, .read_only = false,
+    b->mimg = (mem_img_t){ b->img, (uint32_t)(img_len / OS9_SECTOR_SIZE) };
+    b->bdev = (os9_block_dev_t){
+        .ctx = &b->mimg, .total_sectors = b->mimg.sectors, .read_only = false,
         .read_sector = mem_read, .write_sector = mem_write, .flush = NULL,
     };
-    CHECK(os9_rbf_mount(vol, &io->rbf_cache, 0u, 0u, &bdev) == OS9_E_OK, "mount /h0");
+    CHECK(os9_rbf_mount(vol, &io->rbf_cache, 0u, 0u, &b->bdev) == OS9_E_OK, "mount /h0");
     os9_io_register_rbf(io, "h0", vol, true);
 
     CHECK(os9_io_install_dev_descriptors(io, k), "the descriptors, for xmode");
@@ -454,7 +466,7 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     CHECK(os9_io_load_module_file(io, k, "/h0/cmds/shell", &shell_mod) == OS9_E_OK,
           "load /h0/cmds/shell");
     const os9_mod_entry_t *me = &k->moddir.entries[shell_mod];
-    char mod_name[OS9_MOD_NAME_MAX + 1u];
+    char *mod_name = b->shell;
     memcpy(mod_name, me->name, me->name_len);
     mod_name[me->name_len] = '\0';
 
@@ -465,6 +477,74 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     CHECK(os9_io_init_proc(io, k, pid0, "/term", "/h0", "/h0/cmds") == OS9_E_OK, "init /term");
     pump_until_idle(k, io, &wm->wins[0].scf, 6000u);
     CHECK(text_contains(&wm->wins[0].text, "Shell+ v2.2a"), "/term shell banner missing");
+    return 0;
+}
+
+static int shut_down(booted_t *b) {
+    os9_rbf_unmount(b->vol);
+    free(b->vol);
+    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
+    free(b->wm);
+    free(b->io);
+    free(b->k);
+    free(b->ram);
+    free(b->img);
+    return 0;
+}
+
+/* BASIC09 draws the CoCo 2's graphics with GFX, which is on the 80-track disk: the codes,
+ * SS.DStat for a pixel's colour, and the screen's address. */
+static int test_basic09_gfx(void) {
+    static booted_t b;
+    int             rc = boot_nitros9(&b, "nos96809l2v030300coco3_80d.dsk", OS9_VM_CPU_6809);
+    if (rc != 0) return rc;
+    os9_win_t *w = &b.wm->wins[6];
+    feed_cmd(b.io, b.k, &b.wm->wins[0].scf, "xmode /w6 par=1 pag=10\rshell i=/w6&\r");
+    pump_until_idle(b.k, b.io, &w->scf, 6000u);
+    CHECK(w->is_vdg, "/w6 is not a VDG screen");
+    feed_cmd(b.io, b.k, &w->scf, "load gfx\rbasic09 #8k\r");
+    feed_cmd(b.io, b.k, &w->scf,
+             "e draw\r"
+             " DIM c,at:INTEGER\r"
+             " RUN GFX(\"MODE\",1,2)\r"
+             " RUN GFX(\"CLEAR\",3)\r"
+             " RUN GFX(\"LINE\",0,0,255,191)\r"
+             " RUN GFX(\"MOVE\",128,96)\r"
+             " RUN GFX(\"CIRCLE\",40)\r"
+             " RUN GFX(\"POINT\",200,20)\r"
+             " RUN GFX(\"GCOLR\",200,20,c)\r"
+             " PRINT c\r"
+             " RUN GFX(\"GLOC\",at)\r"
+             " POKE at,27\r"
+             " END\r"
+             "q\r");
+    feed_cmd(b.io, b.k, &w->scf, "run draw\r");
+    const uint8_t *g = w->vdg.gfx.pix;
+    CHECK(g != NULL && w->vdg_view.pix == g, "GFX shows no graphics");
+    CHECK(g[0] == 27u, "nothing at the address GFX gave: $%02X", g[0]);
+    CHECK((g[31] & 3u) == 2u && (g[191u * 32u] & 0xC0u) == 0x80u, "GFX's line is not there");
+    CHECK(g[171u * 32u + 25u] == 0xBFu, "nor its point: $%02X", g[171u * 32u + 25u]);
+    CHECK((g[55u * 32u + 16u] & 0xC0u) == 0x80u && (g[135u * 32u + 16u] & 0xC0u) == 0x80u,
+          "nor its circle");
+    bool two = false; /* the 2 that was printed */
+    for (unsigned i = 0; i < OS9_VDG_BYTES - 1u; i++) {
+        two |= memcmp(w->vdg.scr + i, "\x72\x60", 2u) == 0 && i % OS9_VDG_COLS == 0u;
+    }
+    CHECK(two, "GCOLR did not say 2");
+    feed_cmd(b.io, b.k, &w->scf, "e done\r RUN GFX(\"QUIT\")\r END\rq\rrun done\r");
+    CHECK(w->vdg.gfx.pix == NULL && w->vdg_view.pix == NULL, "QUIT leaves it");
+    return shut_down(&b);
+}
+
+static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu_mode) {
+    static booted_t b;
+    int             rc = boot_nitros9(&b, disk_name, cpu_mode);
+    if (rc != 0) return rc;
+    os9_kernel_t  *k   = b.k;
+    os9_io_t      *io  = b.io;
+    os9_win_mgr_t *wm  = b.wm;
+    const char    *mod_name = b.shell;
+    uint8_t        err = OS9_E_OK;
 
     /* 2. Spawn concurrent shells on /w4 and /w5! */
     uint8_t pid4 = os9_kernel_spawn(k, mod_name, 0u, 0u, "\r", 1u, &err);
@@ -607,15 +687,7 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     feed_cmd(io, k, &wm->wins[0].scf, "deiniz w1\r");
     feed_cmd(io, k, &wm->wins[0].scf, "ex\r");
 
-    os9_rbf_unmount(vol);
-    free(vol);
-    CHECK(lock_check_end() == 0u, "the lock was not held as it has to be");
-    free(wm);
-    free(io);
-    free(k);
-    free(ram);
-    free(img_data);
-    return 0;
+    return shut_down(&b);
 }
 
 static int test_ascrn_montr_joy_unit(void) {
@@ -2743,6 +2815,200 @@ static int test_vdg(void) {
     return 0;
 }
 
+/* CoVDG's CoCo 2 graphics. What the codes draw is test_gfx_oracle's; here, the picture, what
+ * is drawn again, and what of the memory is whose. */
+#define VG(s) win_send(w, (const uint8_t *)(s), sizeof(s) - 1u)
+
+static uint16_t panel_px(os9_win_mgr_t *wm, unsigned x, unsigned y) {
+    uint16_t line[OS9_PANEL_W];
+    os9_win_render_panel_scanline(wm, NULL, (uint16_t)y, line);
+    return line[x];
+}
+
+static int test_vdg_graphics(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static os9_proc_t    p;
+    bool is_text, full, st;
+
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
+    for (unsigned d = 0; d < OS9_DAT_SLOTS; d++) os9_vm_unmap_slot(&p.vm, d);
+    p.held_slots = 0u;
+    os9_win_t *w = os9_win_get(&wm, 6u);
+    w->scf.default_opts[OS9_SCF_PAR] = 1u;
+    os9_win_on_open(w);
+    CHECK(os9_win_cycle(&wm) == 6u, "F3 goes to it");
+    const uint16_t free1 = k.mem.free_blocks;
+    const uint16_t green = os9_coco3_to_rgb565(0x12u), white = os9_coco3_to_rgb565(0x3Fu),
+                   red = os9_coco3_to_rgb565(0x24u), yellow = os9_coco3_to_rgb565(0x36u),
+                   blue = os9_coco3_to_rgb565(0x09u), cyan = os9_coco3_to_rgb565(0x1Bu);
+
+    /* 256 across: green on black in a green border, with the first line at the bottom. */
+    uint16_t bar_text[OS9_PANEL_W], bar_gfx[OS9_PANEL_W], line[OS9_PANEL_W];
+    wm.status_bar = true;
+    os9_win_render_panel_scanline(&wm, NULL, OS9_PANEL_H - 5u, bar_text);
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    VG("\x0f\x00\x01");
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    CHECK(full && st && !is_text, "$0F is not drawn, or the bar is not");
+    os9_win_render_panel_scanline(&wm, NULL, OS9_PANEL_H - 5u, bar_gfx);
+    CHECK(memcmp(bar_text, bar_gfx, sizeof(bar_text)) != 0, "the bar still says 32x16");
+    wm.status_bar = false;
+    CHECK(k.mem.free_blocks == free1 - 1u, "a screen is one block");
+    VG("\x18\x03\x00\x18\xff\xbf");
+    os9_win_render_panel_scanline(&wm, NULL, 64u + 191u, line);
+    CHECK(line[31] == green && line[32] == 0u && line[35] == green && line[36] == 0u &&
+          line[287] == 0u && line[288] == green, "the bottom line");
+    CHECK(panel_px(&wm, 287u, 64u) == green && panel_px(&wm, 286u, 64u) == 0u, "the top right");
+    CHECK(panel_px(&wm, 40u, 63u) == green && panel_px(&wm, 40u, 256u) == green, "the border");
+    VG("\x11\x05"); /* the other colours */
+    CHECK(panel_px(&wm, 35u, 255u) == white && panel_px(&wm, 34u, 255u) == 0u &&
+          panel_px(&wm, 0u, 0u) == white, "white on black");
+
+    /* 128 across, each two wide, in 4 colours of 8; or as 256, which is shown and not drawn. */
+    VG("\x0f\x01\x01\x13\x18\x00\x00\x11\x02\x18\x02\x00\x11\x03\x18\x05\x00");
+    os9_win_render_panel_scanline(&wm, NULL, 255u, line);
+    CHECK(line[32] == yellow && line[33] == yellow && line[34] == blue && line[35] == blue &&
+          line[36] == red && line[37] == red && line[38] == green && line[31] == green,
+          "the first four colours");
+    VG("\x11\x06");
+    os9_win_render_panel_scanline(&wm, NULL, 255u, line);
+    CHECK(line[32] == cyan && line[38] == white && line[31] == white, "the other four");
+    VG("\x11\x0a");
+    os9_win_render_panel_scanline(&wm, NULL, 255u, line);
+    CHECK(line[32] == 0u && line[33] == green && line[34] == green && line[35] == 0u &&
+          line[36] == green && line[37] == green, "it is not shown as 256 across");
+    VG("\x18\x08\x00");
+    CHECK(w->vdg.gfx.pix[191u * 32u + 1u] == 0x80u, "but it is drawn on as 128");
+
+    /* What was drawn is drawn again, and no more. Rows 0 to 15 are panel rows 64 to 79. */
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u && !full, "nothing changed");
+    VG("\x18\x08\xbf");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 1u << 4, "a point at the top");
+    VG("\x18\x08\x00");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 1u << 15, "a point at the bottom");
+    VG("\x13");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0xFFF0u, "a clear");
+    wm.status_bar = true; /* 5 higher: each 16 rows are in two bands */
+    VG("\x18\x08\xbf");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == (3u << 3), "a point, with the bar");
+    wm.status_bar = false;
+    VG("text"); /* on the screen that is not shown */
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u && !full, "text is drawn");
+
+    /* A program that has it mapped may draw without a word, until it lets it go. */
+    CHECK(os9_win_getstt(w, &p, OS9_SS_DSTAT) == OS9_E_OK, "SS.DStat");
+    const uint16_t at = p.vm.cpu.x, blk = p.vm.dat.block[at / OS9_BLOCK_SIZE];
+    CHECK(k.mem.refcnt[blk] == 2u, "it is not held");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0xFFF0u &&
+          os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0xFFF0u, "a mapped screen");
+    CHECK(os9_vm_write8(&p.vm, (uint16_t)(at + 191u * 32u), 0xFFu), "write to it");
+    CHECK(panel_px(&wm, 32u, 255u) == green, "a program's write");
+
+    /* More of them: drawn on and displayed are two things. */
+    CHECK(os9_win_setstt(w, &p, OS9_SS_AAGBF, &k) == OS9_E_OK && p.vm.cpu.y == 1u &&
+          p.vm.cpu.x != at && k.mem.free_blocks == free1 - 2u, "SS.AAGBf");
+    p.vm.cpu.x = 0u;
+    CHECK(os9_win_setstt(w, &p, OS9_SS_SLGBF, &k) == OS9_E_OK, "SS.SLGBf");
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    VG("\x0b"); /* nothing, on the text screen */
+    VG("\x18\x00\x02");
+    CHECK(!wm.panel_dirty && panel_px(&wm, 32u, 253u) == 0u, "it is displayed before it is asked for");
+    p.vm.cpu.x = 1u;
+    CHECK(os9_win_setstt(w, &p, OS9_SS_SLGBF, &k) == OS9_E_OK && wm.panel_dirty &&
+          panel_px(&wm, 32u, 253u) == green && panel_px(&wm, 32u, 255u) == 0u, "it is not displayed");
+    for (unsigned d = 0; d < OS9_DAT_SLOTS; d++) { /* let go of all of them */
+        if ((p.held_slots & (1u << d)) != 0u) os9_mem_release(&k.mem, p.vm.dat.block[d]);
+        os9_vm_unmap_slot(&p.vm, d);
+    }
+    p.held_slots = 0u;
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0xFFF0u &&
+          os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u, "once more, and no more");
+    CHECK(os9_win_getstt(w, &p, OS9_SS_DSTAT) == OS9_E_OK, "SS.DStat");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0xFFF0u &&
+          os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0xFFF0u, "the second one mapped");
+    os9_mem_release(&k.mem, p.vm.dat.block[p.vm.cpu.x / OS9_BLOCK_SIZE]);
+    os9_vm_unmap_slot(&p.vm, p.vm.cpu.x / OS9_BLOCK_SIZE);
+    p.held_slots = 0u;
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    p.vm.cpu.x = p.vm.cpu.y = 0u;
+    CHECK(os9_win_setstt(w, &p, OS9_SS_SLGBF, &k) == OS9_E_OK, "back to the first");
+    VG("\x18\x08\x00");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u, "one not displayed is drawn");
+
+    /* The text is there still, and a buffer asked for while it is shown is not shown. */
+    VG("\x0e");
+    CHECK(panel_px(&wm, 0u, 0u) == 0u && w->vdg.scr[0] == 0x14u, "$0E does not show the text");
+    p.vm.cpu.x = 1u;
+    p.vm.cpu.y = 1u;
+    CHECK(os9_win_setstt(w, &p, OS9_SS_SLGBF, &k) == OS9_E_OK && w->vdg_view.pix == NULL,
+          "SS.SLGBf shows graphics over text");
+
+    /* A fill from past the right edge, where a wider screen's cursor was, does nothing. */
+    VG("\x0f\x00\x01\x13\x15\xc8\x64\x0f\x01\x02\x1d");
+    unsigned set = 0u;
+    for (unsigned i = 0; i < OS9_BLOCK_SIZE; i++) set += w->vdg.gfx.pix[i] != 0u;
+    CHECK(set == 0u, "a fill off the edge set %u bytes", set);
+    /* Nor does one in the stripes that a mode there is none of leaves for a colour: what it
+     * filled would be to fill again, for ever. */
+    VG("\x0f\x00\x01");
+    CHECK(send_err(w, (const uint8_t *)"\x0f\x02\x01", 3u) == OS9_E_BMODE, "mode 2");
+    VG("\x1d");
+    for (unsigned i = 0; i < OS9_BLOCK_SIZE; i++) set += w->vdg.gfx.pix[i] != 0u;
+    CHECK(set == 0u, "a fill in stripes set %u bytes", set);
+    /* And one step across, whose half is none, is two points. */
+    VG("\x0f\x00\x01\x15\x0a\x0a\x16\x0b\x0a");
+    for (unsigned i = 0; i < OS9_BLOCK_SIZE; i++) set += w->vdg.gfx.pix[i] != 0u;
+    CHECK(set == 1u && w->vdg.gfx.pix[181u * 32u + 1u] == 0x30u, "a line of two points");
+
+    /* $12 gives them all back, but not from a program that has one mapped. */
+    CHECK(os9_win_getstt(w, &p, OS9_SS_DSTAT) == OS9_E_OK, "SS.DStat");
+    const uint16_t held = p.vm.dat.block[p.vm.cpu.x / OS9_BLOCK_SIZE];
+    VG("\x12");
+    CHECK(w->vdg.gfx.pix == NULL && w->vdg_view.pix == NULL && panel_px(&wm, 0u, 0u) == 0u &&
+          k.mem.refcnt[held] == 1u && k.mem.free_blocks == free1 - 1u, "$12");
+    CHECK(send_err(w, (const uint8_t *)"\x13", 1u) == OS9_E_NOTRDY, "and there is none");
+    os9_mem_release(&k.mem, held);
+    os9_vm_unmap_slot(&p.vm, p.vm.cpu.x / OS9_BLOCK_SIZE);
+    p.held_slots = 0u;
+
+    /* So does closing it; and the next to open it has none. */
+    VG("\x0f\x00\x01");
+    CHECK(os9_win_setstt(w, &p, OS9_SS_AAGBF, &k) == OS9_E_OK && p.vm.cpu.y == 1u, "buffer %u",
+          p.vm.cpu.y);
+    os9_mem_release(&k.mem, p.vm.dat.block[p.vm.cpu.x / OS9_BLOCK_SIZE]);
+    os9_vm_unmap_slot(&p.vm, p.vm.cpu.x / OS9_BLOCK_SIZE);
+    p.held_slots = 0u;
+    os9_win_on_close(w);
+    CHECK(k.mem.free_blocks == free1 + 1u, "%u blocks left behind", free1 + 1u - k.mem.free_blocks);
+    os9_win_on_open(w);
+    CHECK(send_err(w, (const uint8_t *)"\x13", 1u) == OS9_E_NOTRDY && w->vdg_view.pix == NULL,
+          "graphics of the one before");
+
+    /* With no memory, or no place in the program's 64 KB, an error, and nothing lost. */
+    static uint16_t took[65];
+    unsigned n = 0u;
+    while ((took[n] = os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, false)) != OS9_DAT_FREE) n++;
+    CHECK(send_err(w, (const uint8_t *)"\x0f\x00\x01", 3u) == OS9_E_NORAM && w->vdg.gfx.pix == NULL,
+          "made of nothing");
+    os9_mem_release(&k.mem, took[0]);
+    VG("\x0f\x00\x01");
+    CHECK(os9_win_setstt(w, &p, OS9_SS_AAGBF, &k) == OS9_E_NORAM, "so is another");
+    os9_mem_release(&k.mem, took[1]);
+    for (unsigned d = 0; d < OS9_DAT_SLOTS; d++) {
+        os9_vm_map_slot(&p.vm, d, took[2], os9_mem_ptr(&k.mem, took[2]), OS9_DAT_PROT_RW);
+    }
+    CHECK(os9_win_setstt(w, &p, OS9_SS_AAGBF, &k) == OS9_E_MEMFUL && k.mem.free_blocks == 1u &&
+          w->vdg_gfx_blk[1] == OS9_DAT_FREE, "one with no place to be mapped");
+    os9_win_on_close(w);
+    CHECK(lock_check_end() == 0u, "the lock");
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -2761,6 +3027,7 @@ int main(void) {
     if (test_unused_windows() != 0) return 1;
     if (test_text_memory() != 0) return 1;
     if (test_vdg() != 0) return 1;
+    if (test_vdg_graphics() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);
@@ -2768,7 +3035,9 @@ int main(void) {
     int rc6309 = test_nitros9_multiwindow("nos96309l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6309_NAT);
     if (rc6309 == 1) return 1;
-    if (rc6809 == 77 || rc6309 == 77) {
+    int rcgfx = test_basic09_gfx();
+    if (rcgfx == 1) return 1;
+    if (rc6809 == 77 || rc6309 == 77 || rcgfx == 77) {
         fprintf(stderr, "test_os9_win: NitrOS-9 3.3.0 disks missing in %s "
                         "(run tools/fetch-os9.sh)\n", PICO_OS9_ROMS_DIR);
         return 77;

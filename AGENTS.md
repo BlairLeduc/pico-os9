@@ -14,7 +14,7 @@ kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
 per-process VM whose `SWI2` system calls trap directly into ARM.
 
 **Status: M0–M10 complete (M10 2026-12-17)** (`docs/design.md` §7,
-`docs/milestones.md`; all 33 rows of `docs/design.md` §8 settled). Host CTest
+`docs/milestones.md`; all 34 rows of `docs/design.md` §8 settled). Host CTest
 (26/26, including the CPU and window-driver oracles against XRoar, real NitrOS-9 3.3.0
 6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
 `display`, `setime`, `date`, concurrent multi-window + `/t1` shells,
