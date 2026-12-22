@@ -76,6 +76,11 @@ clock_mhz = 150
 # Auto-spawn an interactive OS-9 shell on USB-C serial /t1 (115200 8N1): on or off.
 t1_shell = off
 
+# Let programs take calls from the network on /N, as inetd does for telnet and httpd: on
+# or off (default). Anyone on the network can then call, nothing is encrypted, and
+# NitrOS-9's own SYS/password lets a caller in without a password: change it first.
+net_listen = off
+
 # Execute /dd/startup before spawning the interactive shell: on (default) or off.
 startup = on
 

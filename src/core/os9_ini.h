@@ -45,6 +45,7 @@ typedef struct {
     uint8_t            lcd_bkl;           /* 0 = unchanged, else 16..240     */
     uint8_t            kbd_bkl;           /* 0xFF = unchanged, else 0..240   */
     bool               t1_shell;          /* auto-spawn a shell on /t1       */
+    bool               net_listen;        /* `tcp listen` on /N, for inetd   */
     bool               startup;           /* run /dd/startup at boot (def on)*/
     int16_t            tz_offset_min;     /* RTC fallback TZ offset (minutes)*/
     bool               tz_offset_set;     /* true if tz_offset was explicit  */

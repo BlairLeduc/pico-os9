@@ -11,8 +11,8 @@
 #define MEM_LIBC_MALLOC             0
 #define MEM_ALIGNMENT               4
 #define MEM_SIZE                    8000
-#define MEMP_NUM_TCP_PCB            6
-#define MEMP_NUM_TCP_PCB_LISTEN     4
+#define MEMP_NUM_TCP_PCB            9 /* 4 channels, 4 callers waiting, 1 to spare */
+#define MEMP_NUM_TCP_PCB_LISTEN     6 /* 4 listens, and net.c's 2 for measuring */
 #define MEMP_NUM_TCP_SEG            32
 #define PBUF_POOL_SIZE              16
 
@@ -21,6 +21,7 @@
 #define TCP_SND_BUF                 (4 * TCP_MSS)
 #define TCP_SND_QUEUELEN            16
 #define LWIP_TCP_KEEPALIVE          1
+#define SO_REUSE                    1 /* a port just hung up on can be listened on again */
 
 #define LWIP_IPV4                   1
 #define LWIP_IPV6                   0

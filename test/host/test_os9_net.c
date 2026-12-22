@@ -6,6 +6,11 @@
  *     the host as data, typing and data together, a slow connection, a long flood, and
  *     Ctrl+Y and Q; refused, unknown, unanswered and no network, each its error;
  *   - the other end's close: all it sent is shown, then S$HUP, and telnet says so;
+ *   - real `inetd` with the disk's own inetd.conf: `login` and its shell for a caller, and
+ *     another; Ctrl+C from one; a caller who goes; a page from `httpd`; more callers than
+ *     channels;
+ *   - by hand: `tcp listen`, `join` and `kill`, callers' lines one at a time and never in
+ *     an answer's place, and what telnet's own bytes become;
  *   - by hand: E$HangUp after a close, a writer held while the network is full, /N's
  *     choice of channel, and one still closing.
  */
@@ -89,6 +94,86 @@ static void f_close(void *c, unsigned ch) {
     }
 }
 
+/* Callers: `ch` is the listening channel, plus 1. */
+static struct {
+    unsigned         ch;
+    os9_net_caller_t who;
+    const char      *says; /* before anyone answers */
+} g_call[OS9_NET_CALLERS];
+static struct { unsigned ch; uint16_t port; } g_listen[8];
+static unsigned g_looks, g_killed;
+static uint16_t g_number;
+
+/* Port 1 is another's, and with port 2 there is no network. */
+static os9_net_status_t f_listen(void *c, unsigned ch, uint16_t port) {
+    (void)c;
+    if (++g_looks % 4u != 0u) return OS9_NET_BUSY;
+    if (port == 2u) return OS9_NET_NO_NET;
+    unsigned at = 8u;
+    for (unsigned i = 0; i < 8u; i++) {
+        if (g_listen[i].ch != 0u && g_listen[i].port == port) return OS9_NET_REFUSED;
+        if (g_listen[i].ch == 0u && at == 8u) at = i;
+    }
+    if (port == 1u || at == 8u) return OS9_NET_REFUSED;
+    g_listen[at].ch   = ch + 1u;
+    g_listen[at].port = port;
+    return OS9_NET_OPEN;
+}
+static bool f_caller(void *c, unsigned ch, unsigned slot, os9_net_caller_t *out) {
+    (void)c;
+    if (g_call[slot].ch != ch + 1u) return false;
+    *out = g_call[slot].who;
+    return true;
+}
+static void f_join(void *c, unsigned ch, uint16_t number) {
+    fake_t *f = &((fake_t *)c)[ch];
+    if (f->st != OS9_NET_IDLE || number == 0u || number == 65535u) f->unasked++;
+    f->st    = OS9_NET_BUSY;
+    f->next  = OS9_NET_NO_CALLER;
+    f->delay = 5u;
+    f->port  = number;
+    f->rx_len = f->rx_at = f->tx_len = 0u;
+    for (unsigned i = 0; i < OS9_NET_CALLERS; i++) {
+        if (g_call[i].ch == 0u || g_call[i].who.number != number) continue;
+        f->next = OS9_NET_OPEN;
+        if (g_call[i].says != NULL) {
+            f->rx_len = strlen(g_call[i].says);
+            memcpy(f->rx, g_call[i].says, f->rx_len);
+        }
+        g_call[i].ch = 0u;
+    }
+}
+static bool f_kill(void *c, uint16_t number) {
+    (void)c;
+    for (unsigned i = 0; i < OS9_NET_CALLERS; i++) {
+        if (g_call[i].ch == 0u || g_call[i].who.number != number) continue;
+        g_call[i].ch = 0u;
+        g_killed++;
+        return true;
+    }
+    return false;
+}
+static void f_close_all(void *c, unsigned ch) {
+    for (unsigned i = 0; i < 8u; i++) {
+        if (g_listen[i].ch == ch + 1u) g_listen[i].ch = 0u;
+    }
+    for (unsigned i = 0; i < OS9_NET_CALLERS; i++) {
+        if (g_call[i].ch == ch + 1u) g_call[i].ch = 0u;
+    }
+    f_close(c, ch);
+}
+/* Someone calls; the number, or 0 if nobody answers. */
+static uint16_t f_call(uint16_t port, const char *says) {
+    unsigned l = 0u, s = 0u;
+    while (l < 8u && (g_listen[l].ch == 0u || g_listen[l].port != port)) l++;
+    while (s < OS9_NET_CALLERS && g_call[s].ch != 0u) s++;
+    if (l == 8u || s == OS9_NET_CALLERS) return 0u;
+    g_call[s].who = (os9_net_caller_t){ ++g_number, port, "192.168.100.200" };
+    g_call[s].says = says;
+    g_call[s].ch   = g_listen[l].ch;
+    return g_number;
+}
+
 /* ---- The machine -------------------------------------------------------- */
 
 typedef struct {
@@ -127,6 +212,10 @@ static void t_tx(void *c, uint8_t ch) {
 static int rig_init(rig_t *r, os9_vm_cpu_mode_t cpu) {
     memset(r, 0, sizeof(*r));
     memset(g_net_fake, 0, sizeof(g_net_fake));
+    memset(g_call, 0, sizeof(g_call));
+    memset(g_listen, 0, sizeof(g_listen));
+    g_number = 6u;
+    g_killed = 0u;
     for (unsigned i = 0; i < OS9_NET_CHANS; i++) g_net_fake[i].tx_limit = sizeof(g_net_fake[i].tx);
     os9_kernel_init(&r->k, r->ram, BLOCKS, cpu);
     os9_mem_mark_not_ram(&r->k.mem, BLOCKS - 1u);
@@ -136,7 +225,8 @@ static int rig_init(rig_t *r, os9_vm_cpu_mode_t cpu) {
     os9_io_attach_kernel(&r->io, &r->k);
     os9_scf_dev_init(&r->term, t_tx, r, 80u, 24u, false);
     (void)os9_io_register_scf(&r->io, "term", &r->term);
-    const os9_net_ops_t ops = { g_net_fake, f_connect, f_status, f_room, f_send, f_recv, f_close };
+    const os9_net_ops_t ops = { g_net_fake, f_connect, f_status, f_room, f_send, f_recv,
+                                f_close_all, f_listen, f_caller, f_join, f_kill };
     CHECK(os9_net_init(&r->net, &ops, &r->io), "/N not registered");
     return 0;
 }
@@ -162,7 +252,8 @@ static bool rig_shell(rig_t *r) {
     if (f == NULL) return false;
     size_t n = fread(r->disk, 1, sizeof(r->disk), f);
     fclose(f);
-    r->sectors = (uint32_t)(n / OS9_SECTOR_SIZE);
+    if (n == 0u) return false;
+    r->sectors = (uint32_t)(sizeof(r->disk) / OS9_SECTOR_SIZE); /* DriveWire's file grows */
     os9_block_dev_t bd = { .ctx = r, .total_sectors = r->sectors,
                            .read_sector = d_read, .write_sector = d_write };
     uint8_t err = OS9_E_OK;
@@ -413,6 +504,255 @@ static int test_commands(rig_t *r) {
     return 0;
 }
 
+static void wait_ticks(rig_t *r, unsigned n) {
+    for (; n > 0u; n--) { r->ticks++; rig_pump(r); }
+}
+/* What is there to read, as a string. */
+static const char *waiting(rig_t *r, os9_proc_t *p, uint8_t path, unsigned ch) {
+    static char got[OS9_SCF_RX_SIZE + 1u];
+    unsigned    n = 0u;
+    memset(got, 0, sizeof(got));
+    while (r->net.chan[ch].dev.rx_count > 0u) { /* I$Read stops at a carriage return */
+        if (call(r, p, OS9_I_READ, path, 0x800u, r->net.chan[ch].dev.rx_count) != 0u) return "read failed";
+        for (unsigned i = 0; i < p->vm.cpu.y; i++)
+            (void)os9_vm_read8(&p->vm, (uint16_t)(0x800u + i), (uint8_t *)&got[n++]);
+    }
+    return got;
+}
+#define SAYS(p, path, cmd, want) do { \
+        const char *got_ = ask(r, p, path, cmd); \
+        CHECK(strncmp(got_, want, strlen(want)) == 0, "%s: %s", cmd, got_); \
+    } while (0)
+#define WAITING(p, path, ch, want) do { \
+        const char *got_ = waiting(r, p, path, ch); \
+        CHECK(strcmp(got_, want) == 0, "waiting: \"%s\", not \"%s\"", got_, want); \
+    } while (0)
+
+static int test_listen(rig_t *r) {
+    (void)rig_init(r, OS9_VM_CPU_6809);
+    os9_proc_t *p = make_proc(r, 0u, 1u), *q = make_proc(r, 1u, 1u);
+    fake_t     *f = g_net_fake;
+    CHECK(open_path(r, p, "/N\r") == 0u, "/N");
+    CHECK(open_path(r, q, "/N\r") == 0u, "/N for the caller");
+    SAYS(p, 0u, "tcp listen 6809 telnet\r", "FAIL 120 ");
+    CHECK(g_looks == 0u, "it listened with net_listen off");
+    r->net.may_listen = true;
+    SAYS(p, 0u, "tcp listen 0\r", "FAIL 010 ");
+    SAYS(p, 0u, "tcp listen\r", "FAIL 010 ");
+    SAYS(p, 0u, "tcp listen 1\r", "FAIL 121 ");
+    SAYS(p, 0u, "tcp listen 2\r", "FAIL 120 ");
+    SAYS(p, 0u, "tcp listen 6809 telnet protect banner\r", "OK listening on port 6809\r");
+    SAYS(p, 0u, "tcp listen 6809\r", "FAIL 121 ");
+
+    /* Callers between one command and the next: not in the answer's place. */
+    CHECK(f_call(6809u, NULL) == 7u, "nobody listens");
+    rig_pump(r);
+    CHECK(r->net.chan[0].dev.rx_count == 0u, "a caller's line at once");
+    SAYS(p, 0u, "tcp listen 8809\r", "OK listening on port 8809\r");
+    wait_ticks(r, 14u);
+    CHECK(r->net.chan[0].dev.rx_count == 0u, "a caller's line in under 250 ms");
+    CHECK(f_call(8809u, "GET /\r\n\xFF\xFB\x01\n") == 8u, "nobody listens on the second");
+    wait_ticks(r, 3u);
+    WAITING(p, 0u, 0u, "7 6809 192.168.100.200\r");
+    rig_pump(r);
+    /* The second is not read, and a command goes: its answer first, and then the line. */
+    CHECK(r->net.chan[0].dev.rx_count > 0u, "the second caller's line");
+    SAYS(p, 0u, "tcp kill 99\r", "FAIL 123 ");
+    CHECK(r->net.chan[0].dev.rx_count == 0u, "more than the answer");
+    CHECK(write_str(r, p, 0u, "tcp ki") == 0u, "half a command");
+    wait_ticks(r, 60u);
+    CHECK(r->net.chan[0].dev.rx_count == 0u, "a line within a command");
+    SAYS(p, 0u, "ll x\r", "FAIL 010 ");
+    wait_ticks(r, 20u);
+    WAITING(p, 0u, 0u, "8 8809 192.168.100.200\r");
+    wait_ticks(r, 60u);
+    CHECK(r->net.chan[0].dev.rx_count == 0u, "told twice");
+
+    /* Numbers that are nobody's, and a channel that cannot join. */
+    SAYS(q, 0u, "tcp join 0\r", "FAIL 123 ");
+    SAYS(q, 0u, "tcp join 9\r", "FAIL 123 ");
+    SAYS(q, 0u, "tcp join 65535\r", "FAIL 123 ");
+    SAYS(q, 0u, "tcp join 65543\r", "FAIL 010 ");
+    SAYS(q, 0u, "tcp join 7x\r", "FAIL 010 ");
+    SAYS(p, 0u, "tcp join 7\r", "FAIL 010 ");
+    SAYS(p, 0u, "tcp connect bbs 23\r", "FAIL 010 ");
+
+    /* A caller who speaks telnet. */
+    SAYS(q, 0u, "tcp join 7\r", "OK attaching to connection 7\r");
+    CHECK(f[1].tx_len == 6u && memcmp(f[1].tx, "\xFF\xFB\x01\xFF\xFB\x03", 6u) == 0,
+          "%zu bytes of hello", f[1].tx_len);
+    f[1].tx_len = 0u;
+    f[1].rx_step = 1u; /* its commands in pieces */
+    static const char mix[] = "\xFF\xFD\x01\xFF\xFD\x03\xFF\xFB\x18\xFF\xFD\x05"
+                              "\xFF\xFA\x18\x03\xFF\xFF\xF0z\xFF\xF0"
+                              "a\r\nb\r\0c\xFF\xF1\n\xFF\xFF";
+    (void)host_says(&f[1], mix, sizeof(mix) - 1u);
+    wait_ticks(r, 45u);
+    CHECK(f[1].tx_len == 6u && memcmp(f[1].tx, "\xFF\xFE\x18\xFF\xFC\x05", 6u) == 0,
+          "%zu bytes answer the options", f[1].tx_len);
+    WAITING(q, 0u, 1u, "a\rb\rc\n\xFF");
+    CHECK(q->pending_sig == 0u, "signal %u from an option", q->pending_sig);
+    f[1].tx_len = 0u;
+    CHECK(write_str(r, q, 0u, "x\xFFy") == 0u && f[1].tx_len == 4u &&
+          memcmp(f[1].tx, "x\xFF\xFFy", 4u) == 0, "$FF: %zu sent", f[1].tx_len);
+    (void)host_says(&f[1], "\x03", 1u);
+    rig_pump(r);
+    CHECK(q->pending_sig == OS9_S_INTRPT && p->pending_sig == 0u, "Ctrl+C: %u", q->pending_sig);
+    q->pending_sig = 0u;
+    (void)waiting(r, q, 0u, 1u);
+    /* A program that takes every byte has both. */
+    r->net.chan[1].dev.int_char = r->net.chan[1].dev.qut_char = 0u;
+    (void)host_says(&f[1], "\r\n", 2u);
+    wait_ticks(r, 3u);
+    WAITING(q, 0u, 1u, "\r\n");
+    f[1].rx_step = 0u;
+    (void)host_says(&f[1], "\r\xFF", 2u); /* and the rest never comes */
+    rig_pump(r);
+    CHECK(call(r, q, OS9_I_CLOSE, 0u, 0u, 0u) == 0u, "close");
+    wait_ticks(r, 10u);
+
+    /* And one who does not: every byte is as it came. */
+    CHECK(open_path(r, q, "/N\r") == 0u, "/N again");
+    f[1].tx_len = 0u;
+    SAYS(q, q->vm.cpu.a, "tcp join 8\r", "OK attaching to connection 8\r");
+    CHECK(f[1].tx_len == 0u, "telnet's hello to a browser");
+    rig_pump(r);
+    WAITING(q, 0u, 1u, "GET /\r\n\xFF\xFB\x01\n");
+
+    /* Kill, which ends one and only one. */
+    CHECK(f_call(6809u, NULL) == 9u && f_call(6809u, NULL) == 10u, "calls");
+    SAYS(p, 0u, "tcp kill 9\r", "OK killed connection 9\r");
+    SAYS(p, 0u, "tcp kill 9\r", "FAIL 123 ");
+    CHECK(g_killed == 1u, "%u killed", g_killed);
+    wait_ticks(r, 20u);
+    WAITING(p, 0u, 0u, "10 6809 192.168.100.200\r");
+
+    CHECK(call(r, q, OS9_I_CLOSE, 0u, 0u, 0u) == 0u, "close");
+    wait_ticks(r, 10u);
+    CHECK(open_path(r, q, "/N\r") == 0u, "/N for the third");
+    SAYS(q, 0u, "tcp join 10\r", "OK attaching to connection 10\r");
+    (void)host_says(&f[1], "\nx", 2u);
+    rig_pump(r);
+    WAITING(q, 0u, 1u, "\nx");
+
+    /* As many as there is room for; and all given back by a close. */
+    SAYS(p, 0u, "tcp listen 10\r", "OK ");
+    SAYS(p, 0u, "tcp listen 11\r", "OK ");
+    SAYS(p, 0u, "tcp listen 12\r", "FAIL 120 ");
+    CHECK(call(r, p, OS9_I_CLOSE, 0u, 0u, 0u) == 0u, "close");
+    CHECK(f_call(6809u, NULL) == 0u, "still listening");
+    wait_ticks(r, 10u);
+    CHECK(open_path(r, p, "/N\r") == 0u, "/N once more");
+    SAYS(p, 0u, "tcp join 99\r", "FAIL 123 "); /* it does not listen now */
+    wait_ticks(r, 3u);
+    for (unsigned i = 0; i < OS9_NET_LISTENS; i++) {
+        SAYS(p, 0u, "tcp listen 1\r", "FAIL 121 ");
+    }
+    SAYS(p, 0u, "tcp listen 6809\r", "OK ");
+    CHECK(f[0].unasked == 0u && f[1].unasked == 0u, "calls out of turn");
+    return 0;
+}
+
+/* ---- Real inetd --------------------------------------------------------- */
+
+static bool sent(const fake_t *f, const char *s) {
+    size_t n = strlen(s);
+    for (size_t i = 0; i + n <= f->tx_len; i++) {
+        if (memcmp(f->tx + i, s, n) == 0) return true;
+    }
+    return false;
+}
+
+static unsigned procs(const rig_t *r) { return os9_kernel_active_procs(&r->k); }
+
+static void caller_types(rig_t *r, unsigned ch, const char *s) {
+    g_net_fake[ch].tx_len = 0u;
+    (void)host_says(&g_net_fake[ch], s, strlen(s));
+    settle(r, 90u);
+}
+
+/* A caller who gets as far as the shell, on channel `ch`. */
+static int log_in(rig_t *r, unsigned ch) {
+    fake_t *f = &g_net_fake[ch];
+    CHECK(f_call(6809u, "\xFF\xFD\x01\xFF\xFD\x03\xFF\xFB\x1F") != 0u, "nobody answers");
+    settle(r, 90u);
+    CHECK(sent(f, "\xFF\xFB\x01\xFF\xFB\x03") && sent(f, "User name?: "), "no login: %s", r->out);
+    CHECK(sent(f, "\xFF\xFE\x1F") && !sent(f, "Who?"), "telnet's bytes were read as a name");
+    caller_types(r, ch, "USER1\r\n");
+    CHECK(sent(f, "USER1") && sent(f, "Shell+") && sent(f, "/h0:"), "no shell");
+    return 0;
+}
+
+static int hang_up(rig_t *r, unsigned ch, unsigned left, const char *when) {
+    g_net_fake[ch].st = OS9_NET_CLOSED;
+    settle(r, 90u);
+    CHECK(procs(r) == left, "%s: %u processes, not %u", when, procs(r), left);
+    CHECK(g_net_fake[ch].st == OS9_NET_IDLE && r->net.chan[ch].refs == 0u, "%s: not given back", when);
+    return 0;
+}
+
+static int test_inetd(rig_t *r) {
+    fake_t *f = g_net_fake;
+    type(r, "\r"); /* after the Ctrl+C in the keyboard's buffer */
+    settle(r, 60u);
+    start(r, "inetd&\r");
+    settle(r, 60u);
+    CHECK(shows(r, "Got netpath and setup ports") && procs(r) == 2u, "inetd: %s", r->out);
+
+    /* Two callers at once, and a shell for each. */
+    if (log_in(r, 1u) || log_in(r, 2u)) return 1;
+    CHECK(procs(r) == 4u, "%u processes", procs(r));
+    f[2].tx_len = 0u;
+    caller_types(r, 1u, "date\r\n");
+    CHECK(sent(&f[1], "December 22, 2026") && sent(&f[1], "/h0:") && f[2].tx_len == 0u, "the first caller's");
+    f[1].tx_len = 0u;
+    caller_types(r, 2u, "date\r");
+    CHECK(sent(&f[2], "December 22, 2026") && f[1].tx_len == 0u, "the second caller's");
+
+    /* Ctrl+C ends what one runs, and nothing else. */
+    caller_types(r, 1u, "tee\r\n");
+    CHECK(procs(r) == 5u && !sent(&f[1], "/h0:"), "%u processes with tee", procs(r));
+    caller_types(r, 1u, "\x03");
+    CHECK(procs(r) == 4u && sent(&f[1], "/h0:"), "%u processes after Ctrl+C", procs(r));
+    caller_types(r, 1u, "\r\ndate\r\n");
+    CHECK(sent(&f[1], "December 22, 2026"), "no shell after Ctrl+C");
+
+    /* Channel 3 is the last: the caller after it is told to go. */
+    CHECK(f_call(6809u, NULL) != 0u, "a third");
+    settle(r, 90u);
+    CHECK(procs(r) == 5u && g_killed == 0u, "a third caller: %u processes", procs(r));
+    CHECK(f_call(6809u, NULL) != 0u, "a fourth");
+    settle(r, 90u);
+    CHECK(procs(r) == 5u && g_killed == 1u, "a fourth caller: %u killed", g_killed);
+
+    /* They go: from login, from a shell, and from what a shell runs. */
+    if (hang_up(r, 3u, 4u, "at login")) return 1;
+    if (hang_up(r, 2u, 3u, "at the prompt")) return 1;
+    caller_types(r, 1u, "tee\r\n");
+    if (hang_up(r, 1u, 2u, "in a program")) return 1;
+
+    /* One who leaves with Esc, and the connection is closed from here. */
+    if (log_in(r, 1u)) return 1;
+    caller_types(r, 1u, "\x1B");
+    CHECK(procs(r) == 2u && f[1].st == OS9_NET_IDLE, "%u processes after Esc", procs(r));
+
+    /* Pages. httpd reads one line, and leaves the rest of the request. */
+    start(r, "makdir /h0/WWWROOT\r");
+    settle(r, 60u);
+    type(r, "echo A page from NitrOS-9 >/h0/WWWROOT/index.html\r");
+    settle(r, 60u);
+    CHECK(!shows(r, "Error"), "WWWROOT: %s", r->out);
+    CHECK(f_call(8809u, "GET /index.html HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\n") != 0u, "httpd");
+    settle(r, 90u);
+    CHECK(sent(&f[1], "HTTP/1.1 200 OK") && sent(&f[1], "A page from NitrOS-9"), "the page: %.*s",
+          (int)f[1].tx_len, f[1].tx);
+    CHECK(f[1].tx[0] == 'H' && f[1].st == OS9_NET_IDLE && procs(r) == 2u, "after the page");
+    CHECK(f_call(8809u, "GET /none HTTP/1.1\r\n\r\n") != 0u, "httpd again");
+    settle(r, 90u);
+    CHECK(sent(&f[1], "404 Not Found") && procs(r) == 2u, "no such page: %.*s", (int)f[1].tx_len, f[1].tx);
+    return 0;
+}
+
 static int test_by_hand(rig_t *r) {
     (void)rig_init(r, OS9_VM_CPU_6809);
     os9_proc_t *p = make_proc(r, 0u, 1u), *q = make_proc(r, 1u, 1u);
@@ -504,6 +844,7 @@ int main(void) {
     rig_t *r = &g_rig;
     if (test_commands(r)) return 1;
     if (test_by_hand(r)) return 1;
+    if (test_listen(r)) return 1;
     for (int cpu = 0; cpu < 2; cpu++) {
         (void)rig_init(r, cpu ? OS9_VM_CPU_6309_NAT : OS9_VM_CPU_6809);
         if (!rig_shell(r)) {
@@ -515,6 +856,8 @@ int main(void) {
         if (test_session(r)) return 1;
         if (test_peer_close(r)) return 1;
         if (test_stop_connecting(r)) return 1;
+        r->net.may_listen = true;
+        if (test_inetd(r)) return 1;
         CHECK(g_net_fake[0].unasked == 0u, "%u calls out of turn", g_net_fake[0].unasked);
     }
     TEST_DONE();

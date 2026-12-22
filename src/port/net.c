@@ -150,9 +150,11 @@ _Static_assert((RX_RING & (RX_RING - 1u)) == 0u && (TX_RING & (TX_RING - 1u)) ==
 
 #define CONNECT_US     20000000u /* the name and the connection */
 #define LINGER_US      5000000u  /* after a close, for what was written before it */
+#define SHUT_US        2000000u  /* and then for the other end to close too */
 #define KEEP_IDLE_MS   30000u    /* then a silent host is asked, and in a minute is gone */
 #define KEEP_INTVL_MS  5000u
 #define KEEP_CNT       6u
+#define CALLER_US      30000000u /* then nobody is going to join this caller */
 
 typedef struct {
     volatile uint32_t want;     /* Core 0's */
@@ -168,21 +170,65 @@ typedef struct {
     uint32_t          turn;     /* a name looked up for an earlier connect is not this one's */
     uint64_t          deadline;
     bool              closing;
+    bool              shut;     /* our end is closed, and the other's is awaited */
+    /* Its listens, apart from its connection. Core 0's: */
+    uint16_t          number;   /* the caller to join; 0: connect to `host` */
+    volatile uint32_t listens;  /* 0: they are to end */
+    uint16_t          listen_port;
+    volatile uint32_t asked;
+    bool              waiting;
+    /* Core 1's: */
+    volatile uint32_t answered; /* `asked`, once that listen has its answer */
+    volatile uint32_t held;     /* listens there are */
+    uint32_t          answer;   /* os9_net_status_t */
 } net_chan_t;
 
+/* Core 1's alone. */
+typedef struct {
+    struct tcp_pcb *pcb;
+    uint16_t        port;
+    uint8_t         ch;
+} net_listen_t;
+
+/* A caller nobody has joined. lwIP keeps the first of what it sent. */
+typedef struct {
+    volatile uint32_t number; /* 0: none. Written last, and cleared first */
+    volatile uint32_t kill;   /* Core 0's: the number to hang up on */
+    uint16_t          port;
+    uint8_t           ch;
+    char              from[16];
+    struct tcp_pcb   *pcb;    /* Core 1 alone, and the next */
+    uint64_t          deadline;
+} net_caller_t;
+
 static net_chan_t s_chan[OS9_NET_CHANS];
+static net_listen_t s_listen[OS9_NET_LISTENS];
+static net_caller_t s_caller[OS9_NET_CALLERS];
+static uint32_t     s_last_number;
 static bool       s_awake; /* the radio's power saving is off */
 
 /* Core 0. */
+
+static void ch_begin(net_chan_t *c) {
+    c->rx_head = c->rx_tail = c->tx_head = c->tx_tail = 0u;
+    __dmb();
+    c->want = 1u;
+}
 
 static void ch_connect(void *ctx, unsigned ch, const char *host, uint16_t port) {
     net_chan_t *c = &s_chan[ch];
     (void)ctx;
     snprintf(c->host, sizeof(c->host), "%s", host);
-    c->port    = port;
-    c->rx_head = c->rx_tail = c->tx_head = c->tx_tail = 0u;
-    __dmb();
-    c->want = 1u;
+    c->port   = port;
+    c->number = 0u;
+    ch_begin(c);
+}
+
+static void ch_join(void *ctx, unsigned ch, uint16_t number) {
+    (void)ctx;
+    s_chan[ch].number = number;
+    s_chan[ch].host[0] = '\0';
+    ch_begin(&s_chan[ch]);
 }
 
 static os9_net_status_t ch_status(void *ctx, unsigned ch) {
@@ -190,7 +236,12 @@ static os9_net_status_t ch_status(void *ctx, unsigned ch) {
     uint32_t    st = c->state;
     (void)ctx;
     __dmb();
-    if (st == OS9_NET_IDLE) return c->want != 0u ? OS9_NET_BUSY : OS9_NET_IDLE;
+    if (st == OS9_NET_IDLE) {
+        bool answered = c->answered == c->asked;
+        __dmb();
+        bool ending = !answered || (c->listens == 0u && c->held != 0u);
+        return (c->want != 0u || ending) ? OS9_NET_BUSY : OS9_NET_IDLE;
+    }
     return c->want != 0u ? (os9_net_status_t)st : OS9_NET_BUSY;
 }
 
@@ -222,11 +273,54 @@ static size_t ch_recv(void *ctx, unsigned ch, uint8_t *buf, size_t cap) {
 static void ch_close(void *ctx, unsigned ch) {
     (void)ctx;
     __dmb();
-    s_chan[ch].want = 0u;
+    s_chan[ch].want    = 0u;
+    s_chan[ch].listens = 0u;
+    s_chan[ch].waiting = false;
+}
+
+static os9_net_status_t ch_listen(void *ctx, unsigned ch, uint16_t port) {
+    net_chan_t *c = &s_chan[ch];
+    (void)ctx;
+    if (!c->waiting) {
+        c->waiting     = true;
+        c->listens     = 1u;
+        c->listen_port = port;
+        __dmb();
+        c->asked = c->asked + 1u;
+        return OS9_NET_BUSY;
+    }
+    if (c->answered != c->asked) return OS9_NET_BUSY;
+    __dmb();
+    c->waiting = false;
+    return (os9_net_status_t)c->answer;
+}
+
+static bool ch_caller(void *ctx, unsigned ch, unsigned slot, os9_net_caller_t *out) {
+    const net_caller_t *w = &s_caller[slot];
+    uint32_t            n = w->number;
+    (void)ctx;
+    __dmb();
+    if (n == 0u || n == w->kill || w->ch != ch) return false;
+    out->number = (uint16_t)n;
+    out->port   = w->port;
+    memcpy(out->from, w->from, sizeof(out->from));
+    __dmb();
+    return w->number == n; /* or it is another's by now */
+}
+
+static bool ch_kill(void *ctx, uint16_t number) {
+    (void)ctx;
+    for (unsigned i = 0; number != 0u && i < OS9_NET_CALLERS; i++) {
+        if (s_caller[i].number != number || s_caller[i].kill == number) continue;
+        s_caller[i].kill = number;
+        return true;
+    }
+    return false;
 }
 
 os9_net_ops_t net_ops(void) {
-    return (os9_net_ops_t){ NULL, ch_connect, ch_status, ch_room, ch_send, ch_recv, ch_close };
+    return (os9_net_ops_t){ NULL, ch_connect, ch_status, ch_room, ch_send, ch_recv, ch_close,
+                            ch_listen, ch_caller, ch_join, ch_kill };
 }
 
 /* Core 1. */
@@ -252,6 +346,12 @@ static err_t chan_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err
     (void)err;
     if (p == NULL) {
         chan_state(c, OS9_NET_CLOSED); /* it may still be sent to */
+        if (c->shut) { /* both ends are: lwIP finishes it alone */
+            tcp_arg(pcb, NULL);
+            tcp_recv(pcb, NULL);
+            tcp_err(pcb, NULL);
+            c->pcb = NULL;
+        }
         return ERR_OK;
     }
     if (c->want == 0u) {
@@ -285,6 +385,13 @@ static err_t chan_connected(void *arg, struct tcp_pcb *pcb, err_t err) {
     return ERR_OK;
 }
 
+static void chan_keepalive(struct tcp_pcb *pcb) {
+    ip_set_option(pcb, SOF_KEEPALIVE);
+    pcb->keep_idle  = KEEP_IDLE_MS;
+    pcb->keep_intvl = KEEP_INTVL_MS;
+    pcb->keep_cnt   = KEEP_CNT;
+}
+
 static void chan_dial(net_chan_t *c, const ip_addr_t *ip) {
     struct tcp_pcb *pcb = tcp_new();
     if (pcb == NULL) {
@@ -296,10 +403,7 @@ static void chan_dial(net_chan_t *c, const ip_addr_t *ip) {
     tcp_recv(pcb, chan_recv);
     tcp_err(pcb, chan_err);
     tcp_nagle_disable(pcb); /* a key goes at once */
-    ip_set_option(pcb, SOF_KEEPALIVE);
-    pcb->keep_idle  = KEEP_IDLE_MS;
-    pcb->keep_intvl = KEEP_INTVL_MS;
-    pcb->keep_cnt   = KEEP_CNT;
+    chan_keepalive(pcb);
     if (tcp_connect(pcb, ip, c->port, chan_connected) != ERR_OK) {
         chan_drop(c, false);
         chan_state(c, OS9_NET_NO_NET);
@@ -315,14 +419,155 @@ static void chan_named(const char *name, const ip_addr_t *ip, void *arg) {
     else            chan_dial(c, ip);
 }
 
+/* ---- Callers ---- */
+
+/* The caller's connection, which is no longer the slot's. */
+static struct tcp_pcb *caller_take(net_caller_t *w) {
+    struct tcp_pcb *pcb = w->pcb;
+    w->pcb    = NULL;
+    w->number = 0u;
+    __dmb();
+    if (pcb != NULL) {
+        tcp_arg(pcb, NULL);
+        tcp_recv(pcb, NULL);
+        tcp_err(pcb, NULL);
+    }
+    return pcb;
+}
+
+static err_t caller_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) {
+    (void)err;
+    if (p != NULL) return ERR_MEM; /* lwIP keeps it, for who joins */
+    (void)caller_take(arg);        /* gone before anyone did */
+    if (tcp_close(pcb) == ERR_OK) return ERR_OK;
+    tcp_abort(pcb);
+    return ERR_ABRT;
+}
+
+static void caller_err(void *arg, err_t err) {
+    net_caller_t *w = arg;
+    (void)err;
+    w->pcb    = NULL;
+    w->number = 0u;
+}
+
+static err_t caller_accept(void *arg, struct tcp_pcb *pcb, err_t err) {
+    const net_listen_t *l = arg;
+    net_caller_t       *w = NULL;
+    if (err != ERR_OK || pcb == NULL) return ERR_VAL;
+    for (unsigned i = 0; i < OS9_NET_CALLERS && w == NULL; i++) {
+        if (s_caller[i].number == 0u) w = &s_caller[i];
+    }
+    if (w == NULL) return ERR_MEM; /* lwIP hangs up */
+    s_last_number = s_last_number % 65534u + 1u;
+    w->pcb        = pcb;
+    w->port       = l->port;
+    w->ch         = l->ch;
+    w->deadline   = time_us_64() + CALLER_US;
+    (void)ipaddr_ntoa_r(&pcb->remote_ip, w->from, (int)sizeof(w->from));
+    tcp_arg(pcb, w);
+    tcp_recv(pcb, caller_recv);
+    tcp_err(pcb, caller_err);
+    tcp_nagle_disable(pcb);
+    chan_keepalive(pcb);
+    __dmb();
+    w->number   = s_last_number;
+    g_net.calls = g_net.calls + 1u;
+    return ERR_OK;
+}
+
+static bool callers_poll(uint64_t now) {
+    bool worked = false;
+    for (unsigned i = 0; i < OS9_NET_CALLERS; i++) {
+        net_caller_t *w = &s_caller[i];
+        if (w->number == 0u) continue;
+        if (w->kill != w->number && now < w->deadline && g_net.state == NET_UP) continue;
+        struct tcp_pcb *pcb = caller_take(w);
+        if (pcb != NULL) tcp_abort(pcb);
+        worked = true;
+    }
+    return worked;
+}
+
+static os9_net_status_t listen_begin(net_chan_t *c) {
+    net_listen_t *l = NULL;
+    if (!s_on) return OS9_NET_NO_NET;
+    for (unsigned i = 0; i < OS9_NET_LISTENS && l == NULL; i++) {
+        if (s_listen[i].pcb == NULL) l = &s_listen[i];
+    }
+    struct tcp_pcb *pcb = (l != NULL) ? tcp_new() : NULL;
+    if (pcb == NULL) return OS9_NET_REFUSED;
+    ip_set_option(pcb, SOF_REUSEADDR);
+    struct tcp_pcb *lp = (tcp_bind(pcb, IP_ANY_TYPE, c->listen_port) == ERR_OK)
+                             ? tcp_listen_with_backlog(pcb, OS9_NET_CALLERS) : NULL;
+    if (lp == NULL) {
+        tcp_abort(pcb);
+        return OS9_NET_REFUSED;
+    }
+    l->pcb  = lp;
+    l->port = c->listen_port;
+    l->ch   = (uint8_t)(c - s_chan);
+    tcp_arg(lp, l);
+    tcp_accept(lp, caller_accept);
+    c->held = c->held + 1u;
+    return OS9_NET_OPEN;
+}
+
+static bool listens_poll(net_chan_t *c) {
+    uint32_t asked = c->asked;
+    if (c->answered != asked) {
+        __dmb();
+        c->answer = (uint32_t)listen_begin(c);
+        __dmb();
+        c->answered = asked;
+        return true;
+    }
+    if (c->listens != 0u || c->held == 0u) return false;
+    unsigned ch = (unsigned)(c - s_chan);
+    for (unsigned i = 0; i < OS9_NET_LISTENS; i++) {
+        if (s_listen[i].pcb == NULL || s_listen[i].ch != ch) continue;
+        (void)tcp_close(s_listen[i].pcb); /* a listener's cannot fail */
+        s_listen[i].pcb = NULL;
+    }
+    for (unsigned i = 0; i < OS9_NET_CALLERS; i++) {
+        if (s_caller[i].number == 0u || s_caller[i].ch != ch) continue;
+        struct tcp_pcb *pcb = caller_take(&s_caller[i]);
+        if (pcb != NULL) tcp_abort(pcb);
+    }
+    __dmb();
+    c->held = 0u;
+    return true;
+}
+
+static void chan_join(net_chan_t *c) {
+    for (unsigned i = 0; i < OS9_NET_CALLERS; i++) {
+        net_caller_t *w = &s_caller[i];
+        if (w->number != c->number || w->kill == w->number) continue;
+        struct tcp_pcb *pcb = caller_take(w);
+        if (pcb == NULL) break;
+        c->pcb = pcb;
+        tcp_arg(pcb, c);
+        tcp_recv(pcb, chan_recv); /* what lwIP kept comes with its next timer, in 250 ms */
+        tcp_err(pcb, chan_err);
+        chan_state(c, OS9_NET_OPEN);
+        return;
+    }
+    chan_state(c, OS9_NET_NO_CALLER);
+}
+
 static void chan_start(net_chan_t *c, uint64_t now) {
     ip_addr_t ip;
     c->rx_acked = 0u;
     c->closing  = false;
+    c->shut     = false;
     c->deadline = now + CONNECT_US;
     c->turn     = (c->turn + 1u) & 0xFFFFFFu;
     if (g_net.state != NET_UP) {
         chan_state(c, OS9_NET_NO_NET);
+        return;
+    }
+    if (c->number != 0u) {
+        chan_join(c);
         return;
     }
     chan_state(c, OS9_NET_BUSY);
@@ -354,6 +599,15 @@ static bool chan_send(net_chan_t *c) {
     return sent;
 }
 
+/* The window opens again for the bytes up to `to`; true if there were any. */
+static bool chan_window(net_chan_t *c, uint32_t to) {
+    uint32_t n = to - c->rx_acked;
+    if (n == 0u) return false;
+    c->rx_acked = to;
+    tcp_recved(c->pcb, (u16_t)n);
+    return true;
+}
+
 static bool chan_poll(net_chan_t *c, uint64_t now) {
     uint32_t st = c->state;
     if (st == OS9_NET_IDLE) {
@@ -373,8 +627,19 @@ static bool chan_poll(net_chan_t *c, uint64_t now) {
             c->deadline = now + LINGER_US;
         }
         if (c->pcb != NULL && st != OS9_NET_BUSY) {
-            (void)chan_send(c);
+            /* Closed with bytes unread, or more to come, lwIP resets the connection, and
+             * the other end can lose what it has not read: `httpd` leaves most of a
+             * request unread. So they are taken, and our end is closed first. */
+            chan_window(c, c->rx_head);
+            if (!c->shut) (void)chan_send(c);
             if (c->tx_tail != c->tx_head && now < c->deadline) return true;
+            if (c->tx_tail == c->tx_head && st == OS9_NET_OPEN) {
+                if (!c->shut && tcp_shutdown(c->pcb, 0, 1) == ERR_OK) {
+                    c->shut     = true;
+                    c->deadline = now + SHUT_US;
+                }
+                if (c->shut && now < c->deadline) return false;
+            }
         }
         chan_drop(c, st != OS9_NET_BUSY && c->tx_tail == c->tx_head);
         chan_state(c, OS9_NET_IDLE);
@@ -387,18 +652,15 @@ static bool chan_poll(net_chan_t *c, uint64_t now) {
         return true;
     }
     if (c->pcb == NULL) return false;
-    uint32_t read = c->rx_tail - c->rx_acked;
-    if (read > 0u) {
-        tcp_recved(c->pcb, (u16_t)read);
-        c->rx_acked += read;
-    }
-    return chan_send(c) || read > 0u;
+    bool read = chan_window(c, c->rx_tail);
+    return chan_send(c) || read;
 }
 
 static bool chans_poll(uint64_t now) {
-    bool     worked = false;
+    bool     worked = callers_poll(now);
     uint32_t open   = 0u;
     for (unsigned i = 0; i < OS9_NET_CHANS; i++) {
+        worked |= listens_poll(&s_chan[i]);
         worked |= chan_poll(&s_chan[i], now);
         if (s_chan[i].state != OS9_NET_IDLE) open++;
     }
@@ -553,7 +815,7 @@ void net_core1_init(void) {
 }
 
 bool net_core1_poll(void) {
-    if (!s_on) return false;
+    if (!s_on) return chans_poll(time_us_64()); /* which says there is no network */
     uint32_t t0     = time_us_32();
     bool     worked = sem_available(&s_ctx.sem) > 0 || time_reached(s_ctx.core.next_time);
     if (worked) {

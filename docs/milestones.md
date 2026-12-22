@@ -4,6 +4,23 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M11, step 3: `tcp listen`, `join` and `kill`
+
+2026-12-22, on the host only. **Not yet checked on the PicoCalc,** and lwIP's side of it
+(`src/port/net.c`) runs nowhere else.
+
+NitrOS-9 3.3.0's own `inetd` answers calls, with `login` and a shell, or `httpd`, for each
+(`design.md` §7 M11, §8 #37). It is off unless `net_listen = on` is in `os9.ini`.
+
+- **`test_os9_net`** runs them from the DriveWire disk on both CPUs with its own
+  `inetd.conf`: two callers with a shell each, a third at `login`, and a fourth turned away;
+  Ctrl+C from one; callers who go at `login`, at the prompt and in a program, each leaving no
+  process behind; one who leaves with Esc; a page, and one that is not there. By hand, the
+  commands, the callers' lines, and telnet's own bytes. All 61 planted bugs fail.
+- **A fault it found:** a second `tcp listen` on a port already listened on was refused, and
+  took the first one's `telnet` with it.
+- **Memory:** 968 B of SRAM more than step 2, with 49,256 B free in `dev-w`.
+
 ## M11, step 2: `/N` and `tcp connect`
 
 2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
