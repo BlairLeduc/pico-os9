@@ -1222,9 +1222,9 @@ static int test_overlays_and_lines(void) {
     CHECK(w->win_h == 32u && w->cw_h == 32u, "then 32 again");
 
     /* The row the bar gives back is the window's, in its colours, though an overlay
-     * with others is open. */
+     * with others is open above it. */
     const uint8_t under = w->scr->text.attr[31][0];
-    win_send(w, ow_open, sizeof(ow_open));
+    win_send(w, (const uint8_t[]){ 0x1B, 0x22, 1, 10, 20, 30, 5, 3, 4 }, 9u);
     os9_win_set_status_bar(&wm, true);
     os9_win_set_status_bar(&wm, false);
     for (unsigned c = 0; c < 53u; c++) {
@@ -1234,6 +1234,92 @@ static int test_overlays_and_lines(void) {
     }
     CHECK(w->text.fg == 3u && w->text.bg == 4u, "and the overlay keeps its own");
     win_send(w, ow_close, sizeof(ow_close));
+
+    /* Overlays that reach the bottom get their part of it back, one on another, and
+     * OWEnd still puts back what was under it. */
+    static const uint8_t ow_tall[] = { 0x1B, 0x22, 1, 0, 0, 30, 32, 5, 6 };
+    static const uint8_t ow_low[]  = { 0x1B, 0x22, 1, 10, 20, 30, 12, 3, 4 };
+    static const uint8_t ow_bare[] = { 0x1B, 0x22, 0, 45, 20, 5, 12, 1, 2 };
+    const os9_cfb_screen_t clean = w->scr->text;
+    win_send(w, ow_tall, sizeof(ow_tall));
+    win_send(w, ow_low, sizeof(ow_low));
+    win_send(w, ow_bare, sizeof(ow_bare));
+    os9_win_set_status_bar(&wm, true);
+    CHECK(w->win_h == 11u && w->cw_h == 11u, "the bar cuts the top one");
+    os9_win_set_status_bar(&wm, false);
+    CHECK(w->win_h == 12u && w->cw_h == 12u && w->text.cw_h == 12u, "and gives its row back");
+    for (unsigned c = 0; c < 53u; c++) {
+        /* The third is not cleared, having no save switch. */
+        const uint8_t want = (c >= 10u && c < 40u) ? 0x43u : (c < 30u) ? 0x65u : under;
+        CHECK(w->scr->text.ch[31][c] == ' ' && w->scr->text.attr[31][c] == want,
+              "row 31 col %u is $%02X, not $%02X", c, want, w->scr->text.attr[31][c]);
+    }
+    win_send(w, ow_close, sizeof(ow_close));
+    CHECK(w->win_h == 12u && w->cw_h == 12u, "so do those under it");
+    win_send(w, ow_close, sizeof(ow_close));
+    CHECK(w->win_h == 32u && w->cw_h == 32u && w->cw_w == 30u, "to the first");
+    win_send(w, ow_close, sizeof(ow_close));
+    CHECK(memcmp(w->scr->text.attr, clean.attr, sizeof(clean.attr)) == 0 &&
+          memcmp(w->scr->text.ch, clean.ch, sizeof(clean.ch)) == 0, "OWEnd restores it all");
+
+    /* A working area set under the bar is what the program asked for. */
+    win_send(w, ow_tall, sizeof(ow_tall));
+    os9_win_set_status_bar(&wm, true);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x25, 0, 5, 30, 26 }, 6u);
+    os9_win_set_status_bar(&wm, false);
+    CHECK(w->win_h == 32u && w->cw_y == 5u && w->cw_h == 26u, "CWArea stays (%u)", w->cw_h);
+    win_send(w, ow_close, sizeof(ow_close));
+
+    /* One opened under the bar never had the row, and leaves nothing on it. */
+    os9_win_set_status_bar(&wm, true);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x22, 1, 0, 0, 30, 31, 5, 6 }, 9u);
+    os9_win_set_status_bar(&wm, false);
+    CHECK(w->win_h == 31u && w->cw_h == 31u, "it stays as it was opened");
+    win_send(w, ow_close, sizeof(ow_close));
+    CHECK(w->win_h == 32u && w->cw_h == 32u, "the window has all its rows");
+    CHECK(memcmp(w->scr->text.attr, clean.attr, sizeof(clean.attr)) == 0, "with none of its colour");
+
+    /* One cut by the bar gets its row back though another came and went on it. */
+    win_send(w, ow_tall, sizeof(ow_tall));
+    os9_win_set_status_bar(&wm, true);
+    win_send(w, (const uint8_t[]){ 0x1B, 0x22, 1, 2, 2, 10, 5, 3, 4 }, 9u);
+    win_send(w, ow_close, sizeof(ow_close));
+    os9_win_set_status_bar(&wm, false);
+    CHECK(w->win_h == 32u && w->cw_h == 32u, "the one under it has its row (%u)", w->win_h);
+    win_send(w, ow_close, sizeof(ow_close));
+
+    /* Two windows side by side on one screen: each blanks its own part of the row. */
+    {
+        static uint8_t       ram2[64u * OS9_BLOCK_SIZE];
+        static os9_kernel_t  k2;
+        static os9_win_mgr_t wm2;
+        os9_kernel_init(&k2, ram2, 64u, OS9_VM_CPU_6309_NAT);
+        os9_win_mgr_init(&wm2, &k2.mem, &k2, OS9_STY_PC_53X32);
+        os9_win_t *l = os9_win_get(&wm2, 1u), *r = os9_win_get(&wm2, 2u);
+        win_send(l, (const uint8_t[]){ 0x1B, 0x20, OS9_STY_PC_53X32, 0, 0, 26, 32, 1, 2, 0,
+                                       0x1B, 0x21 }, 12u);
+        win_send(r, (const uint8_t[]){ 0x1B, 0x20, 0xFF, 26, 0, 27, 32, 3, 4, 0 }, 10u);
+        CHECK(l->scr == r->scr, "they share it");
+        os9_win_set_status_bar(&wm2, true);
+        os9_win_set_status_bar(&wm2, false);
+        CHECK(l->win_h == 32u && r->win_h == 32u && r->cw_h == 32u, "both have it back");
+        CHECK(l->scr->text.attr[31][0] == 0x21u && l->scr->text.attr[31][25] == 0x21u &&
+              l->scr->text.attr[31][26] == 0x43u && l->scr->text.attr[31][52] == 0x43u,
+              "in their own colours ($%02X $%02X)", l->scr->text.attr[31][0],
+              l->scr->text.attr[31][26]);
+
+        /* Defined under the bar, a window has all the rows once it goes. Beside one that
+         * is not as wide as the screen the row is in its colours, not its overlay's. */
+        os9_win_set_status_bar(&wm2, true);
+        os9_win_t *n = os9_win_get(&wm2, 3u), *a = os9_win_get(&wm2, 4u);
+        win_send(n, (const uint8_t[]){ 0x1B, 0x20, OS9_STY_PC_53X32, 0, 0, 26, 31, 1, 2, 0 }, 10u);
+        win_send(n, (const uint8_t[]){ 0x1B, 0x22, 1, 0, 0, 10, 5, 3, 4 }, 9u);
+        win_send(a, (const uint8_t *)"x", 1u);
+        CHECK(a->win_h == 31u, "31 under the bar");
+        os9_win_set_status_bar(&wm2, false);
+        CHECK(a->win_h == 32u && a->cw_h == 32u, "and 32 without (%u)", a->win_h);
+        CHECK(n->scr->text.attr[31][40] == 0x21u, "beside it ($%02X)", n->scr->text.attr[31][40]);
+    }
 
     /* Defining the window again drops its overlay, and what that had saved. */
     os9_win_t *w1 = os9_win_get(&wm, 1u);

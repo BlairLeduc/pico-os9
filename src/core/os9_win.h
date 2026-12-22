@@ -41,6 +41,7 @@ typedef struct {
     uint8_t       ov_x, ov_y;
     uint8_t       win_x, win_y, win_w, win_h;
     uint8_t       cw_x, cw_y, cw_w, cw_h;
+    bool          win_cut, cw_cut;
     uint8_t       arg_x, arg_y;
     uint16_t      cx;                 /* column (text) or pixel (gfx)  */
     uint8_t       cy;
@@ -139,6 +140,8 @@ typedef struct {
     uint8_t             cw_y;
     uint8_t             cw_w;
     uint8_t             cw_h;
+    bool                win_cut;      /* the status bar has its last row     */
+    bool                cw_cut;       /* and the working area's              */
     uint8_t             arg_x;        /* its start as DWSet, OWSet or CWArea */
     uint8_t             arg_y;        /* was given it (Wt.CPX), for SS.ScInf */
     uint16_t            gfx_px;       /* gfx text cursor X (pixels, rel)     */

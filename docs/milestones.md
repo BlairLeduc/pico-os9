@@ -12,13 +12,19 @@ With an overlay open in a text window, turning the status bar off (`F4`) left th
 bottom row in the overlay's background colour, across the whole screen. The row is
 the window's: it is blank now in the window's colours, and the overlay keeps its own.
 
-- **Tests.** `test_os9_win` opens an overlay of other colours, turns the bar on and
-  off, and checks the row and the overlay's colours. It fails without the fix, and
-  with the overlay's colours left on the window.
-- **On the PicoCalc.** With an overlay open, `F4` on and off gives the bottom row back blank.
-- **Still open.** An overlay that reaches the bottom row does not get its part of it back:
-  the row is in the window's colours there too, and the overlay's working area stays a row
-  short until it is closed. Seen on the host.
+An overlay that reaches the bottom row has its part of it in its own colours, and its
+window and working area are as many rows as before the bar.
+
+- **What gets the row.** What the bar cut, and a device window that has all the rows. An
+  overlay opened under the bar stays as it was opened, as what `OWEnd` puts back has no
+  such row, and so does a working area set under it with `CWArea`. A one-row overlay on
+  the bottom row still moves up for the bar, and stays there.
+- **Shared screens.** Each window blanks its own part of the row. The last used to blank it all.
+- **Tests.** `test_os9_win` turns the bar on and off with overlays that stop short of the
+  bottom, reach it, lie on one another, have no save switch, or were opened under the
+  bar, and with two windows on a screen. Eleven planted bugs each failed it.
+- **On the PicoCalc.** With an overlay that stops short of the bottom, `F4` on and off gives
+  the bottom row back blank. Those that reach it are not yet checked there.
 
 ## Overlays as deep as CoWin's window tables go
 
