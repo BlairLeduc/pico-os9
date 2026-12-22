@@ -641,6 +641,22 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
     return OS9_E_OK;
 }
 
+/* Take a VDG device's graphics screens from it, for the caller to release. */
+static void vdg_take_graphics_locked(os9_win_t *w, uint16_t blk[OS9_VDG_GFX_BUFS]) {
+    w->vdg.gfx.pix  = NULL;
+    w->vdg_view.pix = NULL;
+    for (unsigned i = 0; i < OS9_VDG_GFX_BUFS; i++) {
+        blk[i]            = w->is_vdg ? w->vdg_gfx_blk[i] : OS9_DAT_FREE;
+        w->vdg_gfx_blk[i] = OS9_DAT_FREE;
+    }
+}
+
+static void vdg_release(os9_win_mgr_t *mgr, const uint16_t blk[OS9_VDG_GFX_BUFS]) {
+    for (unsigned i = 0; i < OS9_VDG_GFX_BUFS; i++) {
+        if (blk[i] != OS9_DAT_FREE) os9_mem_release(mgr->mem, blk[i]);
+    }
+}
+
 /* A VDG screen, in a block of its own that SS.AlfaS can map. To the rest of the manager
  * it is a text window of 32x16; with no memory it stays undefined, and is tried again. */
 static void define_vdg(os9_win_t *w) {
@@ -649,6 +665,7 @@ static void define_vdg(os9_win_t *w) {
     if (blk == OS9_DAT_FREE) return;
     mgr_lock(w->mgr);
     w->vdg_blk = blk;
+    for (unsigned i = 0; i < OS9_VDG_GFX_BUFS; i++) w->vdg_gfx_blk[i] = OS9_DAT_FREE;
     os9_vdg_init(&w->vdg, os9_mem_ptr(mem, blk),
                  (w->scf.default_opts[OS9_SCF_PAR] & OS9_PAR_LOWER) != 0u);
     (void)define_window_locked(w, OS9_STY_TXT_40, NULL, 0u, 0u, OS9_VDG_COLS, OS9_VDG_ROWS,
@@ -1318,6 +1335,8 @@ static uint8_t exec_dwend(os9_win_t *w) {
     }
     leave_screen(w);
     const uint16_t vdg_blk = w->is_vdg ? w->vdg_blk : OS9_DAT_FREE;
+    uint16_t       gfx_blk[OS9_VDG_GFX_BUFS];
+    vdg_take_graphics_locked(w, gfx_blk);
     w->is_vdg      = false;
     w->vdg.scr     = NULL;
     w->defined     = false;
@@ -1341,6 +1360,7 @@ static uint8_t exec_dwend(os9_win_t *w) {
     w->mgr->status_dirty = true;
     mgr_unlock(w->mgr);
     if (vdg_blk != OS9_DAT_FREE) os9_mem_release(w->mgr->mem, vdg_blk);
+    vdg_release(w->mgr, gfx_blk);
     /* The screen goes on being displayed while there are windows on it. */
     for (uint8_t i = 0u; i < OS9_MAX_WINDOWS && !w->defined; i++) {
         if (w->win_id == w->mgr->active_win && w->mgr->wins[i].defined &&
@@ -1703,6 +1723,45 @@ static int esc_1b_arg_count(uint8_t cmd) {
     }
 }
 
+/* Display a VDG device's graphics screen, or with no view its text. */
+static void vdg_show_locked(os9_win_t *w, const os9_vdgfx_view_t *view) {
+    w->ascrn_active = 0u;
+    if (view != NULL) {
+        w->vdg_view     = *view;
+        w->vdg_view_blk = w->vdg_gfx_blk[w->vdg_gfx_at];
+    } else {
+        w->vdg_view.pix = NULL;
+    }
+    if (on_show(w)) {
+        w->mgr->panel_dirty  = true;
+        w->mgr->status_dirty = true;
+    }
+}
+
+/* $0F, and $11 which is the same in the mode it has. */
+static uint8_t vdg_graphics(os9_win_t *w, uint8_t mode, uint8_t colour) {
+    os9_vdgfx_t *g = &w->vdg.gfx;
+    uint16_t     blk = OS9_DAT_FREE;
+    if (g->pix == NULL) {
+        blk = os9_mem_alloc(w->mgr->mem, OS9_BLK_VID_RAM, true);
+        if (blk == OS9_DAT_FREE) return OS9_E_NORAM;
+    }
+    mgr_lock(w->mgr);
+    if (blk != OS9_DAT_FREE) {
+        memset(g, 0, sizeof(*g));
+        g->pix            = os9_mem_ptr(w->mgr->mem, blk);
+        w->vdg_gfx_blk[0] = blk;
+        w->vdg_gfx_at     = 0u;
+    }
+    const uint8_t err = os9_vdgfx_mode(g, mode, colour);
+    if (err == OS9_E_OK) {
+        const os9_vdgfx_view_t view = os9_vdgfx_view(g);
+        vdg_show_locked(w, &view);
+    }
+    mgr_unlock(w->mgr);
+    return err;
+}
+
 static uint8_t vdg_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
     auto_define_if_needed(w);
     if (!w->defined) return OS9_E_NORAM;
@@ -1714,11 +1773,7 @@ static uint8_t vdg_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
         return OS9_E_OK;
     case OS9_VDG_ALPHA:
         mgr_lock(w->mgr);
-        w->ascrn_active = 0u;
-        if (on_show(w)) {
-            w->mgr->panel_dirty  = true;
-            w->mgr->status_dirty = true;
-        }
+        vdg_show_locked(w, NULL);
         mgr_unlock(w->mgr);
         return OS9_E_OK;
     case OS9_VDG_SELECT:
@@ -1739,7 +1794,21 @@ static uint8_t vdg_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
         return exec_1b_complete(w, proc);
     case OS9_VDG_NO_GRAPHICS:
         return OS9_E_NOTRDY;
-    case OS9_VDG_GRAPHICS: /* the CoCo 2's graphics screens are not here yet */
+    case OS9_VDG_GRAPHICS:
+        return vdg_graphics(w, w->vdg.arg[0], w->vdg.arg[1]);
+    case OS9_VDG_GFX_COLOUR:
+        return vdg_graphics(w, w->vdg.gfx.two ? 0u : 1u, w->vdg.arg[0]);
+    case OS9_VDG_GFX_END: {
+        uint16_t blk[OS9_VDG_GFX_BUFS];
+        mgr_lock(w->mgr);
+        vdg_take_graphics_locked(w, blk);
+        vdg_show_locked(w, NULL);
+        mgr_unlock(w->mgr);
+        vdg_release(w->mgr, blk);
+        return OS9_E_OK;
+    }
+    case OS9_VDG_GFX_FULL:
+        return OS9_E_WRITE;
     default:
         return OS9_E_UNKSVC;
     }
@@ -1956,18 +2025,75 @@ static void take_mapped_text(os9_win_mgr_t *mgr) {
 
 /* Map a VDG screen in, held as F$MapBlk holds a block: a program may close the path and
  * go on using it. */
-static uint8_t vdg_alfas(os9_win_t *w, os9_proc_t *proc) {
-    uint16_t at  = 0u;
-    uint8_t  err = ascrn_map_blocks(w->mgr, proc, w->vdg_blk, 1u, &at);
+static uint8_t vdg_map(os9_win_t *w, os9_proc_t *proc, uint16_t blk, uint16_t *at) {
+    uint8_t err = ascrn_map_blocks(w->mgr, proc, blk, 1u, at);
     if (err != OS9_E_OK) return err;
-    const uint8_t bit = (uint8_t)(1u << (at / OS9_BLOCK_SIZE));
+    const uint8_t bit = (uint8_t)(1u << (*at / OS9_BLOCK_SIZE));
     if ((proc->held_slots & bit) == 0u) {
-        (void)os9_mem_hold(w->mgr->mem, w->vdg_blk);
+        (void)os9_mem_hold(w->mgr->mem, blk);
         proc->held_slots |= bit;
     }
+    return OS9_E_OK;
+}
+
+static uint8_t vdg_alfas(os9_win_t *w, os9_proc_t *proc) {
+    uint16_t at  = 0u;
+    uint8_t  err = vdg_map(w, proc, w->vdg_blk, &at);
+    if (err != OS9_E_OK) return err;
     proc->vm.cpu.a = 0u; /* the shift lock's state */
     proc->vm.cpu.x = at;
     proc->vm.cpu.y = (uint16_t)(at + w->vdg.cur);
+    return OS9_E_OK;
+}
+
+/* SS.DStat: the graphics screen drawn on, the pixel at its cursor, and where that is. */
+static uint8_t vdg_dstat(os9_win_t *w, os9_proc_t *proc) {
+    const os9_vdgfx_t *g = &w->vdg.gfx;
+    if (g->pix == NULL) return OS9_E_NOTRDY;
+    uint16_t at  = 0u;
+    uint8_t  err = vdg_map(w, proc, w->vdg_gfx_blk[w->vdg_gfx_at], &at);
+    if (err != OS9_E_OK) return err;
+    proc->vm.cpu.a = os9_vdgfx_at_cursor(g);
+    proc->vm.cpu.x = at;
+    proc->vm.cpu.y = (uint16_t)((g->x << 8) | g->y);
+    return OS9_E_OK;
+}
+
+/* SS.AAGBf: another graphics screen, mapped in, and its number for SS.SLGBf. It is not
+ * cleared for a program, but is here, as new memory is. */
+static uint8_t vdg_add_buffer(os9_win_t *w, os9_proc_t *proc) {
+    if (w->vdg.gfx.pix == NULL) return OS9_E_NOTRDY;
+    unsigned n = 1u;
+    while (n < OS9_VDG_GFX_BUFS && w->vdg_gfx_blk[n] != OS9_DAT_FREE) n++;
+    if (n == OS9_VDG_GFX_BUFS) return OS9_E_BMODE;
+    const uint16_t blk = os9_mem_alloc(w->mgr->mem, OS9_BLK_VID_RAM, true);
+    if (blk == OS9_DAT_FREE) return OS9_E_NORAM;
+    uint16_t at  = 0u;
+    uint8_t  err = vdg_map(w, proc, blk, &at);
+    if (err != OS9_E_OK) {
+        os9_mem_release(w->mgr->mem, blk);
+        return err;
+    }
+    w->vdg_gfx_blk[n] = blk;
+    proc->vm.cpu.x    = at;
+    proc->vm.cpu.y    = (uint16_t)n;
+    return OS9_E_OK;
+}
+
+/* SS.SLGBf: draw on another, and if X is not 0 and graphics are displayed, display it. */
+static uint8_t vdg_select_buffer(os9_win_t *w, const os9_proc_t *proc) {
+    if (w->vdg.gfx.pix == NULL) return OS9_E_NOTRDY;
+    const uint16_t n = proc->vm.cpu.y;
+    if (n >= OS9_VDG_GFX_BUFS || w->vdg_gfx_blk[n] == OS9_DAT_FREE) return OS9_E_ILLARG;
+    mgr_lock(w->mgr);
+    w->vdg_gfx_at  = (uint8_t)n;
+    w->vdg.gfx.pix = os9_mem_ptr(w->mgr->mem, w->vdg_gfx_blk[n]);
+    if (proc->vm.cpu.x != 0u && w->vdg_view.pix != NULL) {
+        w->vdg_view.pix = w->vdg.gfx.pix;
+        w->vdg_view_blk = w->vdg_gfx_blk[n];
+        if (on_show(w)) w->mgr->panel_dirty = true;
+    }
+    mgr_unlock(w->mgr);
     return OS9_E_OK;
 }
 
@@ -1991,7 +2117,7 @@ static uint8_t vdg_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code, bool *as
     case OS9_SS_ALFAS:
         return vdg_alfas(w, proc);
     case OS9_SS_DSTAT:
-        return OS9_E_NOTRDY;
+        return vdg_dstat(w, proc);
     default:
         return OS9_E_UNKSVC;
     }
@@ -3288,8 +3414,9 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
         if (!w->defined) return OS9_E_NORAM;
         switch (code) {
         case OS9_SS_AAGBF:
+            return vdg_add_buffer(w, proc);
         case OS9_SS_SLGBF:
-            return OS9_E_NOTRDY; /* no graphics screen to add to */
+            return vdg_select_buffer(w, proc);
         case OS9_SS_MPGPB:
         case OS9_SS_DFPAL:
         case OS9_SS_WNSET:
@@ -4115,6 +4242,8 @@ static void render_status_bar_line(const os9_win_mgr_t *mgr,
         case OS9_ASCRN_320_16: snprintf(mode_tag, sizeof(mode_tag), "320x192x16"); break;
         default:               snprintf(mode_tag, sizeof(mode_tag), "AScrn"); break;
         }
+    } else if (aw->is_vdg && aw->vdg_view.pix != NULL) {
+        snprintf(mode_tag, sizeof(mode_tag), aw->vdg_view.two ? "256x192x2" : "128x192x4");
     } else switch (aw->sty) {
     case OS9_STY_PC_16C:    snprintf(mode_tag, sizeof(mode_tag), "320x320x16"); break;
     case OS9_STY_PC_256C:   snprintf(mode_tag, sizeof(mode_tag), "320x320x256"); break;
@@ -4256,8 +4385,14 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
         for (unsigned x = 0; x < OS9_PANEL_W; x++) out[x] = bdr;
     } else if (w->is_vdg) {
         const uint16_t y0 = ascrn_y_offset(mgr), x0 = (OS9_PANEL_W - OS9_VDG_W) / 2u;
-        memset(out, 0, OS9_PANEL_W * sizeof(uint16_t)); /* a black border */
-        if (panel_y >= y0 && panel_y < y0 + OS9_VDG_H) {
+        const bool     gfx = w->vdg_view.pix != NULL;
+        const uint16_t edge = gfx ? os9_vdgfx_border(&w->vdg_view, w->scr->ascrn_pal) : 0u;
+        for (unsigned x = 0; x < OS9_PANEL_W; x++) out[x] = edge; /* black round text */
+        if (panel_y < y0 || panel_y >= y0 + OS9_VDG_H) {
+            /* above it or below */
+        } else if (gfx) {
+            os9_vdgfx_line(&w->vdg_view, (uint16_t)(panel_y - y0), w->scr->ascrn_pal, out + x0);
+        } else {
             os9_vdg_line(&w->vdg, (uint16_t)(panel_y - y0), w->scr->ascrn_pal, out + x0);
         }
     } else if (w->is_gfx) {
@@ -4339,16 +4474,26 @@ void os9_win_blink_tick(os9_win_mgr_t *mgr, uint64_t now_us) {
 /* Whether a program has mapped the screen's memory with F$MapBlk, which holds
  * its blocks (nothing else holds a screen's): it then draws without a write
  * call, as Thexder does, and nothing marks what changed. */
-static bool surface_is_mapped(const os9_win_mgr_t *mgr, const os9_gfx_surface_t *s) {
-    if (mgr->mem == NULL || !s->allocated) return false;
-    for (uint16_t j = 0; j < s->num_blks; j++) {
-        uint16_t blk = (uint16_t)(s->first_blk + j);
+static bool is_mapped(const os9_win_mgr_t *mgr, uint16_t first_blk, uint16_t num_blks) {
+    if (mgr->mem == NULL) return false;
+    for (uint16_t j = 0; j < num_blks; j++) {
+        uint16_t blk = (uint16_t)(first_blk + j);
         if (blk < mgr->mem->num_blocks &&
             __atomic_load_n(&mgr->mem->refcnt[blk], __ATOMIC_RELAXED) > 1u) {
             return true;
         }
     }
     return false;
+}
+
+/* That, or it was when it was last asked: what was drawn just before F$ClrBlk let it go
+ * is drawn too, even if no frame saw it held. */
+static bool written_directly(os9_win_mgr_t *mgr, uint16_t first_blk, uint16_t num_blks) {
+    uint32_t epoch = mgr->mem != NULL ? __atomic_load_n(&mgr->mem->vid_epoch, __ATOMIC_ACQUIRE)
+                                      : mgr->vid_epoch_seen;
+    if (epoch == mgr->vid_epoch_seen && !is_mapped(mgr, first_blk, num_blks)) return false;
+    mgr->vid_epoch_seen = epoch;
+    return true;
 }
 
 uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
@@ -4381,6 +4526,18 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
             mask |= (1u << b);
         }
         is_text = false;
+    } else if (w->is_vdg && w->defined && w->vdg_view.pix != NULL) {
+        /* What was drawn, if it was on the screen displayed. */
+        uint32_t drawn = __atomic_exchange_n(&w->vdg.gfx.dirty, 0u, __ATOMIC_ACQUIRE);
+        if (w->vdg.gfx.pix != w->vdg_view.pix) drawn = 0u;
+        if (written_directly(mgr, w->vdg_view_blk, 1u)) drawn = 0xFFFu;
+        const uint16_t y0 = ascrn_y_offset(mgr);
+        for (unsigned b = 0; b < OS9_VDG_H / 16u; b++) {
+            if ((drawn & (1u << b)) != 0u) {
+                mask |= 1u << ((y0 + b * 16u) >> 4);
+                mask |= 1u << ((y0 + b * 16u + 15u) >> 4);
+            }
+        }
     } else if (w->is_vdg && w->defined) {
         /* The driver marks nothing: a program may write here too, so what is there is
          * held against what was drawn. */
@@ -4416,13 +4573,8 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
         }
         /* A screen a program writes to directly is drawn whole each time, as
          * an SS.AScrn screen is, and once more after a hold on one is taken or
-         * let go: what was drawn just before F$ClrBlk let it go is drawn too,
-         * even if no frame saw it held. */
-        uint32_t epoch = mgr->mem != NULL
-                             ? __atomic_load_n(&mgr->mem->vid_epoch, __ATOMIC_ACQUIRE)
-                             : mgr->vid_epoch_seen;
-        if (epoch != mgr->vid_epoch_seen || surface_is_mapped(mgr, &w->gfx)) {
-            mgr->vid_epoch_seen = epoch;
+         * let go. */
+        if (written_directly(mgr, w->gfx.first_blk, w->gfx.allocated ? w->gfx.num_blks : 0u)) {
             mask |= 0x000FFFFFu;
         }
     }

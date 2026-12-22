@@ -34,6 +34,7 @@ import struct
 import subprocess
 import sys
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, 'out', 'gfx')
@@ -84,6 +85,7 @@ class Case:
     def __init__(self, name, sty, fore=0, back=1, border=1, rows=24):
         self.name, self.sty, self.ops = name, sty, []
         self.at = None
+        self.alone = False                      # in a boot of its own
         self.w(esc(0x20, sty, 0, 0, COLS[sty], rows, fore, back, border))
         self.w(b'\x1b\x21')                     # Select
         self.w(b'\x05\x20')                     # cursor off
@@ -132,6 +134,15 @@ class Case:
     def vdg(self):
         """A VDG screen's characters and cursor, by SS.AlfaS."""
         self.ops.append((13, b''))
+
+    def vgfx(self):
+        """A VDG device's graphics screen, by SS.DStat: what is on it, its colour and mode,
+        and where its cursor is."""
+        self.ops.append((14, b''))
+
+    def add_buffer(self):
+        """SS.AAGBf: another graphics screen."""
+        self.ops.append((15, b''))
 
     def shut(self, *slots):
         """End and close these, and go back to the first window."""
@@ -392,6 +403,138 @@ def cases():
     c.w(b'!')
     c.vdg()
     c.shut(1)
+
+    # The CoCo 2's graphics screens, on the same devices. CoVDG maps each into the system
+    # and never lets go, and the system has few places for them: one of these to a boot.
+    def vgfx(name, mode, colour):
+        c = new(name, 2, fore=2, back=0)
+        c.alone = True
+        c.open(1, b'/w6')
+        c.w(bytes([0x0F, mode, colour]))
+        c.vgfx()
+        return c
+
+    def end(c):
+        c.w(b'\x12')
+        c.vgfx()                                  # not there any more
+        c.vdg()
+        c.shut(1)
+
+    def g(code, *a): return bytes([code, *a])
+
+    for name, mode in (('vg256', 0), ('vg128', 1)):
+        c = vgfx(name, mode, 1)
+        c.w(b'text goes on the other screen')
+        c.vdg()
+        c.w(g(0x18, 3, 5), g(0x18, 0, 0), g(0x18, 255, 191), g(0x18, 254, 250), g(0x18, 9, 5))
+        c.vgfx()
+        # Lines: every slope from the middle, to and from each end.
+        for i in range(0, 256, 24):
+            c.w(g(0x15, 128, 96), g(0x16, i, 0), g(0x15, 128, 96), g(0x16, 255 - i, 191))
+        c.vgfx()
+        for i in range(0, 192, 24):
+            c.w(g(0x15, 0, i), g(0x16, 128, 96), g(0x15, 255, i), g(0x16, 128, 96))
+        c.vgfx()
+        for x, y in ((40, 7), (42, 9), (42, 15), (42, 14), (38, 13), (30, 12), (27, 12), (27, 12),
+                     (28, 13), (31, 14), (10, 14), (3, 220)):
+            c.w(g(0x16, x, y))
+            c.vgfx()
+        # In each colour, and taken off again: the erasing codes are for one shape.
+        for n in range(4):
+            c.w(g(0x11, n), g(0x15, 60 + 40 * n, 60), g(0x1A, 30), g(0x16, 20, 180))
+            c.vgfx()
+        c.w(g(0x15, 100, 60), g(0x1C, 30), g(0x1A, 20), g(0x17, 20, 180), g(0x16, 40, 180),
+            g(0x19, 40, 180), g(0x18, 60, 180))
+        c.vgfx()
+        end(c)
+
+        c = vgfx(name + '-circles', mode, 3)
+        for r in (0, 1, 2, 3, 4, 5, 7, 10, 20, 50, 90, 95, 96, 127, 128, 200, 255):
+            c.w(g(0x13), g(0x15, 128, 96), g(0x1A, r))
+            c.vgfx()
+        c.w(g(0x13))
+        for x, y in ((0, 0), (255, 191), (255, 0), (3, 180), (1, 96)):
+            c.w(g(0x15, x, y), g(0x1A, 40), g(0x1A, 7))
+        c.vgfx()
+        end(c)
+
+        # Fills: round a circle and in it, the corners, a comb, a spiral, and one with more
+        # to come back to than the stack has room for.
+        c = vgfx(name + '-fill', mode, 1)
+        c.w(g(0x15, 128, 96), g(0x1A, 60), g(0x1D))
+        c.vgfx()
+        c.w(g(0x1D))                              # what is that colour already
+        c.vgfx()
+        c.w(g(0x11, 2), g(0x15, 0, 0), g(0x1D))
+        c.vgfx()
+        c.w(g(0x11, 0), g(0x15, 128, 96), g(0x1D), g(0x11, 3), g(0x15, 255, 191), g(0x1D))
+        c.vgfx()
+        c.w(g(0x13), g(0x11, 1))
+        for x in range(10, 240, 8):
+            c.w(g(0x15, x, 20 + x % 24), g(0x16, x, 150 - x % 40))
+        c.w(g(0x15, 0, 10), g(0x1D))
+        c.vgfx()
+        c.w(g(0x13), g(0x15, 20, 20))
+        for i in range(0, 80, 10):
+            c.w(g(0x16, 235 - i, 20 + i), g(0x16, 235 - i, 180 - i), g(0x16, 20 + i, 180 - i),
+                g(0x16, 20 + i, 30 + i))
+        c.w(g(0x11, 3), g(0x15, 128, 100), g(0x1D))
+        c.vgfx()
+        c.w(g(0x13), g(0x11, 1))
+        for y in range(4, 188, 4):
+            for x in range(4, 250, 8):
+                c.w(g(0x18, x + y % 8, y), g(0x18, x + 2 + y % 8, y))
+        c.vgfx()
+        c.w(g(0x15, 0, 0), g(0x1D), b'not in this write')
+        c.vgfx()
+        end(c)
+
+    # Which mode and colour, with a screen there already; and what clears it.
+    c = vgfx('vgmode', 0, 0)
+    c.w(g(0x18, 200, 100))
+    c.vgfx()
+    for mode, colour in ((0, 1), (0, 6), (1, 2), (1, 5), (1, 0x0B), (1, 0xFF), (2, 1), (0, 0), (0xFF, 3)):
+        c.w(g(0x0F, mode, colour), b'text')
+        c.vgfx()
+        c.w(g(0x18, 10 * colour & 0xFF, 50), g(0x16, 200, 20 + 5 * colour & 0x7F))
+        c.vgfx()
+    for mode in (0, 1):
+        c.w(g(0x0F, mode, 1))
+        for n in (0, 1, 2, 3, 6, 0xFF):
+            c.w(g(0x18, 77, 88), g(0x10, n))
+            c.vgfx()
+        c.w(g(0x18, 77, 88), g(0x14))
+        c.vgfx()
+        c.w(g(0x18, 77, 88), g(0x13))
+        c.vgfx()
+    c.w(g(0x0E), b'\x1e\x1f1more text')          # the text screen is as it was
+    c.vdg()
+    c.w(g(0x18, 5, 5))                            # and the other is still drawn on
+    c.vgfx()
+    for code in (0x25, 0x26):
+        c.getstat(code)
+    c.w(g(0x0F, 0, 2), g(0x15, 200, 100), g(0x0F, 1, 2))  # a cursor off this mode's edge
+    c.vgfx()
+    c.w(g(0x16, 20, 90))
+    c.vgfx()
+    end(c)
+
+    # Up to two more of them, and which is drawn on.
+    c = vgfx('vgbuf', 1, 1)
+    c.setstat(0x81, 0, 1)                         # not there yet
+    c.setstat(0x81, 0, 3)
+    c.setstat(0x81, 0, 0x100)
+    for i in range(3):
+        c.add_buffer()                            # the third is one too many
+    for x, n in ((1, 1), (0, 2), (1, 0), (0, 1), (1, 2), (0, 0)):
+        c.setstat(0x81, x, n)
+        c.w(g(0x13), g(0x18, 50 + 10 * n, 60))
+        c.vgfx()
+    for n in (2, 1, 0):
+        c.setstat(0x81, 0, n)
+        c.vgfx()
+    c.setstat(0x81, 0, 1)
+    end(c)
 
     # Text windows.
     for n, sty in (('40', 1), ('80', 2)):
@@ -1181,16 +1324,17 @@ def packbits(d):
     return bytes(out)
 
 
-def run(cpu, todo):
+def run(cpu, todo, work):
+    os.makedirs(work, exist_ok=True)
     lwasm = shutil.which('lwasm') or os.path.join(ROOT, 'out/lwtools/bin/lwasm')
-    prog = os.path.join(WORK, 'gfx_replay')
+    prog = os.path.join(work, 'gfx_replay')
     subprocess.run([lwasm, '--6809', '--format=os9', '-o', prog,
                     os.path.join(ROOT, 'tools', 'gfx_replay.asm')], check=True)
     script = struct.pack('>BH', 5, 4) + b'\x00/w\r' + struct.pack('>BHB', 7, 1, 0)
     for c in todo:
         for op, pl in c.ops:
             script += struct.pack('>BH', op, len(pl)) + pl
-    d0, d1 = os.path.join(WORK, 'boot.dsk'), os.path.join(WORK, 'data.dsk')
+    d0, d1 = os.path.join(work, 'boot.dsk'), os.path.join(work, 'data.dsk')
     open(d0, 'wb').write(boot_disk(cpu))
     open(d1, 'wb').write(make_disk([('gfx_replay', 0x3F, open(prog, 'rb').read()),
                                      # the larger of two, with the CoCo 2's graphics
@@ -1222,24 +1366,27 @@ def main():
     if bad:
         sys.exit('record-gfx.py: no such case: ' + ' '.join(sorted(bad)))
     todo = [c for c in todo if not args or c.name in args]
-    os.makedirs(WORK, exist_ok=True)
     os.makedirs(dest, exist_ok=True)
     # The log shares a 360 KB disk with the script: a boot for each 250 KB.
-    batch, size = [], 0
+    batches, batch, size = [], [], 0
     for c in todo + [None]:
-        n = sum(be(pl) for op, pl in c.ops if op == 4) if c else 0
-        if batch and (c is None or size + n > 250000):
-            save(run(cpu, batch), batch, dest)
+        n = sum(be(pl) if op == 4 else 6144 for op, pl in c.ops if op in (4, 14)) if c else 0
+        if batch and (c is None or size + n > 250000 or c.alone or batch[-1].alone):
+            batches.append(batch)
             batch, size = [], 0
         batch.append(c)
         size += n
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        logs = [pool.submit(run, cpu, b, os.path.join(WORK, str(i))) for i, b in enumerate(batches)]
+        for b, log in zip(batches, logs):
+            save(log.result(), b, dest)
 
 
 def save(log, batch, dest):
     """Cut one boot's log into the cases' recordings."""
     pos = 8                                     # the first open
     for c in batch:
-        out = b'PGFX' + bytes([c.sty])
+        out, last = b'PGFX' + bytes([c.sty]), bytes(6144)
         for op, pl in c.ops:
             if op in (3, 7, 8):
                 if op != 8:
@@ -1247,7 +1394,7 @@ def save(log, batch, dest):
                 continue
             res = log[pos:pos + 8]
             kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O', 9: b'S', 10: b'F',
-                    11: b'S', 12: b'P', 13: b'V'}[op]
+                    11: b'S', 12: b'P', 13: b'V', 14: b'G', 15: b'A'}[op]
             if len(res) < 8 or res[:1] != kind:
                 sys.exit('record-gfx.py: the log stops in %s: %r' % (c.name, res))
             pos += 8
@@ -1257,12 +1404,17 @@ def save(log, batch, dest):
             if op == 11:                        # A, X, Y, and U from the entry after
                 out += res[2:3] + res[4:8] + log[pos + 2:pos + 4]
                 pos += 8
-            if op == 13:                        # A, the cursor's offset, the screen
+            if op == 15:                        # the buffer's number
+                out += res[3:4]
+            if op in (13, 14):                        # A, the cursor's offset, the screen
                 out += res[2:3] + res[4:6]
-            if op == 4 or (op == 13 and res[1] == 0):
-                size = be(pl) if op == 4 else 512
-                packed = packbits(log[pos:pos + size])
+            if op == 4 or (op in (13, 14) and res[1] == 0):
+                size = be(pl) if op == 4 else 512 if op == 13 else 6144
+                screen = log[pos:pos + size]
                 pos += size
+                if op == 14:                    # what is not as it was the last time
+                    screen, last = bytes(a ^ b for a, b in zip(screen, last)), screen
+                packed = packbits(screen)
                 out += struct.pack('>H', len(packed)) + packed
         open(os.path.join(dest, c.name + '.gfx'), 'wb').write(out)
         print('%-12s %5d bytes' % (c.name, len(out)))

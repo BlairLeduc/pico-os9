@@ -21,7 +21,7 @@ typedef struct {
     uint16_t     gc_x, gc_y;
     struct {
         bool              defined, is_gfx, is_vdg;
-        const uint8_t    *vdg_scr;
+        const uint8_t    *vdg_scr, *vdg_gfx, *vdg_view;
         os9_win_screen_t *scr;
         os9_gfx_surface_t gfx;
         os9_ascrn_t       ascrns[OS9_MAX_ASCRNS];
@@ -53,6 +53,8 @@ static void lock_check_look(lock_seen_t *s) {
         s->win[i].is_gfx  = w->is_gfx;
         s->win[i].is_vdg  = w->is_vdg;
         s->win[i].vdg_scr = w->vdg.scr;
+        s->win[i].vdg_gfx  = w->vdg.gfx.pix;
+        s->win[i].vdg_view = w->vdg_view.pix;
         s->win[i].scr     = w->scr;
         memcpy(&s->win[i].gfx, &w->gfx, sizeof(w->gfx));
         s->win[i].gfx.dirty_bands = 0u;

@@ -99,10 +99,14 @@ static const struct {
     { "vtext", NULL },      { "vctrl", NULL },      { "vcursor", NULL },
     { "vescape", NULL },    { "vcase", NULL },      { "vcase-caps", NULL },
     { "vstat", NULL },
+    { "vg256", NULL },      { "vg256-circles", NULL }, { "vg256-fill", NULL },
+    { "vg128", NULL },      { "vg128-circles", NULL }, { "vg128-fill", NULL },
+    { "vgmode", NULL },     { "vgbuf", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
-       OP_USE = 7, OP_SETSTT = 9, OP_FILL = 10, OP_INFO = 11, OP_POKE = 12, OP_VDG = 13 };
+       OP_USE = 7, OP_SETSTT = 9, OP_FILL = 10, OP_INFO = 11, OP_POKE = 12, OP_VDG = 13,
+       OP_VGFX = 14, OP_VBUF = 15 };
 
 #define SCREEN_MAX (160u * 200u)
 
@@ -269,6 +273,14 @@ static os9_win_t *selected_win(void *ctx, const os9_proc_t *p) {
     return *(os9_win_t **)ctx;
 }
 
+/* F$ClrBlk, of one that a status call mapped. */
+static void clr_blk(os9_kernel_t *k, os9_proc_t *p, uint16_t at) {
+    const unsigned slot = at / OS9_BLOCK_SIZE;
+    if ((p->held_slots & (1u << slot)) != 0u) os9_mem_release(&k->mem, p->vm.dat.block[slot]);
+    p->held_slots &= (uint8_t)~(1u << slot);
+    os9_vm_unmap_slot(&p->vm, slot);
+}
+
 /* Replay one recording. Returns how many things differed, or -1 if the file
  * cannot be read. `say` reports each difference. */
 static int replay(const char *name, bool say) {
@@ -312,6 +324,8 @@ static int replay(const char *name, bool say) {
     wm.selected_ctx  = &selected;
     int        bad   = 0;
     unsigned   dumps = 0u, writes = 0u, stats = 0u;
+    static uint8_t vgfx[OS9_VDGFX_BYTES]; /* the last such screen: the next is what differs */
+    memset(vgfx, 0, sizeof(vgfx));
     size_t     i     = 5u;
     while (i + 3u <= len) {
         uint8_t        op = rec[i];
@@ -471,6 +485,50 @@ static int replay(const char *name, bool say) {
                             "A=%u at %u; screen the same up to %zu\n", name, writes,
                             proc.vm.cpu.a, (unsigned)(uint16_t)(proc.vm.cpu.y - at), wa, wc, first);
                 }
+            }
+            break;
+        }
+        case OP_VGFX: { /* SS.DStat: A, Y, and the screen it maps */
+            stats++;
+            err = os9_win_getstt(w, &proc, OS9_SS_DSTAT);
+            unsigned wa = rec[i], wy = be16(&rec[i + 1u]);
+            i += 3u;
+            if (want_err != OS9_E_OK) break;
+            size_t packed = be16(&rec[i]);
+            if (unpack(&rec[i + 2u], packed, want, SCREEN_MAX) != sizeof(vgfx)) {
+                fprintf(stderr, "%s: a bad graphics screen\n", path);
+                return -1;
+            }
+            i += 2u + packed;
+            size_t diff = 0u, first = 0u;
+            if (err != OS9_E_OK) break;
+            uint16_t at = proc.vm.cpu.x;
+            for (uint16_t b = 0; b < sizeof(vgfx); b++) {
+                vgfx[b] ^= want[b];
+                (void)os9_vm_read8(&proc.vm, (uint16_t)(at + b), &got[b]);
+                if (got[b] != vgfx[b] && diff++ == 0u) first = b;
+            }
+            clr_blk(&k, &proc, at);
+            if (diff != 0u || proc.vm.cpu.a != wa || proc.vm.cpu.y != wy) {
+                bad++;
+                if (say) {
+                    fprintf(stderr, "  %s: after write %u, SS.DStat gave A=%u Y=%04X, NitrOS-9 A=%u "
+                            "Y=%04X; %zu bytes differ, the first %zu ($%02X, NitrOS-9 $%02X)\n",
+                            name, writes, proc.vm.cpu.a, proc.vm.cpu.y, wa, wy, diff, first,
+                            got[first], vgfx[first]);
+                }
+            }
+            break;
+        }
+        case OP_VBUF: { /* SS.AAGBf: Y, the buffer's number */
+            stats++;
+            err = os9_win_setstt(w, &proc, OS9_SS_AAGBF, &k);
+            unsigned wn = rec[i++];
+            if (err != OS9_E_OK || want_err != OS9_E_OK) break;
+            clr_blk(&k, &proc, proc.vm.cpu.x);
+            if (proc.vm.cpu.y != wn) {
+                bad++;
+                if (say) fprintf(stderr, "  %s: buffer %u, NitrOS-9 %u\n", name, proc.vm.cpu.y, wn);
             }
             break;
         }

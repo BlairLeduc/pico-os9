@@ -2,7 +2,8 @@
  * that is no window (covdg.asm; design.md §6.1, §8 row 33).
  *
  * The screen is 512 bytes of the 6847's codes, the cursor one of them: a program maps
- * them with SS.AlfaS and writes there itself. This is the screen alone; what it is in,
+ * them with SS.AlfaS and writes there itself. The codes $10 to $1D draw on another screen,
+ * of graphics, once $0F has made it (os9_vdg_gfx.h). This is the screens alone; what it is in,
  * and what a code does outside it, is os9_win.c's.
  */
 #ifndef PICO_OS9_VDG_H
@@ -10,6 +11,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "os9_vdg_gfx.h"
 
 #define OS9_VDG_COLS  32u
 #define OS9_VDG_ROWS  16u
@@ -26,6 +29,7 @@ typedef struct {
     uint8_t  colour;            /* its code, 0 for none (VD.CColr)  */
     uint8_t  cmd, need, got;    /* a code that waits for parameters */
     uint8_t  arg[2];
+    os9_vdgfx_t gfx;            /* gfx.pix is NULL until $0F        */
 } os9_vdg_t;
 
 /* What a byte asks for that is not on the screen. */
@@ -37,7 +41,10 @@ typedef enum {
     OS9_VDG_DEF_PALETTE,        /* $1B $30                               */
     OS9_VDG_PALETTE,            /* $1B $31, its two in arg[]             */
     OS9_VDG_NO_GRAPHICS,        /* $10-$1D, with no graphics screen      */
-    OS9_VDG_GRAPHICS            /* $0F, its two in arg[]                 */
+    OS9_VDG_GRAPHICS,           /* $0F, its two in arg[]                 */
+    OS9_VDG_GFX_COLOUR,         /* $11, its one in arg[]                 */
+    OS9_VDG_GFX_END,            /* $12                                   */
+    OS9_VDG_GFX_FULL            /* $1D had more to do than it could keep */
 } os9_vdg_act_t;
 
 extern const uint8_t os9_vdg_pal[16];

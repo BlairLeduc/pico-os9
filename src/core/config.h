@@ -51,6 +51,7 @@
                                       /* another (cowin.asm L07B0)             */
 #define OS9_MAX_OVERLAYS      (OS9_WIN_TABLES - 1u) /* all windows' together */
 #define OS9_MAX_ASCRNS        3u      /* SS.AScrn direct screens per window   */
+#define OS9_VDG_GFX_BUFS      3u      /* $0F's screen and SS.AAGBf's two       */
 #define OS9_MAX_GP_BUFS       512u    /* system Get/Put buffers (os9_mem)     */
 #define OS9_GP_GRAIN          32u     /* small buffers share blocks in these  */
 #define OS9_FFILL_STACK       141u    /* spans a fill may owe (GrfDrv's stack) */

@@ -4,6 +4,33 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The CoCo 2's graphics, on a VDG screen
+
+2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+`$0F` gives a VDG device (the entry below) a graphics screen, 256 by 192 in 2 colours or
+128 by 192 in 4, and `$10` to `$1D` draw on it: points, lines, circles and fills, as BASIC09's
+`GFX` has them. `SS.AAGBf` adds two more to draw on out of sight. That is all of CoVDG
+(`design.md` §6.1, §8 #34).
+
+- **Checked against NitrOS-9.** Eight cases recorded from the release's CoVDG in XRoar, each
+  comparing all 6144 bytes of the screen after every few codes: lines of every slope,
+  circles from radius 0 to 255, fills that run out of stack, every mode and colour, and the
+  buffers. All eight are the same. The colours are from XRoar's source.
+- **A fill could have hung the system.** A bad mode leaves stripes for a colour, and a fill
+  in those never ends, by CoVDG's steps. Here it does nothing.
+- **Recording** runs up to four XRoars at a time, as CoVDG has room for one graphics screen
+  to a boot: the eight take 16 s.
+- **Tests.** `test_os9_win` has the picture in each mode, what is redrawn, the memory's life,
+  and NitrOS-9's BASIC09 drawing with `GFX`. All 40 planted bugs fail; two were missed at first.
+- **On the PicoCalc.** The owner drew with `display` on `/w6`: a filled green circle on black
+  at 256 by 192, and a yellow one on red at 128 by 192, which `$11` made cyan on orange in a
+  white border. The status bar said which mode it was, `$0E` was back to the text with what
+  had been typed there, `F4` centred the picture again and left nothing behind, and `F3`
+  came back to it unchanged. `$12` and `ex` closed it. Its boot log was not captured, and
+  `GFX` and the added buffers were not tried there.
+- **Not there:** the colours that a television makes of a 256 wide screen.
+
 ## A VDG screen in a window's place
 
 2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
@@ -32,7 +59,7 @@ the options: there it is `xmode /w6 type=1 pag=10`.
   the green red and `$1B $30` put it back, and `ex` closed it. `type=0` had inverse
   capitals, and `type=80` was a window again. Its boot log was not captured. The colours
   and the font have not been compared with a real CoCo 3's.
-- **Not there:** the CoCo 2's graphics screens. `$0F`, which starts one, is error 208.
+- **Not there** then: the CoCo 2's graphics screens, which are the entry above.
 
 ## The row the status bar gives back, under an overlay
 
@@ -878,8 +905,8 @@ until their entry is taken out.
 14 planted bugs each failed a test. A fifteenth, in a bound that no window
 command can reach, did not.
 
-**Still open:** the CoCo 2 graphics screens of CoVDG (`$0F`-`$1D`, `SS.AAGBf`,
-`SS.SLGBf`). Its text screen is there ("A VDG screen in a window's place").
+**Still open:** nothing. CoVDG's screens were the last ("A VDG screen in a window's place"
+and "The CoCo 2's graphics, on a VDG screen").
 
 **Open when this was written, and closed since**, the first five having been the test's
 known gaps. Each is under the heading named, above:
