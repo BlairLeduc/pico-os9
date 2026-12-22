@@ -673,6 +673,18 @@ static void io_open_or_create(os9_io_t *io, os9_kernel_t *k, os9_proc_t *p,
         dev     = &io->devs[dev_idx];
     }
 
+    /* And /N, to the first free /N1../N4 (scdwv.asm SS.Open). */
+    if (io->dyn_n_alloc != NULL && dev_idx == io->dyn_n_dev_idx && rel[0] == '\0') {
+        int n = io->dyn_n_alloc(io->dyn_n_ctx);
+        if (n < 0) {
+            memset(pd, 0, sizeof(*pd));
+            os9_sys_err(p, OS9_E_MNF);
+            return;
+        }
+        dev_idx = io->dyn_n_first + n;
+        dev     = &io->devs[dev_idx];
+    }
+
     pd->dev_idx = (uint8_t)dev_idx;
     pd->dt_type = dev->dt_type;
     pd->mode    = mode;
@@ -1654,6 +1666,18 @@ static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
     }
 }
 
+/* An SS.SSig whose data came while another signal was pending (os9_io_scf_wake). */
+static void hook_on_signal_taken(os9_kernel_t *k, os9_proc_t *p, void *ctx) {
+    os9_io_t *io = (os9_io_t *)ctx;
+    for (unsigned i = 0; i < OS9_MAX_DEVS; i++) {
+        os9_dev_entry_t *d = &io->devs[i];
+        if (d->in_use && d->dt_type == OS9_DT_SCF && d->fm.scf->ssig_pid == p->pid &&
+            d->fm.scf->rx_count > 0u) {
+            os9_io_scf_wake(io, k, d->fm.scf);
+        }
+    }
+}
+
 static void hook_on_perr(os9_kernel_t *k, os9_proc_t *p,
                          const char *msg, size_t len, void *ctx) {
     os9_io_t *io = (os9_io_t *)ctx;
@@ -1717,6 +1741,7 @@ void os9_io_init(os9_io_t *io) {
     io->dd_dev_idx    = -1;
     io->dd_target_idx = -1;
     io->dyn_w_dev_idx = -1;
+    io->dyn_n_dev_idx = -1;
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
         io->win_dev_idx[i] = -1;
     }
@@ -1742,6 +1767,7 @@ void os9_io_attach_kernel(os9_io_t *io, os9_kernel_t *k) {
     hooks.on_chain_io    = hook_on_chain_io;
     hooks.on_exit_io     = hook_on_exit_io;
     hooks.on_io_cancel   = hook_on_io_cancel;
+    hooks.on_signal_taken = hook_on_signal_taken;
     hooks.on_perr        = hook_on_perr;
     os9_kernel_set_io_hooks(k, &hooks);
 }
@@ -1820,6 +1846,17 @@ bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm) {
     int widx = os9_io_register_scf(io, "w", &wm->wins[0].scf);
     if (widx < 0) return false;
     io->dyn_w_dev_idx = widx;
+    return true;
+}
+
+bool os9_io_register_scf_wildcard(os9_io_t *io, const char *name, int first_dev_idx,
+                                  int (*alloc)(void *ctx), void *ctx) {
+    int idx = os9_io_register_scf(io, name, io->devs[first_dev_idx].fm.scf);
+    if (idx < 0) return false;
+    io->dyn_n_dev_idx = idx;
+    io->dyn_n_first   = first_dev_idx;
+    io->dyn_n_alloc   = alloc;
+    io->dyn_n_ctx     = ctx;
     return true;
 }
 
@@ -2027,15 +2064,38 @@ void os9_io_scf_feed(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev,
     }
 
     if (k != NULL) {
-        if (dev->ssig_pid != 0u && dev->ssig_code != 0u && dev->rx_count > 0u) {
-            uint8_t tpid = dev->ssig_pid;
-            uint8_t tsig = dev->ssig_code;
+        os9_io_scf_wake(io, k, dev);
+    }
+}
+
+void os9_io_scf_wake(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev) {
+    if (dev->ssig_pid != 0u && dev->ssig_code != 0u && dev->rx_count > 0u) {
+        /* With another signal pending it stays armed until that is taken: `telnet`
+         * waits for a key and for the network, and would never hear of this one. */
+        if (os9_kernel_send_signal(k, dev->ssig_pid, dev->ssig_code) != OS9_E_USIGP) {
             dev->ssig_pid  = 0u;
             dev->ssig_code = 0u;
-            (void)os9_kernel_send_signal(k, tpid, tsig);
         }
-        pump_scf_waiters(io, k, dev);
-        os9_io_scf_pump_tx(io, k, dev);
+    }
+    pump_scf_waiters(io, k, dev);
+    os9_io_scf_pump_tx(io, k, dev);
+}
+
+void os9_io_scf_hangup(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev) {
+    os9_scf_push_hangup(dev);
+    for (unsigned i = 0; i < OS9_MAX_PROCS; i++) {
+        os9_proc_t *p = &k->procs[i];
+        if (p->state == OS9_PROC_FREE || p->state == OS9_PROC_ZOMBIE ||
+            (p->p_state_flags & OS9_PS_CONDEM) != 0u) {
+            continue;
+        }
+        for (unsigned j = 0; j < OS9_PROC_PATHS; j++) {
+            const os9_path_t *pd = get_sys_path(io, p->paths[j]);
+            if (pd == NULL || pd->dt_type != OS9_DT_SCF || pd->u.scf.dev != dev) continue;
+            p->pending_sig = 0u;
+            (void)os9_kernel_send_signal(k, p->pid, OS9_S_HUP);
+            break;
+        }
     }
 }
 

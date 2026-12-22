@@ -4,6 +4,25 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M11, step 2: `/N` and `tcp connect`
+
+2026-12-22, on the host. **Not yet run on the PicoCalc.**
+
+NitrOS-9 3.3.0's own `telnet` opens `/N`, connects, and holds a session (`design.md` §7 M11,
+§8 #37).
+
+- **`test_os9_net`** runs it from the DriveWire disk on both CPUs, over a network of the
+  test's own: a session with option bytes, 60,000 bytes at once with 200 keys typed into
+  them, three bytes at a time, Ctrl+Y and `q`; a host that closes with 700 bytes unread, and
+  one that closes at once; refused, unknown, unanswered and no network. All 26 planted bugs
+  fail.
+- **Two faults it found.** `telnet` waits for a key and for the network with `SS.SSig`, and a
+  signal for one that came while the other's was pending was lost, and `telnet` stopped: 50
+  of the 200 keys arrived. Such a request now stays armed until the pending signal is
+  taken, on every device. And `telnet`'s second carriage return after the command
+  reached the host.
+- **Memory:** 10,320 B of SRAM more than step 1, with 50,224 B free in `dev-w`.
+
 ## M11, step 1: the radio alone
 
 2026-12-22, on the PicoCalc (Plus 2 W) and the host.

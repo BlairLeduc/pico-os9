@@ -32,10 +32,13 @@ void net_describe(char *out, size_t cap) {
 #if PICO_OS9_WIFI
 
 #include "hardware/clocks.h"
+#include "hardware/sync.h"
 #include "hardware/timer.h"
 #include "pico/async_context_poll.h"
 #include "pico/cyw43_arch.h"
 #include "pico/cyw43_driver.h"
+#include "lwip/dns.h"
+#include "lwip/tcp.h"
 
 #include "log.h"
 #include "os9_wifi.h"
@@ -79,8 +82,6 @@ static void ctx_wait_for_work_until(async_context_t *self, absolute_time_t until
  * Port 9 discards what it is sent, and port 19 sends as fast as it can. */
 
 #if PICO_OS9_NET_TEST
-#include "lwip/tcp.h"
-
 static uint8_t s_junk[TCP_MSS];
 
 static void test_send(struct tcp_pcb *pcb) {
@@ -135,6 +136,280 @@ static void test_listen(void) {
     log_core1("net: TEST BUILD: port 9 discards, port 19 sends\n");
 }
 #endif
+
+/* ---- /N's channels ------------------------------------------------------
+ *
+ * Core 0 asks with `want`, and Core 1 answers with `state`: a connection is begun only
+ * where both are at rest. The rings have one writer and one reader each. */
+
+#define RX_RING        2048u
+#define TX_RING        1024u
+_Static_assert(RX_RING == TCP_WND, "what the window lets in must fit");
+_Static_assert((RX_RING & (RX_RING - 1u)) == 0u && (TX_RING & (TX_RING - 1u)) == 0u,
+               "rings are powers of 2");
+
+#define CONNECT_US     20000000u /* the name and the connection */
+#define LINGER_US      5000000u  /* after a close, for what was written before it */
+#define KEEP_IDLE_MS   60000u    /* then a silent host is asked, and in 2 minutes is gone */
+#define KEEP_INTVL_MS  10000u
+#define KEEP_CNT       6u
+
+typedef struct {
+    volatile uint32_t want;     /* Core 0's */
+    volatile uint32_t state;    /* Core 1's: os9_net_status_t */
+    char              host[OS9_NET_HOST_MAX + 1u];
+    uint16_t          port;
+    volatile uint32_t rx_head, rx_tail, tx_head, tx_tail;
+    uint8_t           rx[RX_RING];
+    uint8_t           tx[TX_RING];
+    /* Core 1 alone. */
+    struct tcp_pcb   *pcb;
+    uint32_t          rx_acked; /* the window is open again up to here */
+    uint32_t          turn;     /* a name looked up for an earlier connect is not this one's */
+    uint64_t          deadline;
+    bool              closing;
+} net_chan_t;
+
+static net_chan_t s_chan[OS9_NET_CHANS];
+static bool       s_awake; /* the radio's power saving is off */
+
+/* Core 0. */
+
+static void ch_connect(void *ctx, unsigned ch, const char *host, uint16_t port) {
+    net_chan_t *c = &s_chan[ch];
+    (void)ctx;
+    snprintf(c->host, sizeof(c->host), "%s", host);
+    c->port    = port;
+    c->rx_head = c->rx_tail = c->tx_head = c->tx_tail = 0u;
+    __dmb();
+    c->want = 1u;
+}
+
+static os9_net_status_t ch_status(void *ctx, unsigned ch) {
+    net_chan_t *c  = &s_chan[ch];
+    uint32_t    st = c->state;
+    (void)ctx;
+    __dmb();
+    if (st == OS9_NET_IDLE) return c->want != 0u ? OS9_NET_BUSY : OS9_NET_IDLE;
+    return c->want != 0u ? (os9_net_status_t)st : OS9_NET_BUSY;
+}
+
+static size_t ch_room(void *ctx, unsigned ch) {
+    (void)ctx;
+    return TX_RING - (s_chan[ch].tx_head - s_chan[ch].tx_tail);
+}
+
+static void ch_send(void *ctx, unsigned ch, uint8_t b) {
+    net_chan_t *c = &s_chan[ch];
+    (void)ctx;
+    c->tx[c->tx_head & (TX_RING - 1u)] = b;
+    __dmb();
+    c->tx_head = c->tx_head + 1u;
+}
+
+static size_t ch_recv(void *ctx, unsigned ch, uint8_t *buf, size_t cap) {
+    net_chan_t *c = &s_chan[ch];
+    uint32_t    t = c->rx_tail, h = c->rx_head;
+    size_t      n = 0u;
+    (void)ctx;
+    __dmb();
+    while (n < cap && t != h) buf[n++] = c->rx[t++ & (RX_RING - 1u)];
+    __dmb();
+    c->rx_tail = t;
+    return n;
+}
+
+static void ch_close(void *ctx, unsigned ch) {
+    (void)ctx;
+    __dmb();
+    s_chan[ch].want = 0u;
+}
+
+os9_net_ops_t net_ops(void) {
+    return (os9_net_ops_t){ NULL, ch_connect, ch_status, ch_room, ch_send, ch_recv, ch_close };
+}
+
+/* Core 1. */
+
+static void chan_state(net_chan_t *c, os9_net_status_t st) {
+    __dmb(); /* after the bytes that came before it */
+    c->state = (uint32_t)st;
+}
+
+static void chan_drop(net_chan_t *c, bool politely) {
+    struct tcp_pcb *pcb = c->pcb;
+    c->pcb = NULL;
+    c->turn++;
+    if (pcb == NULL) return;
+    tcp_arg(pcb, NULL);
+    tcp_recv(pcb, NULL);
+    tcp_err(pcb, NULL);
+    if (!politely || tcp_close(pcb) != ERR_OK) tcp_abort(pcb);
+}
+
+static err_t chan_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) {
+    net_chan_t *c = arg;
+    (void)err;
+    if (p == NULL) {
+        chan_state(c, OS9_NET_CLOSED); /* it may still be sent to */
+        return ERR_OK;
+    }
+    if (c->want == 0u) {
+        tcp_recved(pcb, p->tot_len);
+        pbuf_free(p);
+        return ERR_OK;
+    }
+    uint32_t h = c->rx_head;
+    if (p->tot_len > RX_RING - (h - c->rx_tail)) return ERR_MEM; /* lwIP keeps it and asks again */
+    for (const struct pbuf *q = p; q != NULL; q = q->next) {
+        const uint8_t *b = q->payload;
+        for (uint32_t i = 0; i < q->len; i++) c->rx[h++ & (RX_RING - 1u)] = b[i];
+    }
+    __dmb();
+    c->rx_head = h;
+    g_net.tcp_rx += p->tot_len;
+    pbuf_free(p);
+    return ERR_OK;
+}
+
+static void chan_err(void *arg, err_t err) {
+    net_chan_t *c = arg;
+    c->pcb = NULL; /* lwIP has freed it */
+    if (c->state != OS9_NET_BUSY) chan_state(c, OS9_NET_CLOSED);
+    else chan_state(c, err == ERR_RST ? OS9_NET_REFUSED : OS9_NET_TIMEOUT);
+}
+
+static err_t chan_connected(void *arg, struct tcp_pcb *pcb, err_t err) {
+    (void)pcb; (void)err;
+    chan_state(arg, OS9_NET_OPEN);
+    return ERR_OK;
+}
+
+static void chan_dial(net_chan_t *c, const ip_addr_t *ip) {
+    struct tcp_pcb *pcb = tcp_new();
+    if (pcb == NULL) {
+        chan_state(c, OS9_NET_NO_NET);
+        return;
+    }
+    c->pcb = pcb;
+    tcp_arg(pcb, c);
+    tcp_recv(pcb, chan_recv);
+    tcp_err(pcb, chan_err);
+    tcp_nagle_disable(pcb); /* a key goes at once */
+    ip_set_option(pcb, SOF_KEEPALIVE);
+    pcb->keep_idle  = KEEP_IDLE_MS;
+    pcb->keep_intvl = KEEP_INTVL_MS;
+    pcb->keep_cnt   = KEEP_CNT;
+    if (tcp_connect(pcb, ip, c->port, chan_connected) != ERR_OK) {
+        chan_drop(c, false);
+        chan_state(c, OS9_NET_NO_NET);
+    }
+}
+
+static void chan_named(const char *name, const ip_addr_t *ip, void *arg) {
+    uint32_t    id = (uint32_t)(uintptr_t)arg;
+    net_chan_t *c  = &s_chan[id % OS9_NET_CHANS];
+    (void)name;
+    if (c->turn != id / OS9_NET_CHANS || c->state != OS9_NET_BUSY || c->pcb != NULL) return;
+    if (ip == NULL) chan_state(c, OS9_NET_NO_HOST);
+    else            chan_dial(c, ip);
+}
+
+static void chan_start(net_chan_t *c, uint64_t now) {
+    ip_addr_t ip;
+    c->rx_acked = 0u;
+    c->closing  = false;
+    c->deadline = now + CONNECT_US;
+    c->turn     = (c->turn + 1u) & 0xFFFFFFu;
+    if (g_net.state != NET_UP) {
+        chan_state(c, OS9_NET_NO_NET);
+        return;
+    }
+    chan_state(c, OS9_NET_BUSY);
+    uint32_t id  = c->turn * OS9_NET_CHANS + (uint32_t)(c - s_chan);
+    err_t    err = dns_gethostbyname(c->host, &ip, chan_named, (void *)(uintptr_t)id);
+    if (err == ERR_OK)               chan_dial(c, &ip);
+    else if (err != ERR_INPROGRESS)  chan_state(c, OS9_NET_NO_HOST);
+}
+
+/* From the ring to lwIP, as much as it takes; true if any. */
+static bool chan_send(net_chan_t *c) {
+    bool     sent = false;
+    uint32_t t = c->tx_tail, h = c->tx_head;
+    __dmb();
+    while (t != h) {
+        uint32_t at = t & (TX_RING - 1u), n = h - t;
+        if (n > TX_RING - at) n = TX_RING - at;
+        if (n > tcp_sndbuf(c->pcb)) n = tcp_sndbuf(c->pcb);
+        if (n == 0u || tcp_write(c->pcb, &c->tx[at], (u16_t)n, TCP_WRITE_FLAG_COPY) != ERR_OK) break;
+        t += n;
+        g_net.tcp_tx += n;
+        sent = true;
+    }
+    if (sent) {
+        __dmb();
+        c->tx_tail = t;
+        (void)tcp_output(c->pcb);
+    }
+    return sent;
+}
+
+static bool chan_poll(net_chan_t *c, uint64_t now) {
+    uint32_t st = c->state;
+    if (st == OS9_NET_IDLE) {
+        if (c->want == 0u) return false;
+        __dmb();
+        chan_start(c, now);
+        return true;
+    }
+    if (g_net.state != NET_UP && (st == OS9_NET_BUSY || st == OS9_NET_OPEN)) {
+        chan_drop(c, false);
+        chan_state(c, st == OS9_NET_OPEN ? OS9_NET_CLOSED : OS9_NET_NO_NET);
+        return true;
+    }
+    if (c->want == 0u) {
+        if (!c->closing) {
+            c->closing  = true;
+            c->deadline = now + LINGER_US;
+        }
+        if (c->pcb != NULL && st != OS9_NET_BUSY) {
+            (void)chan_send(c);
+            if (c->tx_tail != c->tx_head && now < c->deadline) return true;
+        }
+        chan_drop(c, st != OS9_NET_BUSY && c->tx_tail == c->tx_head);
+        chan_state(c, OS9_NET_IDLE);
+        return true;
+    }
+    if (st == OS9_NET_BUSY) {
+        if (now < c->deadline) return false;
+        chan_drop(c, false);
+        chan_state(c, OS9_NET_TIMEOUT);
+        return true;
+    }
+    if (c->pcb == NULL) return false;
+    uint32_t read = c->rx_tail - c->rx_acked;
+    if (read > 0u) {
+        tcp_recved(c->pcb, (u16_t)read);
+        c->rx_acked += read;
+    }
+    return chan_send(c) || read > 0u;
+}
+
+static bool chans_poll(uint64_t now) {
+    bool     worked = false;
+    uint32_t open   = 0u;
+    for (unsigned i = 0; i < OS9_NET_CHANS; i++) {
+        worked |= chan_poll(&s_chan[i], now);
+        if (s_chan[i].state != OS9_NET_IDLE) open++;
+    }
+    g_net.open = open;
+    /* A radio that sleeps between beacons would hold each key's echo up. */
+    if (g_net.state == NET_UP && (open > 0u) != s_awake) {
+        s_awake = open > 0u;
+        (void)cyw43_wifi_pm(&cyw43_state, s_awake ? CYW43_NONE_PM : CYW43_PERFORMANCE_PM);
+    }
+    return worked;
+}
 
 /* ---- Joining ----------------------------------------------------------- */
 
@@ -295,7 +570,7 @@ bool net_core1_poll(void) {
             if (us > g_net.ctl_us) g_net.ctl_us = us;
         }
     }
-    return worked;
+    return chans_poll(now) || worked;
 }
 
 #endif /* PICO_OS9_WIFI */

@@ -766,6 +766,9 @@ static bool deliver_pending_signal(os9_kernel_t *k, os9_proc_t *p) {
         proc_exit(k, p, OS9_E_PRCABT);
         return false;
     }
+    if (k->io.on_signal_taken != NULL) {
+        k->io.on_signal_taken(k, p, k->io.ctx);
+    }
     return true;
 }
 

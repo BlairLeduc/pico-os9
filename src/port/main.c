@@ -110,6 +110,10 @@ static os9_pcf_vol_t s_sd_vol;
 static os9_scf_dev_t s_t1_dev;
 static os9_ssp_t     s_ssp;
 static os9_scf_dev_t s_ssp_dev;
+#if PICO_OS9_WIFI
+static os9_net_t     s_net;
+static bool          s_net_ok;      /* there is a wifi.ini */
+#endif
 static bool          s_ssp_ok;      /* its two ROMs are on the card */
 static os9_keymap_t  s_keymap;
 
@@ -768,6 +772,7 @@ static uint8_t pcalc_unmount_drive(void *ctx, uint8_t drive_idx) {
 static void pump_keyboard(bool deliver_chars);
 static void pump_serial_t1(void);
 static void pump_ssp(void);
+static void pump_net(void);
 
 static uint8_t map_mkdisk_fr(int fr, bool writing) {
     /* Map FatFs FRESULT values (ff.h: FR_NO_PATH=5, FR_INVALID_NAME=6,
@@ -1321,6 +1326,12 @@ static void pump_ssp(void) {
     os9_io_scf_pump_tx(&s_io, &s_kernel, &s_ssp_dev);
 }
 
+static void pump_net(void) {
+#if PICO_OS9_WIFI
+    if (s_net_ok) os9_net_pump(&s_net, &s_io, &s_kernel, (uint32_t)(time_us_64() / 1000u));
+#endif
+}
+
 static uint8_t spawn_shell_with_param(const char *shell_mod_name,
                                       const char *term_dev,
                                       const char *param) {
@@ -1508,6 +1519,12 @@ int main(void) {
         (void)os9_io_register_scf(&s_io, "ssp", &s_ssp_dev);
         sd_blk_set_wait_work(make_speech);
     }
+#if PICO_OS9_WIFI
+    if (g_net.state != NET_OFF) {
+        os9_net_ops_t ops = net_ops();
+        s_net_ok = os9_net_init(&s_net, &ops, &s_io);
+    }
+#endif
 
     /* 5. Mount /h0 (default /dd) and pre-register /d0../d3 for live hot-swap (M8). */
     static const char *const k_dev_names[SD_BLK_MAX_SLOTS] = {
@@ -1746,6 +1763,7 @@ int main(void) {
         pump_keyboard(true);
         pump_serial_t1();
         pump_ssp();
+        pump_net();
 
         /* Exact 60 Hz OS-9 tick (1,000,000 / 60 us). */
         uint64_t now = time_us_64();
@@ -1895,9 +1913,11 @@ int main(void) {
             if (g_net.state != NET_OFF) {
                 char net[64];
                 net_describe(net, sizeof(net));
-                log_printf("hb: net %s joins=%lu poll=%luus ctl=%luus test_rx=%lu test_tx=%lu\n", net,
+                log_printf("hb: net %s joins=%lu poll=%luus ctl=%luus open=%lu rx=%lu tx=%lu test_rx=%lu test_tx=%lu\n", net,
                            (unsigned long)g_net.joins, (unsigned long)g_net.poll_us,
-                           (unsigned long)g_net.ctl_us, (unsigned long)g_net.test_rx,
+                           (unsigned long)g_net.ctl_us, (unsigned long)g_net.open,
+                           (unsigned long)g_net.tcp_rx, (unsigned long)g_net.tcp_tx,
+                           (unsigned long)g_net.test_rx,
                            (unsigned long)g_net.test_tx);
                 g_net.poll_us = 0u;
                 g_net.ctl_us  = 0u;

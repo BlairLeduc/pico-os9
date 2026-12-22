@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "os9_net.h"
+
 typedef enum {
     NET_OFF = 0,   /* no wifi.ini, or this build has no Wi-Fi */
     NET_BAD_INI,   /* wifi.ini is there and says nothing usable */
@@ -33,6 +35,9 @@ typedef struct {
     volatile uint32_t joins;
     volatile uint32_t poll_us;  /* longest net_core1_poll in this heartbeat */
     volatile uint32_t ctl_us;   /* longest that asked the radio to join, or how strong */
+    volatile uint32_t open;     /* /N channels in use */
+    volatile uint32_t tcp_rx;   /* their bytes */
+    volatile uint32_t tcp_tx;
     volatile uint32_t test_rx;  /* PICO_OS9_NET_TEST's bytes */
     volatile uint32_t test_tx;
 } net_status_t;
@@ -42,6 +47,8 @@ extern net_status_t g_net;
 #if PICO_OS9_WIFI
 void net_core1_init(void); /* reads wifi.ini: after the card is mounted */
 bool net_core1_poll(void); /* true if there was something to do */
+
+os9_net_ops_t net_ops(void); /* Core 0's side of /N's channels, for os9_net_init */
 #else
 static inline void net_core1_init(void) {}
 static inline bool net_core1_poll(void) { return false; }

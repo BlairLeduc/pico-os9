@@ -95,7 +95,8 @@
 #define OS9_S_WAKE      1u      /* Wake up sleeping process                */
 #define OS9_S_ABORT     2u      /* Keyboard abort                          */
 #define OS9_S_INTRPT    3u      /* Keyboard interrupt                      */
-#define OS9_S_WINDOW    4u      /* Window change / HUP                     */
+#define OS9_S_WINDOW    4u      /* Window change                           */
+#define OS9_S_HUP       4u      /* Carrier lost: the same number           */
 #define OS9_S_ALARM     5u      /* Process alarm signal                    */
 
 /* ---- Block Map Flags (D.BlkMap, defs/os9.d lines 719-722) ------------- */

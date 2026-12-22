@@ -27,7 +27,8 @@ dl="$root/out/os9-dl"
 disks="\
 fb8e26c8d35be95d16c9ccdbe85424f460f2fdfa nos96809l2v030300coco3.zip nos96809l2v030300coco3_40d_1.dsk
 be62f9049024c91f0a61f3ed187895c8541bb922 nos96309l2v030300coco3.zip nos96309l2v030300coco3_40d_1.dsk
-cb6f355eddf8e1736d4b4af8250da381bab3c630 nos96809l2v030300coco3.zip nos96809l2v030300coco3_80d.dsk"
+cb6f355eddf8e1736d4b4af8250da381bab3c630 nos96809l2v030300coco3.zip nos96809l2v030300coco3_80d.dsk
+278b821137b09c0df72f890f555fd3fe26e21921 nos96809l2v030300coco3.zip nos96809l2v030300coco3_dw.dsk"
 
 sha1() { (shasum "$1" 2>/dev/null || sha1sum "$1") | cut -d' ' -f1; }
 
