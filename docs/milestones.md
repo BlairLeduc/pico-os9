@@ -4,6 +4,29 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## A VDG screen in a window's place
+
+2026-12-21, on the host only: not yet seen on the PicoCalc.
+
+NitrOS-9 has two drivers for its screens, CoWin for windows and CoVDG for the CoCo 2's
+32 by 16 text, and a device's descriptor says which. There was only the first here. Now
+`xmode /w6 par=1 pag=10` and then `shell i=/w6&` is a shell on a VDG screen, which `F3`
+comes to as to any window (`design.md` §6.1, §8 #33).
+
+- **Checked against NitrOS-9.** Seven cases recorded from the release's own CoVDG in
+  XRoar: every character and control code, the cursors, the palette and other escapes,
+  and what GetStat and SetStat answer, each compared with all 512 bytes of the screen and
+  where the cursor is. All seven are the same. XRoar's memory says nothing of the
+  picture: the colours are from its source, and the font is ours.
+- **`par=0`** has inverse capitals for lower case. That is fixed when the device is first
+  opened: `SS.ComSt` is meant to change it, but in this release it does not.
+- **Recording** stops when the last case is written, not after XRoar's time limit: seven
+  cases take 7 s, where any run took 100 s.
+- **Tests.** `test_os9_win` has which devices are one, the memory's life with a program
+  that maps it, the picture, what is redrawn, and NitrOS-9's `xmode` and `shell` on both
+  CPUs. Of 22 planted bugs five were missed at first; with tests added all 22 fail.
+- **Not there:** the CoCo 2's graphics screens. `$0F`, which starts one, is error 208.
+
 ## The row the status bar gives back, under an overlay
 
 2026-12-21, on the host and on the PicoCalc (Plus 2 W, `dev-w`), where the owner found it.
@@ -848,7 +871,8 @@ until their entry is taken out.
 14 planted bugs each failed a test. A fifteenth, in a bound that no window
 command can reach, did not.
 
-**Still open:** CoVDG-style windows are not there.
+**Still open:** the CoCo 2 graphics screens of CoVDG (`$0F`-`$1D`, `SS.AAGBf`,
+`SS.SLGBf`). Its text screen is there ("A VDG screen in a window's place").
 
 **Open when this was written, and closed since**, the first five having been the test's
 known gaps. Each is under the heading named, above:

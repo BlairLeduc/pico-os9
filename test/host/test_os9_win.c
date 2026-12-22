@@ -2687,9 +2687,25 @@ static int test_vdg(void) {
     os9_win_t *o = os9_win_get(&wm, 2u);
     o->scf.default_opts[OS9_SCF_PAR] = OS9_PAR_WINDOW;
     os9_win_on_open(o);
-    CHECK(send_err(o, (const uint8_t *)"\x1b\x20\xff\x00\x00\x0a\x05\x00\x01", 9u) == OS9_E_IWDEF,
+    CHECK(send_err(o, (const uint8_t *)"\x1b\x20\xff\x22\x00\x05\x05\x00\x01", 9u) == OS9_E_IWDEF,
           "a window on a VDG screen");
     os9_win_on_close(o);
+
+    /* It has none of CoWin's window tables: /term's overlays have all but one of them. */
+    unsigned nest = 0u;
+    while (nest < 40u && send_err(t, (const uint8_t *)"\x1b\x22\x01\x00\x00\x02\x02\x00\x01", 9u) ==
+                         OS9_E_OK) nest++;
+    CHECK(nest == OS9_WIN_TABLES - 1u, "%u overlays beside a VDG screen", nest);
+    for (; nest > 0u; nest--) win_send(t, (const uint8_t *)"\x1b\x23", 2u);
+
+    /* The mouse is where it is, on the CoCo's 640 by 192, in no window's own pixels. */
+    os9_win_mouse_move(&wm, (int16_t)(500 - wm.mouse.x), (int16_t)(150 - wm.mouse.y));
+    p.vm.cpu.x = (uint16_t)(at + 0x400u);
+    CHECK(os9_win_getstt(w, &p, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse");
+    const uint8_t *pkt = os9_mem_ptr(&k.mem, w->vdg_blk) + 0x400u;
+    CHECK(pkt[22] == 0u && memcmp(pkt + 24, pkt + 28, 4u) == 0 &&
+          pkt[24] * 256u + pkt[25] == 500u && pkt[27] == 150u, "the mouse is at %u, %u",
+          pkt[28] * 256u + pkt[29], pkt[31]);
 
     /* A screen of a program's own goes over it, and $0E is back to it. */
     p.pid = 3u;
@@ -2711,12 +2727,15 @@ static int test_vdg(void) {
     os9_mem_release(&k.mem, blk);
 
     /* With no memory, an error, and a screen once there is some. */
-    static uint16_t took[64];
+    static uint16_t took[65]; /* and the one that says there are no more */
     unsigned n = 0u;
     while ((took[n] = os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, false)) != OS9_DAT_FREE) n++;
     os9_win_on_open(w);
     CHECK(os9_win_put_byte(w, NULL, 'a') == OS9_E_NORAM &&
           os9_win_getstt(w, &p, OS9_SS_SCSIZ) == OS9_E_NORAM, "made of nothing");
+    os9_win_on_close(w);
+    CHECK(!w->is_vdg, "what was never made is left behind");
+    os9_win_on_open(w);
     os9_mem_release(&k.mem, took[0]);
     CHECK(os9_win_put_byte(w, NULL, 'a') == OS9_E_OK && w->vdg.scr[0] == 0x01u, "not made later");
     os9_win_on_close(w);

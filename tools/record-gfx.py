@@ -335,7 +335,9 @@ def cases():
     c.w(b'\x01\x0ab\x06\x06c\x08\x08d')
     c.vdg()
     for x, y in ((0, 0), (31, 15), (32, 3), (90, 2), (0, 16), (40, 15), (60, 14)):
-        c.w(b'\x01', xy(x, y), b'@')
+        c.w(b'\x01', xy(x, y))
+        c.vdg()                                   # off the screen, there is no cursor
+        c.w(b'@')
         c.vdg()
     c.w(b'\x01', bytes([2, 0x10, 0x22]), b'<', b'\x01', bytes([2, 0x22, 0x10]), b'>')
     c.vdg()
