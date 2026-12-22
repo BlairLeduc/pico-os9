@@ -16,6 +16,9 @@
 *  12 poke: offset (2), bytes          logs P, error: into the screen's memory
 *  13 VDG screen, by SS.AlfaS          logs V, error, A and 0, the cursor's offset;
 *                                      then the screen's 512 bytes, if no error
+*  14 VDG graphics, by SS.DStat        logs G, error, A and 0, the graphics cursor's
+*                                      X and Y; then the screen's 6144 bytes
+*  15 SS.AAGBf                         logs A, error, Y: the buffer's number
 * Op 11's X is from where op 8 noted the screen starts, as that depends on what
 * else is in the block, and so is op 12's offset. B is the block, likewise.
 * Each log entry is 8 bytes.
@@ -32,6 +35,8 @@ F$MapBlk equ    $4F
 F$ClrBlk equ    $50
 SS.ScInf equ    $8F
 SS.AlfaS equ    $1C
+SS.DStat equ    $12
+SS.AAGBf equ    $80
 SS.MpGPB equ    $84
 G.Mouse equ     $103C       VTIO's mouse packet, in system block 0 (cocovtio.d)
 Pt.CBSA equ     8
@@ -90,7 +95,7 @@ nopay   lda     op
         cmpa    #1
         lbeq    dowr
         cmpa    #2
-        beq     dogs
+        lbeq    dogs
         cmpa    #3
         lbeq    domous
         cmpa    #4
@@ -113,6 +118,10 @@ nopay   lda     op
         lbeq    dopoke
         cmpa    #13
         lbeq    dovdg
+        cmpa    #14
+        lbeq    dogfx
+        cmpa    #15
+        lbeq    doagb
 done    lda     outp
         os9     I$Close
         clrb
@@ -400,6 +409,53 @@ vdgerr  stb     log+1,u
         lda     #'V
         lbsr    wlog
         lbra    loop
+
+* CoVDG maps a graphics screen in each time it is asked, so it is let go of here:
+* there may be three of them.
+dogfx   lda     cur
+        ldb     #SS.DStat
+        pshs    u
+        os9     I$GetStt
+        puls    u
+        bcs     gfxerr
+        sta     log+2,u
+        clr     log+3,u
+        stx     mapu,u
+        sty     log+4,u
+        clr     log+1,u
+        lda     #'G
+        lbsr    wlog
+        ldx     mapu,u
+        ldy     #6144
+        lda     outp
+        os9     I$Write
+        lbsr    letgo
+        lbra    loop
+gfxerr  stb     log+1,u
+        lda     #'G
+        lbsr    wlog
+        lbra    loop
+
+doagb   lda     cur
+        ldb     #SS.AAGBf
+        pshs    u
+        os9     I$SetStt
+        puls    u
+        stx     mapu,u
+        sty     log+2,u
+        lbsr    seterr
+        tst     log+1,u
+        bne     agberr
+        bsr     letgo
+agberr  lda     #'A
+        lbsr    wlog
+        lbra    loop
+
+letgo   ldb     #1
+        pshs    u
+        ldu     mapu,u
+        os9     F$ClrBlk
+        puls    u,pc
 
         emod
 eom     equ     *
