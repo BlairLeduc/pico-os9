@@ -150,8 +150,8 @@ _Static_assert((RX_RING & (RX_RING - 1u)) == 0u && (TX_RING & (TX_RING - 1u)) ==
 
 #define CONNECT_US     20000000u /* the name and the connection */
 #define LINGER_US      5000000u  /* after a close, for what was written before it */
-#define KEEP_IDLE_MS   60000u    /* then a silent host is asked, and in 2 minutes is gone */
-#define KEEP_INTVL_MS  10000u
+#define KEEP_IDLE_MS   30000u    /* then a silent host is asked, and in a minute is gone */
+#define KEEP_INTVL_MS  5000u
 #define KEEP_CNT       6u
 
 typedef struct {

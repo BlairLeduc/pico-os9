@@ -913,7 +913,9 @@ verification on the PicoCalc (`EL §14.3`).
 - **A connection's end:** what came before it is read first; 250 ms after the last byte is,
   each process with a path to the channel gets `S$HUP`, and after that a read or a write
   is `E$HangUp`. Sooner, and `telnet` would leave with its last text unshown. Losing the
-  network ends every connection so, and a host silent for 2 minutes is taken for gone.
+  network ends every connection so, and a host that answers nothing for a minute is taken for gone.
+- **The radio does not sleep while a channel is in use:** a ping then takes 15 ms on
+  average and 61 at worst, against 81 and 430 (§8 row 38).
 - **The host's bytes are data, never keys:** a telnet server's `WILL 3` has a `$03` in it.
 - **Core 1 owns the radio and lwIP,** polled from its loop (`pico_cyw43_arch_lwip_poll`),
   with a ring each way for each channel, as `/t1` has. Core 0 never calls lwIP. A
@@ -939,8 +941,7 @@ verification on the PicoCalc (`EL §14.3`).
   1. **The radio alone** (done, 2026-12-22; §8 row 38): join the network, and measure the join time, SRAM, Core 1's
      stack, and what it does to the LCD, `/sd` and audio at 150 and 300 MHz. If audio
      runs late or the panel stutters, stop here and think again.
-  2. **`/N` and `tcp connect`** (built and tested on the host, 2026-12-22; not yet on the
-     PicoCalc): `telnet` to a BBS.
+  2. **`/N` and `tcp connect`** (done, 2026-12-22): `telnet`.
   3. **`tcp listen`, `join` and `kill`:** `inetd`, with `login` and `httpd` under it.
 - **Gate:** `test_os9_net` runs the real `telnet` and `inetd` on the host against the fake,
   with refused, unknown, dropped and slow connections; on the PicoCalc, a `telnet`
