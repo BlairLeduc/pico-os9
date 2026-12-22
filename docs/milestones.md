@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## The row the status bar gives back, under an overlay
 
-2026-12-21, on the host. Found on the PicoCalc (Plus 2 W, `dev-w`) by the owner.
+2026-12-21, on the host and on the PicoCalc (Plus 2 W, `dev-w`), where the owner found it.
 
 With an overlay open in a text window, turning the status bar off (`F4`) left the
 bottom row in the overlay's background colour, across the whole screen. The row is
@@ -15,6 +15,10 @@ the window's: it is blank now in the window's colours, and the overlay keeps its
 - **Tests.** `test_os9_win` opens an overlay of other colours, turns the bar on and
   off, and checks the row and the overlay's colours. It fails without the fix, and
   with the overlay's colours left on the window.
+- **On the PicoCalc.** With an overlay open, `F4` on and off gives the bottom row back blank.
+- **Still open.** An overlay that reaches the bottom row does not get its part of it back:
+  the row is in the window's colours there too, and the overlay's working area stays a row
+  short until it is closed. Seen on the host.
 
 ## Escape codes there are none of are an error
 
