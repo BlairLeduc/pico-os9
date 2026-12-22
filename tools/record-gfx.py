@@ -115,8 +115,8 @@ class Case:
         self.ops.append((3, struct.pack('>HHBBB', x, y, a, b, (x, y) != self.at)))
         self.at = (x, y)
 
-    def open(self, slot):
-        self.ops.append((5, bytes([slot]) + b'/w\r'))
+    def open(self, slot, path=b'/w'):
+        self.ops.append((5, bytes([slot]) + path + b'\r'))
         self.use(slot)
 
     def use(self, slot):
@@ -125,6 +125,13 @@ class Case:
     def close(self, slot):
         """Close this, and leave its window as it is."""
         self.ops.append((6, bytes([slot])))
+
+    def setstat(self, code, x=0, y=0):
+        self.ops.append((9, bytes([code]) + w16(x, y)))
+
+    def vdg(self):
+        """A VDG screen's characters and cursor, by SS.AlfaS."""
+        self.ops.append((13, b''))
 
     def shut(self, *slots):
         """End and close these, and go back to the first window."""
@@ -292,6 +299,97 @@ def cases():
     c.close(2)
     c.shut(1)
     c.dump()
+
+    # VDG screens, from CoVDG: /w6, which the startup makes one with xmode.
+    def vdg(name):
+        c = new(name, 2, fore=2, back=0)
+        c.open(1, b'/w6')
+        c.vdg()
+        return c
+
+    c = vdg('vtext')
+    c.w(bytes(range(0x20, 0x80)))
+    c.vdg()
+    c.w(b'\r\nBlocks ', bytes(range(0x80, 0x100)))
+    c.vdg()
+    c.w(b'\r\nand a line that is longer than the thirty two there are, so it wraps')
+    c.vdg()
+    c.w(CLS, lines(18, 20))                       # and scrolls
+    c.vdg()
+    c.w(xy(31, 15), b'X')                         # the last place scrolls too
+    c.vdg()
+    c.shut(1)
+
+    c = vdg('vctrl')
+    fill = b''.join(b'%02d the quick brown fox jumps over' % i for i in range(16))[:32 * 15 + 20]
+    for code in (0x01, 0x03, 0x04, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x00):
+        c.w(CLS, fill, xy(7, 5), bytes([code]))
+        c.vdg()
+        c.w(b'*')
+        c.vdg()
+    # At the edges: up and left from home, right and down from the end.
+    c.w(CLS, fill, b'\x01\x08\x09a', xy(31, 15), b'\x06')
+    c.vdg()
+    c.w(b'\x0a')
+    c.vdg()
+    c.w(b'\x01\x0ab\x06\x06c\x08\x08d')
+    c.vdg()
+    for x, y in ((0, 0), (31, 15), (32, 3), (90, 2), (0, 16), (40, 15), (60, 14)):
+        c.w(b'\x01', xy(x, y), b'@')
+        c.vdg()
+    c.w(b'\x01', bytes([2, 0x10, 0x22]), b'<', b'\x01', bytes([2, 0x22, 0x10]), b'>')
+    c.vdg()
+    c.shut(1)
+
+    c = vdg('vcursor')
+    c.w(b'cursors')
+    for n in range(0x1E, 0x30):
+        c.w(bytes([5, n]))
+        c.vdg()
+        c.w(b'x')
+        c.vdg()
+    c.w(b'\x05')                                  # its argument in another write
+    c.w(b' ')
+    c.w(b'off\x02', b'$', b'$', b'on\x05!')
+    c.vdg()
+    c.shut(1)
+
+    # Escape codes: the palette's two, and what a window's are taken for.
+    c = vdg('vescape')
+    for a in ((0x31, 3, 63), (0x31, 15, 64), (0x31, 16, 5), (0x31, 17, 5), (0x31, 200, 200), (0x30,),
+              (0x20, 2, 0, 0, 80, 24, 2, 0, 1), (0x24,), (0x32, 1), (0x40, 0x41, 0x42, 0x43, 0x44)):
+        c.w(CLS, b'before', b'\x1b', bytes(a), b'after')
+        c.vdg()
+    for n in range(0x10, 0x20):
+        if n not in (0x1B, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1C):
+            c.w(CLS, b'no graphics', bytes([n]), b'yet')
+            c.vdg()
+    c.w(b'\x1f\x20inverse?\x1f\x21')
+    c.vdg()
+    c.shut(1)
+
+    # SS.ComSt: lower case as itself or as inverse capitals, by bit 0 of the type.
+    c = vdg('vcase')
+    chars = b'Aa Zz @[]\\^_ `{}|~\x7f 09'
+    for y in (0x0000, 0x0100, 0x0200, 0x0300, 0x8000, 0x8100, 0x0001, 0x0100):
+        c.setstat(0x28, y=y)
+        c.w(CLS, chars)
+        c.vdg()
+        for x in range(0, 25, 1):
+            c.w(xy(x, 0))
+            c.getstat(0x25)
+    c.shut(1)
+
+    # What it answers, and what is a window's only.
+    c = vdg('vstat')
+    c.w(xy(5, 3), b'here')
+    for code in (0x01, 0x06, 0x12, 0x25, 0x26, 0x28, 0x93, 0x96, 0x8B, 0x8F, 0x92, 0x9A):
+        c.getstat(code)
+    for code in (0x80, 0x81, 0x84, 0x8C, 0x8D, 0x8E, 0x8F, 0x97):
+        c.setstat(code)
+    c.w(b'!')
+    c.vdg()
+    c.shut(1)
 
     # Text windows.
     for n, sty in (('40', 1), ('80', 2)):
@@ -1007,16 +1105,16 @@ def make_disk(files):
     return bytes(img)
 
 
-def cowin(cpu):
-    """The release's CoWin, which is on its second disk, not the one that boots."""
+def second_disk(cpu, want, least=0):
+    """A module that is on the release's second disk, not the one that boots."""
     with zipfile.ZipFile(os.path.join(ROOT, 'out', 'os9-dl', 'nos9%dl2v030300coco3.zip' % cpu)) as z:
         img = z.read('nos9%dl2v030300coco3_40d_2.dsk' % cpu)
     for at in range(0, len(img), 256):
         if img[at:at + 2] == b'\x87\xcd':
             name = at + be(img[at + 4:at + 6])
-            if img[name:name + 5] == b'CoWi\xee':
+            if img[name:name + len(want)] == want and be(img[at + 2:at + 4]) >= least:
                 return img[at:at + be(img[at + 2:at + 4])]
-    sys.exit('record-gfx.py: no CoWin on the second disk')
+    sys.exit('record-gfx.py: no %r on the second disk' % want)
 
 
 def swap_cogrf(img, cowin):
@@ -1046,12 +1144,12 @@ def boot_disk(cpu):
     img = bytearray(open(os.path.join(ROOT, 'roms', name), 'rb').read())
     old = read_file(img, 'startup')
     new = (b'merge sys/stdfonts sys/stdptrs sys/stdpats_2 sys/stdpats_4 sys/stdpats_16>/w7\r'
-           b'/d1/gfx_replay\r')
+           b'load /d1/covdg\rxmode /w6 par=1 pag=10\r/d1/gfx_replay\r')
     i = img.find(old[:200])
     if i < 0 or len(old) < len(new) + 1:
         sys.exit('record-gfx.py: no startup to replace on ' + name)
     img[i:i + len(old)] = new + b'*' * (len(old) - len(new) - 1) + b'\r'
-    swap_cogrf(img, cowin(cpu))
+    swap_cogrf(img, second_disk(cpu, b'CoWi\xee'))
     return bytes(img)
 
 
@@ -1092,12 +1190,16 @@ def run(cpu, todo):
             script += struct.pack('>BH', op, len(pl)) + pl
     d0, d1 = os.path.join(WORK, 'boot.dsk'), os.path.join(WORK, 'data.dsk')
     open(d0, 'wb').write(boot_disk(cpu))
-    open(d1, 'wb').write(make_disk([('gfx_replay', 0x3F, open(prog, 'rb').read()), ('in', 0x1B, script)]))
+    open(d1, 'wb').write(make_disk([('gfx_replay', 0x3F, open(prog, 'rb').read()),
+                                     # the larger of two, with the CoCo 2's graphics
+                                     ('covdg', 0x3F, second_disk(cpu, b'CoVD\xc7', 3000)), ('in', 0x1B, script)]))
     roms = os.environ.get('XROAR_ROMS', os.path.expanduser('~/.xroar/roms'))
     subprocess.run(['xroar', '-c', os.devnull, '-machine', 'coco3' if cpu == 6809 else 'coco3h',
                     '-ram', '512', '-ui', 'null', '-ao', 'null', '-no-ratelimit',
                     '-machine-cart', 'rsdos', '-rompath', roms, '-load-fd0', d0, '-load-fd1', d1,
-                    '-type', 'DOS\\r', '-timeout', '3000'],
+                    '-type', 'DOS\\r', '-timeout', '3000',
+                    # gfx_replay writes there when it is done; nothing else does
+                    '-trap', 'write=0xff5f', '-trap-timeout', '2'],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     return read_file(open(d1, 'rb').read(), 'out') or b''
 
@@ -1143,7 +1245,7 @@ def save(log, batch, dest):
                 continue
             res = log[pos:pos + 8]
             kind = {1: b'W', 2: b'S', 4: b'D', 5: b'O', 6: b'O', 9: b'S', 10: b'F',
-                    11: b'S', 12: b'P'}[op]
+                    11: b'S', 12: b'P', 13: b'V'}[op]
             if len(res) < 8 or res[:1] != kind:
                 sys.exit('record-gfx.py: the log stops in %s: %r' % (c.name, res))
             pos += 8
@@ -1153,8 +1255,10 @@ def save(log, batch, dest):
             if op == 11:                        # A, X, Y, and U from the entry after
                 out += res[2:3] + res[4:8] + log[pos + 2:pos + 4]
                 pos += 8
-            if op == 4:
-                size = be(pl)
+            if op == 13:                        # A, the cursor's offset, the screen
+                out += res[2:3] + res[4:6]
+            if op == 4 or (op == 13 and res[1] == 0):
+                size = be(pl) if op == 4 else 512
                 packed = packbits(log[pos:pos + size])
                 pos += size
                 out += struct.pack('>H', len(packed)) + packed

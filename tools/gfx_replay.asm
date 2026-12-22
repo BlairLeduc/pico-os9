@@ -14,6 +14,8 @@
 *  10 fill: group, buffer, bytes       logs F, error: SS.MpGPB, copy, unmap
 *  11 SS.ScInf                         logs S, error, A and 0, X, Y; then U, 0, U
 *  12 poke: offset (2), bytes          logs P, error: into the screen's memory
+*  13 VDG screen, by SS.AlfaS          logs V, error, A and 0, the cursor's offset;
+*                                      then the screen's 512 bytes, if no error
 * Op 11's X is from where op 8 noted the screen starts, as that depends on what
 * else is in the block, and so is op 12's offset. B is the block, likewise.
 * Each log entry is 8 bytes.
@@ -29,6 +31,7 @@ F$Exit  equ     $06
 F$MapBlk equ    $4F
 F$ClrBlk equ    $50
 SS.ScInf equ    $8F
+SS.AlfaS equ    $1C
 SS.MpGPB equ    $84
 G.Mouse equ     $103C       VTIO's mouse packet, in system block 0 (cocovtio.d)
 Pt.CBSA equ     8
@@ -108,9 +111,12 @@ nopay   lda     op
         lbeq    doinfo
         cmpa    #12
         lbeq    dopoke
+        cmpa    #13
+        lbeq    dovdg
 done    lda     outp
         os9     I$Close
         clrb
+        stb     >$FF5F          tells XRoar to stop (record-gfx.py)
 die     os9     F$Exit
 
 * Carry and B from the last call into the log, then A as its kind.
@@ -366,6 +372,32 @@ poke1   pshs    d
         puls    u
 pokerr  lbsr    seterr
         lda     #'P
+        lbsr    wlog
+        lbra    loop
+
+* CoVDG maps the screen in itself, and finds it there the next time.
+dovdg   lda     cur
+        ldb     #SS.AlfaS
+        pshs    u
+        os9     I$GetStt
+        puls    u
+        bcs     vdgerr
+        sta     log+2,u
+        clr     log+3,u
+        stx     mapu,u
+        tfr     y,d
+        subd    mapu,u
+        std     log+4,u
+        clr     log+1,u
+        lda     #'V
+        lbsr    wlog
+        ldx     mapu,u
+        ldy     #512
+        lda     outp
+        os9     I$Write
+        lbra    loop
+vdgerr  stb     log+1,u
+        lda     #'V
         lbsr    wlog
         lbra    loop
 
