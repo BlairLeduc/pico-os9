@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## The CoCo 2's graphics, on a VDG screen
 
-2026-12-22, on the host only: not yet seen on the PicoCalc.
+2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 `$0F` gives a VDG device (the entry below) a graphics screen, 256 by 192 in 2 colours or
 128 by 192 in 4, and `$10` to `$1D` draw on it: points, lines, circles and fills, as BASIC09's
@@ -23,6 +23,12 @@ file keeps the record (`EL §14.3`).
   to a boot: the eight take 16 s.
 - **Tests.** `test_os9_win` has the picture in each mode, what is redrawn, the memory's life,
   and NitrOS-9's BASIC09 drawing with `GFX`. All 40 planted bugs fail; two were missed at first.
+- **On the PicoCalc.** The owner drew with `display` on `/w6`: a filled green circle on black
+  at 256 by 192, and a yellow one on red at 128 by 192, which `$11` made cyan on orange in a
+  white border. The status bar said which mode it was, `$0E` was back to the text with what
+  had been typed there, `F4` centred the picture again and left nothing behind, and `F3`
+  came back to it unchanged. `$12` and `ex` closed it. Its boot log was not captured, and
+  `GFX` and the added buffers were not tried there.
 - **Not there:** the colours that a television makes of a 256 wide screen.
 
 ## A VDG screen in a window's place
