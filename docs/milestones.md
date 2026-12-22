@@ -4,6 +4,30 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## The row the status bar gives back, under an overlay
+
+2026-12-21, on the host and on the PicoCalc (Plus 2 W, `dev-w`), where the owner found it.
+
+With an overlay open in a text window, turning the status bar off (`F4`) left the
+bottom row in the overlay's background colour, across the whole screen. The row is
+the window's: it is blank now in the window's colours, and the overlay keeps its own.
+
+An overlay that reaches the bottom row has its part of it in its own colours, and its
+window and working area are as many rows as before the bar.
+
+- **What gets the row.** What the bar cut, and a device window that has all the rows. An
+  overlay opened under the bar stays as it was opened, as what `OWEnd` puts back has no
+  such row, and so does a working area set under it with `CWArea`. A one-row overlay on
+  the bottom row still moves up for the bar, and stays there.
+- **Shared screens.** Each window blanks its own part of the row. The last used to blank it all.
+- **Tests.** `test_os9_win` turns the bar on and off with overlays that stop short of the
+  bottom, reach it, lie on one another, have no save switch, or were opened under the
+  bar, and with two windows on a screen. Eleven planted bugs each failed it.
+- **On the PicoCalc.** The owner turned the bar on and off with `F4`. A 30 by 32 overlay had
+  its part of the bottom row back in its colour, took text there and scrolled from it, and
+  `OWEnd` left none of its colour. One of 31 rows opened under the bar stayed 31, and left
+  none either. One that stops short of the bottom gave the row back blank.
+
 ## Overlays as deep as CoWin's window tables go
 
 2026-12-21, on the host and on the PicoCalc (Plus 2 W, `dev-w`).

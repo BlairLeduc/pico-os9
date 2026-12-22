@@ -567,6 +567,8 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
     w->cw_y              = cpy;
     w->cw_w              = szx;
     w->cw_h              = szy;
+    w->win_cut           = false;
+    w->cw_cut            = false;
     w->arg_x             = cpx;
     w->arg_y             = cpy;
     w->mv_wtype          = OS9_WT_NBOX;
@@ -660,6 +662,7 @@ static uint8_t apply_cwarea(os9_win_t *w, uint8_t x, uint8_t y, uint8_t ww, uint
     w->cw_y   = y;
     w->cw_w   = ww;
     w->cw_h   = hh;
+    w->cw_cut = false;
     w->arg_x  = (uint8_t)(x - w->win_x);
     w->arg_y  = (uint8_t)(y - w->win_y);
     w->gfx_px = 0u;
@@ -1040,6 +1043,8 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     ov->cw_y         = w->cw_y;
     ov->cw_w         = w->cw_w;
     ov->cw_h         = w->cw_h;
+    ov->win_cut      = w->win_cut;
+    ov->cw_cut       = w->cw_cut;
     ov->arg_x        = w->arg_x;
     ov->arg_y        = w->arg_y;
     ov->cx           = w->is_gfx ? w->gfx_px : (uint16_t)(w->text.cx - w->text.cw_x);
@@ -1111,6 +1116,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     w->win_y        = cpy;
     w->win_w        = szx;
     w->win_h        = szy;
+    w->win_cut      = false;
     w->mv_wtype     = OS9_WT_NBOX;
     w->mv_owner_pid = 0u;
     w->mv_fg        = fcol;
@@ -1181,6 +1187,7 @@ static uint8_t exec_owend(os9_win_t *w) {
     w->win_y        = ov->win_y;
     w->win_w        = ov->win_w;
     w->win_h        = ov->win_h;
+    w->win_cut      = ov->win_cut;
     w->font_grp     = ov->font_grp;
     w->font_buf     = ov->font_buf;
     w->pat_grp      = ov->pat_grp;
@@ -1207,6 +1214,7 @@ static uint8_t exec_owend(os9_win_t *w) {
     w->mv_nmenus    = ov->mv_nmenus;
     memcpy(w->mv_menus, ov->mv_menus, sizeof(w->mv_menus));
     (void)apply_cwarea(w, ov->cw_x, ov->cw_y, ov->cw_w, ov->cw_h);
+    w->cw_cut = ov->cw_cut;
     w->arg_x = ov->arg_x;
     w->arg_y = ov->arg_y;
 
@@ -3470,13 +3478,39 @@ void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled) {
     mgr_unlock(mgr);
 }
 
-static void fit_rows(uint8_t *y, uint8_t *h, uint8_t old, uint8_t rows) {
-    if (*y == 0u && *h == old) {
-        *h = rows;
+/* Rows y to y + h of a native text screen, as the status bar takes its last row or
+ * gives it back. What the bar cut gets its row again, and so does a device window
+ * (`full`) that has all the rows there are. An overlay opened under the bar does
+ * not: what it saved has no such row for OWEnd to put back. */
+static void fit_rows(uint8_t *y, uint8_t *h, bool *cut, uint8_t old, uint8_t rows, bool full) {
+    if (rows > old) {
+        if ((unsigned)*y + *h == old && (*cut || (full && *y == 0u))) *h = (uint8_t)(rows - *y);
+        *cut = false;
         return;
     }
     if (*y >= rows) *y = (uint8_t)(rows - 1u);
-    if ((unsigned)*y + *h > rows) *h = (uint8_t)(rows - *y);
+    *cut = (unsigned)*y + *h > rows;
+    if (*cut) *h = (uint8_t)(rows - *y);
+}
+
+/* Blank a row the bar gave back, for the window and then each overlay on it, in
+ * their own colours. One without its save switch is not cleared as it opens, nor here. */
+static void blank_row(os9_win_t *w, uint8_t row) {
+    for (unsigned i = 0; i <= w->overlay_depth; i++) {
+        /* An overlay's place and colours are in the one above it, or in the window. */
+        const os9_win_overlay_t *up = os9_win_overlay(w, i);
+        uint8_t x  = (up != NULL) ? up->win_x : w->win_x;
+        uint8_t y  = (up != NULL) ? up->win_y : w->win_y;
+        uint8_t ww = (up != NULL) ? up->win_w : w->win_w;
+        uint8_t hh = (up != NULL) ? up->win_h : w->win_h;
+        uint8_t fg = (up != NULL) ? up->fg : w->text.fg;
+        uint8_t bg = (up != NULL) ? up->bg : w->text.bg;
+        if (row < y || row >= (unsigned)y + hh || (i > 0u && !ov_at(w, i - 1u)->saved)) continue;
+        const uint8_t cell[3] = { ' ', (uint8_t)((fg & 0x0Fu) | ((bg & 0x0Fu) << 4)), 0u };
+        for (unsigned c = x; c < (unsigned)x + ww; c++) {
+            os9_cfb_restore_rect(&w->text, (uint8_t)c, row, 1u, 1u, cell);
+        }
+    }
 }
 
 void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
@@ -3493,8 +3527,6 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
             uint8_t new_rows = enabled ? 31u : 32u;
             uint8_t saved_cx = w->text.cx;
             uint8_t saved_cy = w->text.cy;
-            bool full_cw = (w->cw_x == 0u && w->cw_y == 0u &&
-                            w->cw_w == w->full_cols && w->cw_h == w->full_rows);
             /* If shrinking from 32 -> 31 rows while cursor is on row 31, scroll
              * up 1 line so the active prompt stays visible above the status bar. */
             if (new_rows < w->full_rows && saved_cy >= new_rows) {
@@ -3505,31 +3537,32 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
                 saved_cy = (uint8_t)(new_rows - 1u);
             }
             /* One on the last row goes up one, not under the bar. */
-            fit_rows(&w->win_y, &w->win_h, w->full_rows, new_rows);
+            const uint8_t old_rows = w->full_rows;
+            const bool    root     = w->overlay_depth == 0u;
+            fit_rows(&w->win_y, &w->win_h, &w->win_cut, old_rows, new_rows, root);
+            fit_rows(&w->cw_y, &w->cw_h, &w->cw_cut, old_rows, new_rows, root);
             for (unsigned o = 0; o < w->overlay_depth; o++) {
                 os9_win_overlay_t *ov = ov_at(w, o);
-                fit_rows(&ov->win_y, &ov->win_h, w->full_rows, new_rows);
-                fit_rows(&ov->cw_y, &ov->cw_h, w->full_rows, new_rows);
+                fit_rows(&ov->win_y, &ov->win_h, &ov->win_cut, old_rows, new_rows, o == 0u);
+                fit_rows(&ov->cw_y, &ov->cw_h, &ov->cw_cut, old_rows, new_rows, o == 0u);
             }
             w->full_rows = new_rows;
             w->scr->rows = new_rows;
-            os9_cfb_set_geometry(&w->text, w->text.font, w->full_cols, new_rows);
-            if (full_cw) {
-                w->cw_h      = new_rows;
-                w->text.cw_x = 0u;
-                w->text.cw_y = 0u;
-                w->text.cw_w = w->full_cols;
-                w->text.cw_h = new_rows;
-            } else {
-                if (w->cw_y >= new_rows) w->cw_y = (uint8_t)(new_rows - 1u);
-                if ((unsigned)w->cw_y + w->cw_h > new_rows) {
-                    w->cw_h = (uint8_t)(new_rows - w->cw_y);
-                }
-                w->text.cw_x = w->cw_x;
-                w->text.cw_y = w->cw_y;
-                w->text.cw_w = w->cw_w;
-                w->text.cw_h = w->cw_h;
+            /* Outside every window, a row the bar gives back is blank in the device
+             * window's colours, not those of an overlay open on it. */
+            const uint8_t fg = w->text.fg, bg = w->text.bg;
+            const os9_win_overlay_t *first = os9_win_overlay(w, 0u);
+            if (first != NULL) {
+                w->text.fg = (uint8_t)(first->fg & 0x0Fu);
+                w->text.bg = (uint8_t)(first->bg & 0x0Fu);
             }
+            os9_cfb_set_geometry(&w->text, w->text.font, w->full_cols, new_rows);
+            w->text.fg = fg;
+            w->text.bg = bg;
+            w->text.cw_x = w->cw_x;
+            w->text.cw_y = w->cw_y;
+            w->text.cw_w = w->cw_w;
+            w->text.cw_h = w->cw_h;
             if (saved_cx >= (uint8_t)(w->text.cw_x + w->text.cw_w)) {
                 saved_cx = (uint8_t)(w->text.cw_x + w->text.cw_w - 1u);
             }
@@ -3540,6 +3573,11 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
             w->text.cy = saved_cy;
             sync_scf_geometry(w);
         }
+    }
+    /* After all of them, as windows that share a screen share the row. */
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS && !enabled; i++) {
+        os9_win_t *w = &mgr->wins[i];
+        if (w->defined && !w->is_gfx && is_native_text_sty(w->sty)) blank_row(w, 31u);
     }
     mgr->panel_dirty  = true;
     mgr->status_dirty = true;
