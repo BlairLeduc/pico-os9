@@ -14,9 +14,9 @@
 #define OV_PAD_X    8u
 #define OV_PAD_Y    8u
 #define OV_BOX_W    (OV_COLS * 6u + OV_PAD_X * 2u)   /* 268 px */
-#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 196 px */
+#define OV_BOX_H    (OV_ROWS * 10u + OV_PAD_Y * 2u)  /* 216 px */
 #define OV_BOX_X    ((OS9_PANEL_W - OV_BOX_W) / 2u)  /* 26 px  */
-#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 62 px  */
+#define OV_BOX_Y    ((OS9_PANEL_H - OV_BOX_H) / 2u)  /* 52 px  */
 
 /* Main menu item indices. */
 enum {
@@ -27,13 +27,15 @@ enum {
     ITEM_SPEED = 4,
     ITEM_BAR = 5,
     ITEM_VIEW = 6,
-    ITEM_JOY = 7,
-    ITEM_LCD_BKL = 8,
-    ITEM_KBD_BKL = 9,
-    ITEM_SAVE_INI = 10,
-    ITEM_REBOOT = 11,
-    ITEM_CLOSE = 12,
-    ITEM_COUNT = 13,
+    ITEM_ARTIFACTS = 7,
+    ITEM_PHASE = 8,
+    ITEM_JOY = 9,
+    ITEM_LCD_BKL = 10,
+    ITEM_KBD_BKL = 11,
+    ITEM_SAVE_INI = 12,
+    ITEM_REBOOT = 13,
+    ITEM_CLOSE = 14,
+    ITEM_COUNT = 15,
 };
 
 #define PICKER_VISIBLE 10u
@@ -89,6 +91,9 @@ static void refresh_state(os9_overlay_t *ov) {
     }
     if (ov->ops.on_get_view != NULL) {
         ov->subpixel = ov->ops.on_get_view(ov->ops.ctx);
+    }
+    if (ov->ops.on_get_artifacts != NULL) {
+        ov->ops.on_get_artifacts(ov->ops.ctx, &ov->artifacts, &ov->artifact_phase);
     }
 }
 
@@ -185,6 +190,12 @@ static void open_picker(os9_overlay_t *ov, uint8_t drive_idx) {
     publish_snapshot(ov);
 }
 
+static void set_artifacts(os9_overlay_t *ov) {
+    if (ov->ops.on_set_artifacts != NULL) {
+        ov->ops.on_set_artifacts(ov->ops.ctx, ov->artifacts, ov->artifact_phase);
+    }
+}
+
 static void handle_main_adjust(os9_overlay_t *ov, int dir) {
     ov->msg[0] = '\0';
     switch (ov->sel) {
@@ -208,6 +219,14 @@ static void handle_main_adjust(os9_overlay_t *ov, int dir) {
         if (ov->ops.on_set_view != NULL) {
             ov->ops.on_set_view(ov->ops.ctx, ov->subpixel);
         }
+        break;
+    case ITEM_ARTIFACTS:
+        ov->artifacts = (os9_artifacts_t)((ov->artifacts + (dir > 0 ? 1u : 2u)) % 3u);
+        set_artifacts(ov);
+        break;
+    case ITEM_PHASE:
+        ov->artifact_phase = (os9_artifact_phase_t)((ov->artifact_phase + (dir > 0 ? 1u : 2u)) % 3u);
+        set_artifacts(ov);
         break;
     case ITEM_JOY:
         ov->joystick = os9_joy_mode_step(ov->joystick, dir);
@@ -439,6 +458,16 @@ static void format_row(const os9_overlay_t *ov, uint8_t r,
                 snprintf(tmp, sizeof(tmp), "%s View      : %s",
                          mark, ov->subpixel ? "Sub-pixel" : "Averaged");
                 break;
+            case ITEM_ARTIFACTS: {
+                static const char *const k[] = { "Off", "Simple", "Full" };
+                snprintf(tmp, sizeof(tmp), "%s Artifacts : %s", mark, k[ov->artifacts % 3u]);
+                break;
+            }
+            case ITEM_PHASE: {
+                static const char *const k[] = { "Blue", "Red", "Random" };
+                snprintf(tmp, sizeof(tmp), "%s Phase     : %s", mark, k[ov->artifact_phase % 3u]);
+                break;
+            }
             case ITEM_JOY:
                 snprintf(tmp, sizeof(tmp), "%s Joystick  : %s",
                          mark, os9_joy_mode_label(ov->joystick));

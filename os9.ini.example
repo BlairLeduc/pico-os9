@@ -39,6 +39,13 @@ status_bar = on
 # draws 80 columns in an 8x10 font, or averaged, which draws them in a 4x10 one.
 view = subpixel
 
+# The colours an NTSC television makes of a CoCo 2 (VDG) graphics screen in white on
+# black (change them at runtime in the F5 menu): off, simple, which goes by pairs of
+# pixels, or full, which goes by each pixel's neighbours. The phase is which of the two
+# colours is which: blue, red, or random, which is one of them at each boot.
+artifacts = simple
+artifact_phase = blue
+
 # The keyboard joystick that SS.Joy reads (change it at runtime in the F5 menu): off,
 # left-analog, left-digital, right-digital or right-analog. While it is on, the arrows
 # are the stick and ] and [ its buttons 1 and 2, and none of them types.

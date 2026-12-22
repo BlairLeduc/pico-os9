@@ -3615,6 +3615,9 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
     mgr->active_win   = 0u;
     mgr->status_bar   = false;
     mgr->subpixel     = false;
+    mgr->artifacts      = OS9_ARTIFACTS_OFF;
+    mgr->artifact_phase = OS9_PHASE_BLUE;
+    mgr->artifact_red   = false;
     mgr->panel_dirty  = true;
     mgr->status_dirty = true;
     mgr->monitor_type = 1u; /* RGB */
@@ -3757,6 +3760,19 @@ void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled) {
     mgr_lock(mgr);
     mgr->subpixel    = enabled;
     mgr->panel_dirty = true;
+    mgr_unlock(mgr);
+}
+
+void os9_win_set_artifacts(os9_win_mgr_t *mgr, os9_artifacts_t how, os9_artifact_phase_t phase,
+                           bool coin) {
+    if (mgr == NULL || (mgr->artifacts == how && mgr->artifact_phase == phase)) return;
+    mgr_lock(mgr);
+    if (mgr->artifact_phase != phase) {
+        mgr->artifact_red = phase == OS9_PHASE_RANDOM ? coin : phase == OS9_PHASE_RED;
+    }
+    mgr->artifacts      = how;
+    mgr->artifact_phase = phase;
+    mgr->panel_dirty    = true;
     mgr_unlock(mgr);
 }
 
@@ -4392,6 +4408,9 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
             /* above it or below */
         } else if (gfx) {
             os9_vdgfx_line(&w->vdg_view, (uint16_t)(panel_y - y0), w->scr->ascrn_pal, out + x0);
+            if (mgr->monitor_type != 2u) { /* a monochrome one has no colours */
+                os9_vdgfx_artifacts(mgr->artifacts, mgr->artifact_red, edge, out + x0);
+            }
         } else {
             os9_vdg_line(&w->vdg, (uint16_t)(panel_y - y0), w->scr->ascrn_pal, out + x0);
         }

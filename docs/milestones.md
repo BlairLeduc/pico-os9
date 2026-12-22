@@ -4,6 +4,23 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Artifact colours, on a VDG graphics screen
+
+2026-12-22, on the host. **Not yet checked on the PicoCalc.**
+
+A VDG graphics screen 256 wide in white on black has the colours an NTSC television makes of
+it, as in pico-coco: `artifacts = off | simple | full` and `artifact_phase = blue | red |
+random` in `os9.ini`, and two more rows in the `F5` menu (`design.md` §6.1, §8 #36). Simple
+and blue are the defaults, so such a screen is in colour unless they are turned off.
+
+- **Checked against XRoar.** `test_artifact_oracle` links XRoar 1.13's own renderer, with
+  pico-coco's driver for it: 16,000 random lines, simple and full, in both phases, are the
+  same in every pixel.
+- **Tests.** `test_os9_win` has the picture in each way and phase, the 128 wide screen shown
+  as 256, none in monochrome or on green, and what is redrawn; `test_os9_ini` the keys, and
+  `test_os9_m8` the menu, which is two rows taller. All 20 planted bugs fail.
+- **Not measured:** what *full* costs Core 1, which goes over each line again.
+
 ## `/ssp`, the Speech/Sound Cartridge
 
 2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
@@ -61,7 +78,8 @@ ROMs in `/os9/` on the SD card, and without them there is no `/ssp`.
   had been typed there, `F4` centred the picture again and left nothing behind, and `F3`
   came back to it unchanged. `$12` and `ex` closed it. Its boot log was not captured, and
   `GFX` and the added buffers were not tried there.
-- **Not there:** the colours that a television makes of a 256 wide screen.
+- **Not there** then: the colours that a television makes of a 256 wide screen, which are
+  the entry above.
 
 ## A VDG screen in a window's place
 

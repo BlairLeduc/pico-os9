@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # fetch-xroar.sh — check XRoar out at the pinned release into reference/,
-# for the CPU oracles (test/host/test_mc6809_oracle.c). Nothing of XRoar is
-# copied into this tree: reference/ is gitignored, and CMake compiles
-# XRoar's CPU from there into the two oracle tests alone.
+# for the CPU oracles (test/host/test_mc6809_oracle.c) and the artifact
+# colours' (test_artifact_oracle.c). No source of XRoar's is copied into this
+# tree: reference/ is gitignored, and CMake compiles XRoar's CPU and its
+# renderer from there into those tests alone.
 #
 #   tools/fetch-xroar.sh
 #

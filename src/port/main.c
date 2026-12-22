@@ -892,6 +892,8 @@ static bool save_current_ini(void *ctx) {
     }
     snap.status_bar = s_win_mgr.status_bar;
     snap.subpixel   = s_win_mgr.subpixel;
+    snap.artifacts      = s_win_mgr.artifacts;
+    snap.artifact_phase = s_win_mgr.artifact_phase;
     snap.joystick   = (os9_joy_mode_t)s_win_mgr.joy.mode;
     if (snap.clock_mhz != 150u && snap.clock_mhz != 300u) {
         snap.clock_mhz = (uint16_t)(g_board.clk_sys_hz / 1000000u);
@@ -1214,6 +1216,25 @@ static void ov_on_set_view(void *ctx, bool subpixel) {
     log_printf("view: %s\n", subpixel ? "subpixel" : "averaged");
 }
 
+/* The random phase is a bit of the microsecond timer, which the SD card and the owner's
+ * finger settle. */
+static void set_artifacts(os9_artifacts_t how, os9_artifact_phase_t phase) {
+    os9_win_set_artifacts(&s_win_mgr, how, phase, ((time_us_32() >> 3) & 1u) != 0u);
+    log_printf("artifacts: %s, phase %s (%s)\n", os9_artifacts_key(how),
+               os9_artifact_phase_key(phase), s_win_mgr.artifact_red ? "red" : "blue");
+}
+
+static void ov_on_get_artifacts(void *ctx, os9_artifacts_t *how, os9_artifact_phase_t *phase) {
+    (void)ctx;
+    *how   = s_win_mgr.artifacts;
+    *phase = s_win_mgr.artifact_phase;
+}
+
+static void ov_on_set_artifacts(void *ctx, os9_artifacts_t how, os9_artifact_phase_t phase) {
+    (void)ctx;
+    set_artifacts(how, phase);
+}
+
 static void ov_on_reboot(void *ctx) {
     (void)ctx;
     trigger_clean_reboot();
@@ -1431,6 +1452,7 @@ int main(void) {
     os9_win_mgr_set_tone(&s_win_mgr, on_audio_tone, NULL);
     os9_win_set_status_bar(&s_win_mgr, g_ini.status_bar);
     os9_win_set_subpixel(&s_win_mgr, g_ini.subpixel);
+    set_artifacts(g_ini.artifacts, g_ini.artifact_phase);
     os9_win_set_joystick(&s_win_mgr, g_ini.joystick);
 
     os9_kernel_set_bell_cb(&s_kernel, on_audio_bell, NULL);
@@ -1546,6 +1568,8 @@ int main(void) {
         .on_set_joy       = ov_on_set_joy,
         .on_get_view      = ov_on_get_view,
         .on_set_view      = ov_on_set_view,
+        .on_get_artifacts = ov_on_get_artifacts,
+        .on_set_artifacts = ov_on_set_artifacts,
     };
     os9_overlay_init(&s_overlay, &ov_ops);
     os9_overlay_set_lock(&s_overlay, win_lock_cb, win_unlock_cb, NULL);

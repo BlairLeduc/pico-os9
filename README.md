@@ -80,7 +80,7 @@ Insert the microSD card and power on the PicoCalc. `pico-os9` boots from `/dd`, 
 |---|---|
 | `F3` / `Shift+F3` | The next window in use (`/term`, `/w1`–`/w7`), or the one before |
 | `F4` | Toggle 10 px status bar |
-| `F5` | Toggle the **PicoCalc System Menu** overlay (drive swap, VM speed, bar, view, joystick, backlight, save INI, reboot) |
+| `F5` | Toggle the **PicoCalc System Menu** overlay (drive swap, VM speed, bar, view, artifact colours, joystick, backlight, save INI, reboot) |
 | `Ctrl+Tab` | Turn OS-9's keyboard mouse on or off in this window (`Ctrl+Clear` on a CoCo 3); the status bar shows `M` |
 | `Ctrl+Alt+Del` | Clean soft reboot (flushes caches; preserves `/r0` when `ramdisk = preserve`) |
 
@@ -88,7 +88,9 @@ Every other Alt chord is the program's, as on a CoCo 3: the key with bit 7 set,
 letters lower case (`Alt+S` is `$F3`, `Alt+M` `$ED`, `Alt+Up` `$8C`). The PicoCalc's
 keyboard keeps `Alt+,`, `Alt+.`, `Alt+Space` and `Alt+B` for its backlights and
 battery. The menu's View shows 640-wide graphics and 80-column text by sub-pixel, or
-averaged; its LCD and key rows set the backlights.
+averaged; its LCD and key rows set the backlights. Artifacts and Phase are the colours a
+television makes of a CoCo 2 graphics screen in white on black: Off, Simple (by pairs of
+pixels) or Full (by each pixel's neighbours), and Blue, Red or Random for which is which.
 
 While the keyboard mouse is on, these keys are the mouse and not characters:
 
@@ -174,6 +176,8 @@ Copy [os9.ini.example](os9.ini.example) to `/os9/os9.ini` on your microSD card, 
 | `console_sty` | `font`, `console` | `40` (`16`), `53` (`17`), `64` (`18`), `80` (`19`) | `64` |
 | `status_bar` | `bar` | `on` / `off` (`true`/`false`/`1`/`0`) | `on` |
 | `view` | — | `subpixel` to use the panel's red, green and blue stripes for what is 640 wide, or `averaged` | `subpixel` |
+| `artifacts` | — | `off`, `simple` or `full`: the colours a television makes of a VDG graphics screen in white on black | `simple` |
+| `artifact_phase` | — | `blue`, `red`, or `random` (one of the two, at each boot) | `blue` |
 | `ramdisk` | `r0` | `preserve`, `format`, or SD path to preload into `/r0` | `preserve` |
 | `clock_mhz` | `clock` | `150`, `300`, or `default` | `150` |
 | `vm_speed` | `speed` | `max` (`0`), `3.58`, `1.79` (`coco`), `0.89`, or `100`–`20000` (kHz) | `max` |

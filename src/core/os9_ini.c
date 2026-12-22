@@ -146,6 +146,8 @@ void os9_ini_defaults(os9_ini_t *cfg) {
     cfg->console_sty  = OS9_STY_PC_64X32;
     cfg->status_bar   = true;
     cfg->subpixel     = true;
+    cfg->artifacts      = OS9_ARTIFACTS_SIMPLE;
+    cfg->artifact_phase = OS9_PHASE_BLUE;
     cfg->joystick     = OS9_JOY_OFF;
     cfg->ramdisk_mode = OS9_RAMDISK_PRESERVE;
     cfg->clock_mhz    = 0u; /* use build default (150 MHz unless built at 300) */
@@ -233,6 +235,24 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
         if (!sub && !streq_ci(val, "averaged")) return false;
         cfg->subpixel = sub;
         return true;
+    }
+    if (streq_ci(key, "artifacts")) {
+        for (unsigned a = 0; a < OS9_ARTIFACTS_COUNT; a++) {
+            if (streq_ci(val, os9_artifacts_key((os9_artifacts_t)a))) {
+                cfg->artifacts = (os9_artifacts_t)a;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (streq_ci(key, "artifact_phase")) {
+        for (unsigned p = 0; p < OS9_PHASE_COUNT; p++) {
+            if (streq_ci(val, os9_artifact_phase_key((os9_artifact_phase_t)p))) {
+                cfg->artifact_phase = (os9_artifact_phase_t)p;
+                return true;
+            }
+        }
+        return false;
     }
     if (streq_ci(key, "joystick")) {
         for (unsigned m = 0; m < OS9_JOY_MODES; m++) {
@@ -509,6 +529,9 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     fmt_append(out, cap, &pos, "console_sty = %u\n", os9_ini_sty_cols(cfg->console_sty));
     fmt_append(out, cap, &pos, "status_bar = %s\n", cfg->status_bar ? "on" : "off");
     fmt_append(out, cap, &pos, "view = %s\n", cfg->subpixel ? "subpixel" : "averaged");
+    fmt_append(out, cap, &pos, "artifacts = %s\n", os9_artifacts_key(cfg->artifacts));
+    fmt_append(out, cap, &pos, "artifact_phase = %s\n",
+               os9_artifact_phase_key(cfg->artifact_phase));
     fmt_append(out, cap, &pos, "joystick = %s\n", os9_joy_mode_key(cfg->joystick));
 
     if (cfg->ramdisk_mode == OS9_RAMDISK_FORMAT) {
