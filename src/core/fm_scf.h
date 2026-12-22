@@ -44,6 +44,7 @@ typedef struct {
 
     /* Optional extended driver hooks (used by os9_win for WindInt/GrfDrv). */
     void    *drv_ctx;
+    bool    (*is_busy)(void *ctx); /* true: I$Open fails, E$DevBsy */
     uint8_t (*tx_byte_ex)(void *ctx, os9_proc_t *proc, uint8_t ch);
     uint8_t (*on_getstt)(void *ctx, os9_proc_t *proc, uint8_t code);
     uint8_t (*on_setstt)(void *ctx, os9_proc_t *proc, uint8_t code,
@@ -64,6 +65,7 @@ typedef struct {
     uint16_t rx_tail;
     uint16_t rx_count;
     bool     eof_pending;      /* out-of-band host stdin EOF                 */
+    bool     hung_up;          /* eof_pending is a lost carrier: E$HangUp    */
 
     /* Active signal & pause characters (synced from last path's PD.OPT). */
     uint8_t  int_char;         /* V.INTR (default Ctrl-C = 0x03)             */
@@ -122,6 +124,16 @@ bool os9_scf_push_rx(os9_scf_dev_t *dev, uint8_t ch, uint8_t *out_sig);
 
 /* Signal out-of-band EOF on `dev` (e.g. scripted host stdin closed). */
 void os9_scf_push_eof(os9_scf_dev_t *dev);
+
+/* Bytes that are data and no keys: none of them signals or pauses. No more than
+ * there is room for (OS9_SCF_RX_SIZE - rx_count) are taken. */
+void os9_scf_push_data(os9_scf_dev_t *dev, const uint8_t *data, size_t len);
+
+/* The carrier is lost: a read past what has come fails with E$HangUp. */
+void os9_scf_push_hangup(os9_scf_dev_t *dev);
+
+/* Forget what came, a line half read and who waits: a new caller's device. */
+void os9_scf_reset(os9_scf_dev_t *dev);
 
 /* Open/close an SCF path. */
 uint8_t os9_scf_open(os9_scf_dev_t *dev, uint8_t mode, os9_scf_path_t *out);

@@ -70,6 +70,7 @@ set(PICO_OS9_HOST_TESTS
     test_os9_m8
     test_os9_ini
     test_os9_wifi
+    test_os9_net
     test_nitros9_shell
     test_embedded_mods
     test_tms7000

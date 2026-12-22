@@ -87,6 +87,12 @@ typedef struct {
     int             win_dev_idx[OS9_MAX_WINDOWS];
     int             dyn_w_dev_idx;         /* /w wildcard allocator slot     */
 
+    /* /N: opens the device `dyn_n_alloc` picks, counted from dyn_n_first. */
+    int             dyn_n_dev_idx;
+    int             dyn_n_first;
+    int           (*dyn_n_alloc)(void *ctx); /* -1: none is free */
+    void           *dyn_n_ctx;
+
     /* Optional pico-os9 control handler (mount / pcalc utilities). */
     os9_pcalc_ctl_t pcalc_ctl;
 } os9_io_t;
@@ -102,6 +108,8 @@ int  os9_io_register_rbf(os9_io_t *io, const char *name, os9_rbf_vol_t *vol,
                          bool set_default_dd);
 int  os9_io_register_scf(os9_io_t *io, const char *name, os9_scf_dev_t *dev);
 int  os9_io_register_pcf(os9_io_t *io, const char *name, os9_pcf_vol_t *vol);
+bool os9_io_register_scf_wildcard(os9_io_t *io, const char *name, int first_dev_idx,
+                                  int (*alloc)(void *ctx), void *ctx);
 bool os9_io_register_win_mgr(os9_io_t *io, os9_win_mgr_t *wm);
 void        os9_io_set_default_dd(os9_io_t *io, int dev_idx);
 bool        os9_io_set_default_dd_by_name(os9_io_t *io, const char *dev_name);
@@ -134,6 +142,14 @@ void os9_io_scf_feed_eof(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
 
 /* Advance any process blocked on SCF write (when dev->tx_ready becomes true). */
 void os9_io_scf_pump_tx(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
+
+/* What was put in `dev` without os9_io_scf_feed, to whoever waits for it, and
+ * the writers it can take from again. */
+void os9_io_scf_wake(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
+
+/* The carrier is lost: S$HUP to each process with a path to `dev`, whatever signal
+ * it had pending (dwio.asm RootThrough), and E$HangUp to its reads from now on. */
+void os9_io_scf_hangup(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev);
 
 /* Check whether any process is currently blocked waiting on `dev`. */
 bool os9_io_scf_has_waiter(const os9_io_t *io, const os9_scf_dev_t *dev);

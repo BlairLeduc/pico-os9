@@ -20,6 +20,7 @@ set(PICO_OS9_CORE_SOURCES
     src/core/os9_pcalc.c
     src/core/os9_ini.c
     src/core/os9_wifi.c
+    src/core/os9_net.c
     src/core/os9_bench.c
     src/core/os9_audio.c
     src/core/os9_ssp.c

@@ -217,12 +217,42 @@ void os9_scf_push_eof(os9_scf_dev_t *dev) {
     }
 }
 
+void os9_scf_push_data(os9_scf_dev_t *dev, const uint8_t *data, size_t len) {
+    for (size_t i = 0; i < len && dev->rx_count < OS9_SCF_RX_SIZE; i++) {
+        dev->rx_buf[dev->rx_head] = data[i];
+        dev->rx_head = (uint16_t)((dev->rx_head + 1u) % OS9_SCF_RX_SIZE);
+        dev->rx_count++;
+    }
+}
+
+void os9_scf_push_hangup(os9_scf_dev_t *dev) {
+    os9_scf_push_eof(dev);
+    dev->hung_up = true;
+}
+
+void os9_scf_reset(os9_scf_dev_t *dev) {
+    dev->rx_head = dev->rx_tail = dev->rx_count = 0u;
+    dev->eof_pending      = false;
+    dev->hung_up          = false;
+    dev->paused           = false;
+    dev->pause_consume    = false;
+    dev->edit_in_progress = false;
+    dev->edit_len         = 0u;
+    dev->last_len         = 0u;
+    dev->last_proc_pid    = 0u;
+    dev->ssig_pid         = 0u;
+    dev->ssig_code        = 0u;
+}
+
 uint8_t os9_scf_open(os9_scf_dev_t *dev, uint8_t mode, os9_scf_path_t *out) {
     if (dev == NULL || !dev->active || out == NULL) {
         return OS9_E_NOTRDY;
     }
     if (dev->modes != 0u && (mode & dev->modes) != mode) {
         return OS9_E_BMODE; /* ioman.asm AttachCheckModes */
+    }
+    if (dev->is_busy != NULL && dev->is_busy(dev->drv_ctx)) {
+        return OS9_E_DEVBSY;
     }
     memset(out, 0, sizeof(*out));
     out->dev        = dev;
@@ -277,7 +307,7 @@ os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
             if (!dev_rx_pop(dev, &ch)) {
                 if (dev->eof_pending) {
                     if (*io_done == 0u) {
-                        *out_err = OS9_E_EOF;
+                        *out_err = dev->hung_up ? OS9_E_HANGUP : OS9_E_EOF;
                     }
                     return OS9_SCF_STEP_DONE;
                 }
@@ -320,7 +350,7 @@ os9_scf_step_t os9_scf_read_step(os9_scf_path_t *p, os9_proc_t *proc,
             if (dev->eof_pending) {
                 dev->edit_in_progress = false;
                 if (dev->edit_len == 0u) {
-                    *out_err = OS9_E_EOF;
+                    *out_err = dev->hung_up ? OS9_E_HANGUP : OS9_E_EOF;
                     return OS9_SCF_STEP_DONE;
                 }
                 /* Flush partial line on EOF. */
@@ -686,8 +716,9 @@ uint8_t os9_scf_setstt(os9_scf_path_t *p, os9_proc_t *proc, uint8_t code,
         }
         if (dev->rx_count > 0u) {
             uint8_t sig = (uint8_t)(proc->vm.cpu.x & 0xFFu);
-            (void)os9_kernel_send_signal(k, proc->pid, sig);
-            return OS9_E_OK;
+            if (os9_kernel_send_signal(k, proc->pid, sig) != OS9_E_USIGP) {
+                return OS9_E_OK;
+            } /* another is pending: armed, for os9_io_scf_wake */
         }
         if (dev->ssig_pid != 0u && dev->ssig_pid != proc->pid) {
             return OS9_E_NOTRDY;

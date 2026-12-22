@@ -16,8 +16,8 @@
 #define MEMP_NUM_TCP_SEG            32
 #define PBUF_POOL_SIZE              16
 
-#define TCP_MSS                     1460
-#define TCP_WND                     (4 * TCP_MSS)
+#define TCP_MSS                     1024
+#define TCP_WND                     (2 * TCP_MSS) /* net.c's receive ring: what comes always fits */
 #define TCP_SND_BUF                 (4 * TCP_MSS)
 #define TCP_SND_QUEUELEN            16
 #define LWIP_TCP_KEEPALIVE          1

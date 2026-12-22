@@ -23,6 +23,9 @@
 #define OS9_MAX_PIPES         16u     /* active PipeMan pipes                 */
 #define OS9_PIPE_BUF_SIZE     1024u   /* bytes per pipe ring buffer           */
 #define OS9_RBF_CACHE_SECTORS 64u     /* 16 KB SRAM sector cache              */
+#define OS9_NET_CHANS         4u      /* /N1../N4                             */
+#define OS9_NET_HOST_MAX      63u     /* `tcp connect`'s host name            */
+#define OS9_NET_CMD_MAX       127u    /* a command to /N                      */
 #define OS9_WIFI_SSID_MAX     32u     /* 802.11's                             */
 #define OS9_WIFI_PASS_MAX     63u     /* a WPA passphrase's                   */
 #define OS9_PCF_PATH_MAX      128u    /* max normalized /sd relative path     */
