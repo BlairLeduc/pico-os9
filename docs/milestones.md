@@ -4,6 +4,38 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## Overlays as deep as CoWin's window tables go
+
+2026-12-21, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
+
+Overlays nested 4 deep in each window here, and a fifth was error 193. The note
+below said GrfDrv took 7. It takes neither: CoWin has 32 window tables (`MaxWind`).
+Each window takes one when it is opened and keeps it until it goes, and each overlay
+takes one more, from any window (`cowin.asm` `L07B0`). With `/term` and one window
+open, NitrOS-9 nests 30.
+
+- **What it changes.** Overlays come from one pool of 32 tables, less one for each
+  window in use: defined, open or attached. When none are left `OWSet` is error 193, before
+  its coordinates are looked at, as CoWin looks for a table before GrfDrv sees them.
+  A window is never refused a table. CoWin's Init ignores the error, and here
+  each window has its own.
+- **Tests.** `ovnest` and `govnest` nest 12 on text and graphics screens and end
+  them again. `ovfull` fills the pool, sends one more and an `OWEnd` with none left
+  (195), then fills it again beside a second window with 10 overlays and a third that
+  is only open. They join `test_gfx_oracle`, 100 now, which opens and closes windows as
+  the recorder does. `test_os9_win` makes 66 overlays, each lost to a `DWSet` or `DWEnd`,
+  to check that the tables come back.
+- **On the PicoCalc.** The owner filled `/term` with `display` and `Ctrl+A`, the
+  only window in use: 31 overlays, then error 193, and 31 `OWEnd`s, then 195. With
+  a shell on `/w1` and 5 overlays there, `/term` took 25, and 31 again once that shell
+  had ended. Three overlays of their own put back what was under each, through `F5`.
+  A program with menus behaved as before. `F4` with an overlay open left the bottom row in the
+  overlay's colour, which was there before this (see "The row the status bar gives
+  back, under an overlay").
+- Six planted bugs each failed a test: 4 a window, windows in use not counted,
+  an open window that is not yet defined not counted, other windows' overlays not counted, a
+  table `DWSet` does not give back, and coordinates checked before the table.
+
 ## Escape codes there are none of are an error
 
 2026-12-18, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
@@ -807,7 +839,8 @@ command can reach, did not.
 - `F$MapBlk` and `F$ClrBlk` are missing (no longer; see "`F$MapBlk` and `F$ClrBlk`"),
   and `SS.ScInf` is wrong for text windows (no longer; see "`SS.ScInf`, and text
   screens a program can map").
-- Overlays nest 4 deep; GrfDrv took 7.
+- Overlays nest 4 deep; GrfDrv took 7 (no longer, and it was 30: see "Overlays as deep as
+  CoWin's window tables go").
 - Characters `$80`-`$FF` differ (no longer; see "Characters `$80` to `$FF`"), unknown escapes return no error
   (no longer; see "Escape codes there are none of are an error"), and CoVDG-style windows are not there.
 

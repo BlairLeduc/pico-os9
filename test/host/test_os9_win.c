@@ -1229,6 +1229,14 @@ static int test_overlays_and_lines(void) {
     win_send(w1, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 0, 1, 1 }, 10u);
     CHECK(w1->overlay_depth == 0u && k.mem.free_blocks == free0 - 2u,
           "DWSet frees the overlay (%u, was %u)", k.mem.free_blocks, free0);
+    /* And its window table, as DWEnd does: more of them over and over than there are. */
+    for (unsigned n = 0; n < 2u * OS9_WIN_TABLES + 2u; n++) {
+        CHECK(send_err(w1, (const uint8_t[]){ 0x1B, 0x22, 0, 1, 1, 5, 5, 3, 4 }, 9u) == OS9_E_OK,
+              "overlay %u, each after a DWSet or DWEnd", n);
+        /* After a DWEnd, the OWSet defines the window, and so DWSet may. */
+        if (n & 1u) win_send(w1, (const uint8_t[]){ 0x1B, 0x20, 6, 0, 0, 40, 24, 0, 1, 1 }, 10u);
+        else        win_send(w1, (const uint8_t[]){ 0x1B, 0x24 }, 2u);
+    }
 
     /* With no memory to save what is underneath, OWSet fails and changes nothing. */
     while (os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, true) != OS9_DAT_FREE) {
@@ -2054,7 +2062,7 @@ static int test_gp_rules(void) {
      * gpbufs has NitrOS-9's errors), so nothing can put a smaller buffer there for OWEnd to read past the end of. */
     win_send(t, (const uint8_t *)"under", 5u);
     win_send(t, (const uint8_t[]){ 0x1B, 0x22, 1, 0, 0, 20, 5, 15, 0, 'o', 'v' }, 11u);
-    const os9_win_overlay_t *ov = &t->overlays[0];
+    const os9_win_overlay_t *ov = os9_win_overlay(t, 0u);
     CHECK(os9_gp_find(&wm.gp, ov->save_grp, ov->save_buf) != NULL, "what is under it is saved");
     const uint8_t own = ov->save_buf;
     static const uint8_t k_grps[] = { 0u, 0xFFu };
