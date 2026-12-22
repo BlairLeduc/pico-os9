@@ -158,6 +158,37 @@ void audio_tone(uint8_t vol, uint8_t dur_ticks, uint16_t pitch) {
     (void)os9_audio_push_tone(&s_synth, vol, dur_ticks, pitch);
 }
 
+static uint32_t speech_room(void *ctx) {
+    (void)ctx;
+    return os9_audio_speech_room(&s_synth);
+}
+
+static void speech_push(void *ctx, const int16_t *pcm, uint32_t n) {
+    (void)ctx;
+    os9_audio_speech_push(&s_synth, pcm, n);
+}
+
+static void speech_end(void *ctx) {
+    (void)ctx;
+    os9_audio_speech_end(&s_synth);
+}
+
+static bool speech_pending(void *ctx) {
+    (void)ctx;
+    return os9_audio_speech_pending(&s_synth);
+}
+
+void audio_speech_out(os9_ssp_out_t *out, uint32_t rate_hz) {
+    os9_audio_speech_rate(&s_synth, rate_hz);
+    out->ctx     = NULL;
+    out->room    = speech_room;
+    out->push    = speech_push;
+    out->end     = speech_end;
+    out->pending = speech_pending;
+}
+
+uint32_t audio_speech_underruns(void) { return s_synth.sp_underruns; }
+
 uint32_t audio_sample_rate(void)  { return s_sample_rate; }
 uint32_t audio_pwm_top(void)      { return s_pwm_top; }
 uint32_t audio_refills(void)      { return s_refills; }

@@ -29,6 +29,19 @@ typedef struct {
     void   (*tx_byte)(void *ctx, uint8_t ch);
     bool   (*tx_ready)(void *ctx); /* optional: false -> block writer (OS9_PROC_WAIT_IO) */
 
+    /* Optional: false while the device still acts on what it was sent, as SSPak
+     * speaks a line. A write returns once it is true, and the device is the
+     * writer's until then, as SCF's V.BUSY has it. */
+    bool   (*tx_done)(void *ctx);
+    uint8_t  busy_pid;         /* V.BUSY, for a device with tx_done; 0 none  */
+
+    /* Optional: what I$Open may ask for (0: anything), and what a device's
+     * descriptor says of its driver. A device of these modes alone answers no
+     * GetStat or SetStat but SS.Opt. */
+    uint8_t     modes;
+    const char *driver;
+    uint32_t    port;          /* extended page and address, 24 bits         */
+
     /* Optional extended driver hooks (used by os9_win for WindInt/GrfDrv). */
     void    *drv_ctx;
     uint8_t (*tx_byte_ex)(void *ctx, os9_proc_t *proc, uint8_t ch);
@@ -113,6 +126,9 @@ void os9_scf_push_eof(os9_scf_dev_t *dev);
 /* Open/close an SCF path. */
 uint8_t os9_scf_open(os9_scf_dev_t *dev, uint8_t mode, os9_scf_path_t *out);
 void    os9_scf_close(os9_scf_path_t *p, uint8_t pid);
+
+/* `pid` is done with the device it was writing to, if it was (V.BUSY). */
+void    os9_scf_release(os9_scf_dev_t *dev, uint8_t pid);
 
 /* Non-blocking step for I$Read / I$ReadLn directly into guest memory `[buf_addr]`.
  * Maintains `*io_done` across calls when OS9_SCF_STEP_BLOCK is returned. */

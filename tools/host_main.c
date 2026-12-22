@@ -6,7 +6,7 @@
  *
  * Usage:
  *   pico-os9-host [--6809|--6309] [--ro] [--h0 <img.dsk>] [--d0 <img.dsk> ...]
- *                 [--shell <path>] [--ram-blocks N] [--script <file>]
+ *                 [--shell <path>] [--ram-blocks N] [--ssp <dir>] [--wav <file>]
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -23,8 +23,10 @@
 #include <unistd.h>
 
 #include "host_pcf.h"
+#include "os9_audio.h"
 #include "os9_io.h"
 #include "os9_kernel.h"
+#include "os9_ssp.h"
 
 typedef struct {
     uint8_t *data;
@@ -169,7 +171,8 @@ static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s --h0 <disk.dsk> [--d0..--d3 <disk.dsk>] [--r0] [--sd <dir>]\n"
             "          [--dd <h0|d0..d3|r0|sd>] [--no-startup] [--6809|--6309] [--ro]\n"
-            "          [--shell </dd/cmds/shell>] [--ram-blocks N]\n",
+            "          [--shell </dd/cmds/shell>] [--ram-blocks N]\n"
+            "          [--ssp <dir with the Speech/Sound Cartridge's ROMs>] [--wav <what is heard>]\n",
             prog);
 }
 
@@ -202,12 +205,91 @@ static uint8_t host_spawn_shell(os9_io_t *io, os9_kernel_t *k,
     return pid;
 }
 
+/* ---- /ssp and what is heard (--ssp, --wav) ------------------------------- */
+
+#define HOST_RATE 36621u /* the PicoCalc's */
+
+static os9_audio_synth_t g_synth;
+static os9_ssp_t         g_ssp;
+static os9_scf_dev_t     g_ssp_dev;
+static bool              g_ssp_on;
+static FILE             *g_wav;
+static uint32_t          g_wav_frames;
+
+static uint32_t sp_room(void *ctx) { (void)ctx; return os9_audio_speech_room(&g_synth); }
+static void sp_push(void *ctx, const int16_t *pcm, uint32_t n) {
+    (void)ctx;
+    os9_audio_speech_push(&g_synth, pcm, n);
+}
+static void sp_end(void *ctx) { (void)ctx; os9_audio_speech_end(&g_synth); }
+static bool sp_pending(void *ctx) { (void)ctx; return os9_audio_speech_pending(&g_synth); }
+
+static void on_bell(void *ctx) { (void)ctx; (void)os9_audio_push_bell(&g_synth); }
+static void on_tone(void *ctx, uint8_t vol, uint8_t dur, uint16_t pitch) {
+    (void)ctx;
+    (void)os9_audio_push_tone(&g_synth, vol, dur, pitch);
+}
+
+static bool read_rom(const char *dir, const char *name, uint8_t *buf, size_t len) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return false;
+    bool ok = fread(buf, 1, len, f) == len && fgetc(f) == EOF;
+    fclose(f);
+    return ok;
+}
+
+static bool host_ssp_init(const char *dir) {
+    static uint8_t pic[TMS7000_ROM_SIZE], al2[SP0256_ROM_SIZE];
+    if (!read_rom(dir, OS9_SSP_PIC_NAME, pic, sizeof(pic)) || !os9_ssp_is_pic(pic, sizeof(pic)) ||
+        !read_rom(dir, OS9_SSP_AL2_NAME, al2, sizeof(al2)) || !os9_ssp_is_al2(al2, sizeof(al2))) {
+        return false;
+    }
+    os9_ssp_out_t out = { NULL, sp_room, sp_push, sp_end, sp_pending };
+    os9_audio_speech_rate(&g_synth, SSC_SAMPLE_HZ);
+    os9_ssp_init(&g_ssp, pic, al2, &out, &g_ssp_dev);
+    g_ssp_on = true;
+    return true;
+}
+
+static void wav_header(void) {
+    uint8_t  h[44] = "RIFF....WAVEfmt \x10\0\0\0\1\0\1\0........\2\0\x10\0data";
+    uint32_t v[4]  = { 36u + g_wav_frames * 2u, HOST_RATE, HOST_RATE * 2u, g_wav_frames * 2u };
+    static const uint8_t at[4] = { 4u, 24u, 28u, 40u };
+    for (unsigned i = 0; i < 4u; i++) {
+        for (unsigned b = 0; b < 4u; b++) h[at[i] + b] = (uint8_t)(v[i] >> (8u * b));
+    }
+    (void)fseek(g_wav, 0, SEEK_SET);
+    (void)fwrite(h, 1, sizeof(h), g_wav);
+}
+
+/* A sixtieth of a second: the system's clock, and as much sound. */
+static void host_tick(os9_kernel_t *k, os9_io_t *io) {
+    static int16_t pcm[HOST_RATE / OS9_TPS];
+    os9_kernel_tick(k);
+    if (g_ssp_on) {
+        for (unsigned i = 0; i < 8u; i++) os9_ssp_pump(&g_ssp); /* 40 ms at most */
+    }
+    os9_audio_render_i16(&g_synth, pcm, sizeof(pcm) / sizeof(pcm[0]));
+    if (g_ssp_on) os9_io_scf_pump_tx(io, k, &g_ssp_dev);
+    if (g_wav != NULL) {
+        for (size_t i = 0; i < sizeof(pcm) / sizeof(pcm[0]); i++) {
+            (void)fputc(pcm[i] & 0xFF, g_wav);
+            (void)fputc((pcm[i] >> 8) & 0xFF, g_wav);
+        }
+        g_wav_frames += (uint32_t)(sizeof(pcm) / sizeof(pcm[0]));
+    }
+}
+
 int main(int argc, char **argv) {
     const char *h0_path    = NULL;
     const char *d_paths[4] = { NULL, NULL, NULL, NULL };
     const char *sd_dir     = NULL;
     const char *dd_target  = "h0";
     const char *shell_path = "/dd/cmds/shell";
+    const char *ssp_dir    = NULL;
+    const char *wav_path   = NULL;
     bool        enable_r0  = false;
     bool        read_only  = false;
     bool        run_startup = true;
@@ -241,6 +323,10 @@ int main(int argc, char **argv) {
             d_paths[3] = argv[++i];
         } else if (strcmp(argv[i], "--shell") == 0 && i + 1 < argc) {
             shell_path = argv[++i];
+        } else if (strcmp(argv[i], "--ssp") == 0 && i + 1 < argc) {
+            ssp_dir = argv[++i];
+        } else if (strcmp(argv[i], "--wav") == 0 && i + 1 < argc) {
+            wav_path = argv[++i];
         } else if (strcmp(argv[i], "--ram-blocks") == 0 && i + 1 < argc) {
             unsigned long n = strtoul(argv[++i], NULL, 10);
             if (n < 16ul || n > OS9_MAX_BLOCKS) {
@@ -281,6 +367,27 @@ int main(int argc, char **argv) {
     wm->wins[0].raw_tx = host_tx_byte;
     (void)os9_io_register_win_mgr(io, wm);
     os9_scf_dev_t *term_dev = &wm->wins[0].scf;
+
+    os9_audio_init(&g_synth, HOST_RATE);
+    os9_win_mgr_set_bell(wm, on_bell, NULL);
+    os9_win_mgr_set_tone(wm, on_tone, NULL);
+    os9_kernel_set_bell_cb(k, on_bell, NULL);
+    if (ssp_dir != NULL) {
+        if (!host_ssp_init(ssp_dir)) {
+            fprintf(stderr, "pico-os9-host: %s and %s, as released, are not both in %s\n",
+                    OS9_SSP_PIC_NAME, OS9_SSP_AL2_NAME, ssp_dir);
+            return 1;
+        }
+        (void)os9_io_register_scf(io, "ssp", &g_ssp_dev);
+    }
+    if (wav_path != NULL) {
+        g_wav = fopen(wav_path, "wb");
+        if (g_wav == NULL) {
+            fprintf(stderr, "pico-os9-host: cannot write %s: %s\n", wav_path, strerror(errno));
+            return 1;
+        }
+        wav_header();
+    }
 
     host_img_t    imgs[5];
     os9_rbf_vol_t vols[5];
@@ -433,7 +540,7 @@ int main(int argc, char **argv) {
         if (ran) {
             step_count++;
             if ((step_count & 15u) == 0u) {
-                os9_kernel_tick(k);
+                host_tick(k, io);
             }
         }
         if (startup_pid != 0u && os9_kernel_find_proc(k, startup_pid) == NULL) {
@@ -450,7 +557,7 @@ int main(int argc, char **argv) {
                                  : 0u;
             if (rx_free == 0u) {
                 if (!ran) {
-                    os9_kernel_tick(k);
+                    host_tick(k, io);
                 }
             } else {
                 struct pollfd pfd;
@@ -476,16 +583,20 @@ int main(int argc, char **argv) {
                         os9_io_scf_feed_eof(io, k, term_dev);
                     }
                 } else if (!ran) {
-                    os9_kernel_tick(k);
+                    host_tick(k, io);
                 }
             }
         } else if (!ran) {
-            os9_kernel_tick(k);
+            host_tick(k, io);
         }
         fflush(stdout);
     }
 
     restore_tty();
+    if (g_wav != NULL) {
+        wav_header();
+        (void)fclose(g_wav);
+    }
     if (sd_vol != NULL) {
         os9_pcf_unmount(sd_vol);
         free(sd_vol);

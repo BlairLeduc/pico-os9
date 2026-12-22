@@ -21,6 +21,10 @@ set(PICO_OS9_CORE_SOURCES
     src/core/os9_ini.c
     src/core/os9_bench.c
     src/core/os9_audio.c
+    src/core/os9_ssp.c
+    src/core/ssc.c
+    src/core/sp0256.c
+    src/core/tms7000.c
     src/core/os9_joy.c
     src/core/os9_vdg.c
     src/core/os9_vdg_gfx.c

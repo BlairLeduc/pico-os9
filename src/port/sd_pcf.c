@@ -403,6 +403,7 @@ static uint8_t rpc_exec(uint8_t op) {
     __dmb();
     s_rpc.state = PCF_RPC_PENDING;
     while (s_rpc.state != PCF_RPC_DONE) {
+        sd_blk_wait_work();
         tight_loop_contents();
     }
     __dmb();

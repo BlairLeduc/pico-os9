@@ -48,6 +48,7 @@
 #include "os9_keymap.h"
 #include "os9_overlay.h"
 #include "os9_pcalc.h"
+#include "os9_ssp.h"
 #include "os9_win.h"
 #include "pico_os9_version.h"
 #include "rtc.h"
@@ -90,6 +91,8 @@ static uint8_t  s_bench_sram[OS9_BENCH_BYTES];
 static os9_vm_t s_bench_vm;
 static uint8_t  s_bench_sec[OS9_SECTOR_SIZE];
 static uint8_t  s_preload_chunk[SD_BLK_PRELOAD_CHUNK * OS9_SECTOR_SIZE];
+_Static_assert(sizeof(s_bench_sram) >= TMS7000_ROM_SIZE + SP0256_ROM_SIZE,
+               "/ssp's ROMs are read through s_bench_sram");
 static char     s_ini_save_buf[OS9_INI_MAX_BYTES];
 
 /* ---- Core 0: static OS-9 kernel, I/O manager & multi-window manager --- */
@@ -104,6 +107,9 @@ static os9_rbf_vol_t s_rbf_vols[SD_BLK_MAX_SLOTS];
 static os9_rbf_vol_t s_r0_vol;
 static os9_pcf_vol_t s_sd_vol;
 static os9_scf_dev_t s_t1_dev;
+static os9_ssp_t     s_ssp;
+static os9_scf_dev_t s_ssp_dev;
+static bool          s_ssp_ok;      /* its two ROMs are on the card */
 static os9_keymap_t  s_keymap;
 
 static void on_audio_bell(void *ctx) {
@@ -344,6 +350,19 @@ static void apply_kbd_bkl_set(uint8_t val) {
     }
 }
 
+/* /ssp's ROMs off the card, into s_bench_sram until Core 0 copies them. */
+static void load_ssp_roms(void) {
+    uint8_t *pic = s_bench_sram, *al2 = s_bench_sram + TMS7000_ROM_SIZE;
+    bool have_pic = sd_blk_core1_read_file("/os9/" OS9_SSP_PIC_NAME, pic, TMS7000_ROM_SIZE);
+    bool have_al2 = sd_blk_core1_read_file("/os9/" OS9_SSP_AL2_NAME, al2, SP0256_ROM_SIZE);
+    bool pic_ok   = have_pic && os9_ssp_is_pic(pic, TMS7000_ROM_SIZE);
+    bool al2_ok   = have_al2 && os9_ssp_is_al2(al2, SP0256_ROM_SIZE);
+    s_ssp_ok = pic_ok && al2_ok;
+    log_core1("  /ssp         : %s (%s %s, %s %s)\n", s_ssp_ok ? "on" : "off",
+              OS9_SSP_PIC_NAME, pic_ok ? "ok" : have_pic ? "WRONG DUMP" : "not found",
+              OS9_SSP_AL2_NAME, al2_ok ? "ok" : have_al2 ? "WRONG DUMP" : "not found");
+}
+
 static void core1_main(void) {
     /* Core 1 NEVER calls sleep_us/sleep_ms (HW §9.7): use busy_wait_us_32. */
     uint32_t lcd_hz = lcd_init();
@@ -439,6 +458,7 @@ static void core1_main(void) {
             }
         }
     }
+    load_ssp_roms();
     log_core1("  die temp     : ~%d C\n", temp_c);
 
     /* Render initial boot banner into /term (Window 0) before releasing Core 0. */
@@ -741,6 +761,7 @@ static uint8_t pcalc_unmount_drive(void *ctx, uint8_t drive_idx) {
 
 static void pump_keyboard(bool deliver_chars);
 static void pump_serial_t1(void);
+static void pump_ssp(void);
 
 static uint8_t map_mkdisk_fr(int fr, bool writing) {
     /* Map FatFs FRESULT values (ff.h: FR_NO_PATH=5, FR_INVALID_NAME=6,
@@ -776,6 +797,7 @@ static uint8_t pcalc_create_disk(void *ctx, const char *path, uint32_t total_sec
          * Core 0 drains keyboard (incl. Ctrl+Alt+Del), /t1 RX, and 60 Hz ticks (H1). */
         pump_keyboard(false);
         pump_serial_t1();
+        pump_ssp();
         uint64_t now = time_us_64();
         while (now >= last_tick_us + 16667u) {
             os9_kernel_tick(&s_kernel);
@@ -1255,6 +1277,22 @@ static void pump_serial_t1(void) {
     os9_io_scf_pump_tx(&s_io, &s_kernel, &s_t1_dev);
 }
 
+static uint32_t s_ssp_worst_us; /* the longest pump since the last heartbeat */
+
+/* The speech alone: also while Core 0 waits for the card (sd_blk.h). */
+static void make_speech(void) {
+    uint32_t t0 = time_us_32();
+    os9_ssp_pump(&s_ssp);
+    uint32_t dt = time_us_32() - t0;
+    if (dt > s_ssp_worst_us) s_ssp_worst_us = dt;
+}
+
+static void pump_ssp(void) {
+    if (!s_ssp_ok) return;
+    make_speech();
+    os9_io_scf_pump_tx(&s_io, &s_kernel, &s_ssp_dev);
+}
+
 static uint8_t spawn_shell_with_param(const char *shell_mod_name,
                                       const char *term_dev,
                                       const char *param) {
@@ -1434,6 +1472,13 @@ int main(void) {
     (void)os9_io_register_win_mgr(&s_io, &s_win_mgr);
     serial_t1_init(&s_t1_dev);
     (void)os9_io_register_scf(&s_io, "t1", &s_t1_dev);
+    if (s_ssp_ok) {
+        os9_ssp_out_t out;
+        audio_speech_out(&out, SSC_SAMPLE_HZ);
+        os9_ssp_init(&s_ssp, s_bench_sram, s_bench_sram + TMS7000_ROM_SIZE, &out, &s_ssp_dev);
+        (void)os9_io_register_scf(&s_io, "ssp", &s_ssp_dev);
+        sd_blk_set_wait_work(make_speech);
+    }
 
     /* 5. Mount /h0 (default /dd) and pre-register /d0../d3 for live hot-swap (M8). */
     static const char *const k_dev_names[SD_BLK_MAX_SLOTS] = {
@@ -1662,12 +1707,14 @@ int main(void) {
     uint64_t next_hb_us   = time_us_64() + 10000000u;
     uint64_t hb_cycles    = 0u;
     uint64_t hb_busy_us   = 0u;
+    uint32_t hb_ssp_lines = 0u;
     unsigned last_procs     = os9_kernel_active_procs(&s_kernel);
     uint32_t last_fault_seq = 0u;
 
     for (;;) {
         pump_keyboard(true);
         pump_serial_t1();
+        pump_ssp();
 
         /* Exact 60 Hz OS-9 tick (1,000,000 / 60 us). */
         uint64_t now = time_us_64();
@@ -1806,6 +1853,14 @@ int main(void) {
             hb_cycles  = 0u;
             hb_busy_us = 0u;
             g_lcd_worst_us = 0u;
+            if (s_ssp.lines != hb_ssp_lines) {
+                hb_ssp_lines = s_ssp.lines;
+                log_printf("hb: ssp lines=%lu pump=%luus late=%lu resets=%lu\n",
+                           (unsigned long)s_ssp.lines, (unsigned long)s_ssp_worst_us,
+                           (unsigned long)audio_speech_underruns(),
+                           (unsigned long)s_ssp.resets);
+            }
+            s_ssp_worst_us = 0u;
         }
 
         if (!ran) {

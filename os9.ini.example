@@ -63,6 +63,9 @@ clock_mhz = 150
 # lcd_bkl = 160
 # kbd_bkl = 0
 
+# /ssp, the Speech/Sound Cartridge's voice, has no setting here: it is there when
+# /os9/pic-7040-510.bin and /os9/sp0256-al2.bin are (README.md).
+
 # Auto-spawn an interactive OS-9 shell on USB-C serial /t1 (115200 8N1): on or off.
 t1_shell = off
 

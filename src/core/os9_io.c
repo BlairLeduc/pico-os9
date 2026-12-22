@@ -439,6 +439,7 @@ static size_t build_dev_descriptor(const os9_io_t *io, int dev_idx,
     const char *fmgr = "SCF";
     const char *drvr = "Null";
     uint8_t     mode = OS9_MODE_UPDAT;
+    uint32_t    port = 0u;
     uint8_t     opt_len = 0u;
     uint8_t     opts[36];
     memset(opts, 0, sizeof(opts));
@@ -450,7 +451,9 @@ static size_t build_dev_descriptor(const os9_io_t *io, int dev_idx,
             drvr    = "VTIO";
             opt_len = 36u; /* $12..$35: full CoCo 3 WindInt/xmode option block */
         } else if (dev->fm.scf != NULL && !dev->fm.scf->is_null) {
-            drvr    = "ACIA";
+            drvr    = (dev->fm.scf->driver != NULL) ? dev->fm.scf->driver : "ACIA";
+            if (dev->fm.scf->modes != 0u) mode = dev->fm.scf->modes;
+            port    = dev->fm.scf->port;
             opt_len = (uint8_t)OS9_SCF_OPTCNT;
         } else {
             drvr    = "Null";
@@ -533,9 +536,7 @@ static size_t build_dev_descriptor(const os9_io_t *io, int dev_idx,
     os9_put_be16(&out[0x09u], (uint16_t)fmgr_off); /* M$FMgr */
     os9_put_be16(&out[0x0Bu], (uint16_t)drvr_off); /* M$PDev */
     out[0x0Du] = mode;                             /* M$Mode */
-    out[0x0Eu] = 0u;                               /* M$Port (3 B) */
-    out[0x0Fu] = 0u;
-    out[0x10u] = 0u;
+    os9_put_be24(&out[0x0Eu], port);               /* M$Port */
     out[0x11u] = opt_len;                          /* M$Opt  */
     memcpy(&out[0x12u], opts, opt_len);
 
@@ -1644,6 +1645,7 @@ static void hook_on_io_cancel(os9_kernel_t *k, os9_proc_t *p, uint8_t sig,
         }
         dev->edit_in_progress = false;
         dev->edit_len         = 0u;
+        if (w->is_write) os9_scf_release(dev, p->pid);
     }
     w->active = false;
     os9_sys_err(p, sig);
@@ -2054,8 +2056,7 @@ void os9_io_scf_pump_tx(os9_io_t *io, os9_kernel_t *k, os9_scf_dev_t *dev) {
         }
         os9_proc_t *p = &k->procs[i];
         if (p->state != OS9_PROC_WAIT_IO) {
-            w->active = false;
-            continue;
+            continue; /* woken by a signal: hook_on_io_cancel ends the write */
         }
         os9_path_t *pd = get_sys_path(io, w->sys_path);
         if (pd == NULL || pd->dt_type != OS9_DT_SCF || pd->u.scf.dev != dev) {

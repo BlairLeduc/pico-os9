@@ -430,6 +430,16 @@ void sd_blk_core1_init(const os9_ini_t *cfg, sd_blk_boot_t *out) {
     }
 }
 
+bool sd_blk_core1_read_file(const char *path, void *buf, uint32_t len) {
+    if (!s_fat_mounted || f_open(&s_aux_fp, path, FA_READ) != FR_OK) {
+        return false;
+    }
+    UINT br = 0u;
+    bool ok = f_size(&s_aux_fp) == len && f_read(&s_aux_fp, buf, len, &br) == FR_OK && br == len;
+    (void)f_close(&s_aux_fp);
+    return ok;
+}
+
 static bool save_ini_core1(size_t len) {
     if (!s_fat_mounted || len == 0u || len >= sizeof(s_ini_buf)) {
         return false;
@@ -753,6 +763,14 @@ bool sd_blk_is_fat_mounted(void) {
 
 /* ---- Core 0 os9_block_dev_t RPC client --------------------------------- */
 
+static void (*s_wait_work)(void);
+
+void sd_blk_set_wait_work(void (*work)(void)) { s_wait_work = work; }
+
+void sd_blk_wait_work(void) {
+    if (s_wait_work != NULL) s_wait_work();
+}
+
 static bool rpc_call(uint8_t op, uint8_t slot, uint32_t lsn,
                      uint8_t *rd_buf, const uint8_t *wr_buf) {
     s_rpc.op   = op;
@@ -766,6 +784,7 @@ static bool rpc_call(uint8_t op, uint8_t slot, uint32_t lsn,
     s_rpc.state = RPC_PENDING;
 
     while (s_rpc.state != RPC_DONE) {
+        sd_blk_wait_work();
         tight_loop_contents();
     }
     __dmb();

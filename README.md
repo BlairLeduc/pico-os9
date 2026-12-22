@@ -26,6 +26,7 @@ Instead of emulating a TRS-80 Color Computer 3's GIME/PIA hardware, `pico-os9` i
   - CoCo 3 `WindInt`/`GrfDrv` graphics (`STy 1–8`) and PicoCalc native 320×320 graphics (`STy 16–22`) with `GFX2` support, Get/Put buffers, and the graphics pointer (`GCSet`, `PutGC`), and OS-9's own keyboard mouse (`SS.Mouse` / `SS.MsSig`).
 - **Peripherals & built-in tools:**
   - Stereo PWM5 DMA audio (`36.6 kHz`, 11/12-bit) for `$07` BEL and `SS.Tone`.
+  - **`/ssp`**, the voice of Tandy's Speech/Sound Cartridge (`echo I can talk. >/ssp`), given its two ROMs.
   - PicoCalc USB-C CH340C serial port as OS-9 **`/t1`** (`115200 8N1` default, `SS.ComSt` baud/framing, optional auto-shell).
   - Automatic local time from **`picocalc-shell`** (RP2350 AON timer + POWMAN timezone offset) when launched via the shell, falling back to an optional DS3231 I2C RTC on `GP4`/`GP5`, synced to OS-9 `date`/`setime` and FatFs timestamps.
   - Resident 6809 **`mount`** and **`pcalc`** utilities + **`F5` System Menu overlay** + SD-stored **`/os9/os9.ini`** (zero internal flash writes during normal operation).
@@ -59,11 +60,14 @@ Copy your disk images onto the microSD card:
   d2.dsk          # optional /d2 (or d2.vhd)
   d3.dsk          # optional /d3 (or d3.vhd)
   os9.ini         # optional configuration (see os9.ini.example)
+  pic-7040-510.bin # optional, for /ssp: the Speech/Sound Cartridge's firmware
+  sp0256-al2.bin  # optional, for /ssp: its speech chip's ROM
 ```
 
 **Auto-discovery order:**
 - **`/h0`:** Uses `boot_disk` from `/os9/os9.ini` if set; otherwise checks `/os9/boot.vhd`, `/os9/boot.dsk`, `/os9/dd.vhd`, `/os9/dd.dsk`, `/os9/h0.vhd`, `/os9/h0.dsk`, then the first `.vhd`/`.dsk` in `/os9/`, then `/`.
 - **`/d0`–`/d3`:** Uses `d0`–`d3` from `/os9/os9.ini` if explicitly set (`none` leaves a slot empty); otherwise auto-mounts `/os9/dN.vhd` or `/os9/dN.dsk` if present.
+- **`/ssp`:** Speaks what is written to it, a line at a time, when both of the cartridge's ROMs are there and are the dumps in [roms/README.md](roms/README.md). They are not distributed here. The cartridge's sound and music are not supported, only its speech.
 - **`/dd` (default boot drive):** Defaults to `/h0` (configurable via `dd = h0|d0..d3|r0|sd` in `/os9/os9.ini`). Just like OS-9 `SysGo`, `pico-os9` loads `/dd/cmds/shell`, executes `/dd/startup` if present (disable with `startup = off`), and starts the interactive `Shell+` with `pwd` = `/dd` and `pxd` = `/dd/cmds`.
 
 ### 3. Boot

@@ -43,7 +43,20 @@ typedef struct {
     uint8_t  decay;         /* 1 = linear/exponential bell decay          */
     int32_t  env_amp;       /* smoothed current amplitude (anti-click)    */
 
+    /* Speech (/ssp, os9_ssp.h), added to the voice above: a ring of samples at
+     * a rate of its own (Core 0 producer -> DMA IRQ consumer). It starts once
+     * OS9_SPEECH_START samples wait, or the producer has no more to come. */
+    int16_t           sp_ring[OS9_SPEECH_RING];
+    volatile uint32_t sp_head;
+    volatile uint32_t sp_tail;
+    volatile bool     sp_ended;     /* the producer's: no more to come        */
+    volatile bool     sp_playing;   /* the consumer's                         */
+    uint32_t          sp_step;      /* ring samples a frame, 16.16            */
+    uint32_t          sp_pos;       /* between sp_a and sp_b, 0.16            */
+    int32_t           sp_a, sp_b;
+
     /* Telemetry. */
+    volatile uint32_t sp_underruns;
     volatile uint32_t tones_queued;
     volatile uint32_t bells_queued;
     volatile uint32_t queue_drops;
@@ -63,6 +76,14 @@ bool os9_audio_push_tone(os9_audio_synth_t *s, uint8_t vol, uint8_t dur_ticks,
 
 /* Queue a short decaying console bell chime (~1,128 Hz, ~110 ms). */
 bool os9_audio_push_bell(os9_audio_synth_t *s);
+
+/* Speech: its rate; room for samples; samples, which must fit; no more to come
+ * for now; and whether any is still to be heard. */
+void     os9_audio_speech_rate(os9_audio_synth_t *s, uint32_t hz);
+uint32_t os9_audio_speech_room(const os9_audio_synth_t *s);
+void     os9_audio_speech_push(os9_audio_synth_t *s, const int16_t *pcm, uint32_t n);
+void     os9_audio_speech_end(os9_audio_synth_t *s);
+bool     os9_audio_speech_pending(const os9_audio_synth_t *s);
 
 /* Render `frames` mono signed-16-bit PCM samples into `out` (in SRAM on Pico). */
 void os9_audio_render_i16(os9_audio_synth_t *s, int16_t *out, size_t frames);

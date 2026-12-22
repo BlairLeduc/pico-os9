@@ -32,6 +32,10 @@
 #define OS9_MAX_VIRQS         16u     /* F$VIRQ polling table entries         */
 #define OS9_MAX_TIMALMS       16u     /* F$TimAlm per-process tick alarms     */
 #define OS9_TONE_QUEUE_LEN    16u     /* audio tone/bell FIFO (power of two)  */
+#define OS9_SPEECH_RING       1024u   /* /ssp's samples ahead of the speaker,
+                                       * 102 ms at 10 kHz (power of two)      */
+#define OS9_SPEECH_START      256u    /* of them, before speech starts        */
+#define OS9_SSP_FIFO          32u     /* characters the driver holds (ditto)  */
 
 /* ---- Carrier board SPI PSRAM RAM disk (/r0, design.md §5.3) ----------- */
 
