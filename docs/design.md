@@ -224,6 +224,7 @@ SPI PSRAM without conflicting with the debug/serial strategy:
 | Core 0 & Core 1 stacks + SDK/FatFs BSS | ~40 KB | Both cores have dedicated stacks |
 | **Total estimated SRAM** | **~208 KB** | **~312 KB headroom** for SRAM caching / future Wi-Fi or accelerators |
 | **Measured (M9, 2026-12-11)** | **~241 KB `.bss` + ~104 KB `.time_critical`/`.data` (`~345 KB` total)** | `text=323,660 B`, `bss=246,960 B` (includes 32 KB `pcalc bench` SRAM buffer); stacks `2,172/4,096 B` Core 0, `932/4,096 B` Core 1; ~175 KB SRAM headroom |
+| **Measured (`dev-w`, 2026-12-22)** | **~395 KB total** | `.bss` and everything before it end at `0x20062B48` (`__end__`), below the stacks' scratch banks at `0x20080000`: 119,992 B (~117 KB) free |
 
 #### QSPI PSRAM layout (8 MB = 1,024 × 8 KB blocks)
 
@@ -895,6 +896,47 @@ verification on the PicoCalc (`EL §14.3`).
   recorded from NitrOS-9 3.3.0 in XRoar, and the PicoCalc with each mode, Thexder's
   `Ctrl+J` among them.
 
+### M11 — Wi-Fi: `/N` and NitrOS-9's network commands (proposed, 2026-12-22)
+- On the Plus 2 W only, `telnet`, then `inetd` and `httpd`, run unmodified from
+  NitrOS-9 3.3.0's DriveWire disk. On a CoCo a DriveWire server on a PC makes their
+  connections; here the board does, with the SDK's `cyw43-driver` and lwIP. There is
+  no DriveWire: `dw`, its disks and its printer are not part of this, nor is TLS.
+  The Plus 2 build has no `/N`.
+- **The devices are SCF:** `/N1`-`/N4`, and `/N`, which opens the next one free, as `/w`
+  does. A new channel takes a command line, `tcp connect <host> <port>`,
+  `tcp listen <port> [options]`, `tcp join <n>` or `tcp kill <n>`, and answers a
+  line; after `connect` or `join` it carries the connection's bytes (§8 row 37).
+- **`src/core/os9_net.c` has the channels and the commands,** over a table of functions
+  (resolve, connect, listen, accept, send, receive, close) that `src/port/net.c` fills
+  from lwIP and the host tests fill with a fake. It includes neither.
+- **Core 1 owns the radio and lwIP,** polled from its loop (`pico_cyw43_arch_lwip_poll`),
+  with a ring each way for each channel, as `/t1` has. Core 0 never calls lwIP. A
+  full ring blocks the writer (`OS9_PROC_WAIT_IO`) or closes the TCP window; no byte is
+  dropped. The SDK's poll context waits in `sleep_until`, which Core 1 must not call
+  (`HW §9.7`), so it needs a context of our own that waits busily. The radio's bus
+  divider follows `clock_mhz` (`HW §3`).
+- **Memory:** the driver and lwIP cost 40,696 B of SRAM and 307,004 B of flash, measured
+  2026-12-22 as the difference between two small programs (SDK 2.3.1, 6 TCP
+  connections, 16 packet buffers), not in this firmware. The `dev-w` build has 119,992 B
+  of SRAM free, so about 79 KB would be left before the rings (about 16 KB). lwIP
+  must fit Core 1's 4 KB stack, or that grows.
+- **Settings:** the network's name and password are in `/os9/wifi.ini`, and without it the
+  radio is never powered. It is not in `os9.ini` because programs can read `/sd`,
+  and `httpd` serves absolute paths: `GET //sd/os9/os9.ini` would hand the password
+  to anyone on the network. `/sd` neither lists nor opens `wifi.ini`.
+- **Listening is off by default** (`net_listen = off` in `os9.ini`): `telnet` and `httpd` are
+  unencrypted, and `httpd` serves every file the system can read.
+- In three steps, each its own pull request:
+  1. **The radio alone:** join the network, and measure the join time, SRAM, Core 1's
+     stack, and what it does to the LCD, `/sd` and audio at 150 and 300 MHz. If audio
+     runs late or the panel stutters, stop here and think again.
+  2. **`/N` and `tcp connect`:** `telnet` to a BBS.
+  3. **`tcp listen`, `join` and `kill`:** `inetd`, with `login` and `httpd` under it.
+- **Gate:** `test_os9_net` runs the real `telnet` and `inetd` on the host against the fake,
+  with refused, unknown, dropped and slow connections; on the PicoCalc, a `telnet`
+  session of 30 minutes with `aud_late=0`, a lost access point that ends the session
+  with an error and not a hang, and a page from `httpd` read on another computer.
+
 ---
 
 ## 8. Unverified facts to settle from primary sources
@@ -942,3 +984,5 @@ measurement on the PicoCalc.
 | 34 | CoVDG's CoCo 2 graphics | What `$0F`-`$1D` draw, pixel for pixel, what `SS.DStat`, `SS.AAGBf` and `SS.SLGBf` answer, and the colours | **Settled (2026-12-22, host and PicoCalc; recorded in XRoar)** | From `nitros9` `level2/modules/covdg.asm` at the `v3.3.0` tag, and recorded on NitrOS-9 3.3.0 6309 in XRoar (`test_gfx_oracle` `vg256`, `vg128`, their `-circles` and `-fill`, `vgmode`, `vgbuf`). The 6809's CoVDG gives the same but for the two `-fill` cases, where it fills nothing and says nothing, as it does with no memory for the stack. Y goes up from the bottom and is 191 at most; X is halved in the 128 wide mode, but for a circle. `$17`, `$19` and `$1C` erase one shape. `$0F` with a mode over 1 is `E$BMode` (203), with the colour changed; its colour has bit 2 for the other set, and in the 128 wide mode bit 3 to be shown as 256 wide. A fill that needs over 128 spans kept goes on with those it has, and is error 245. `SS.DStat` gives the pixel at the cursor in A, the screen in X and the cursor in Y. `SS.AAGBf` gives 1, then 2, then is 203. `SS.SLGBf` past 2, or of one not there, is 187; it displays the screen only if X is not 0. The palette slots, 0-7 for 4 colours and 8-11 for 2, and the border, 9 or 11, are from XRoar's `tcc1014.c`, not from a real CoCo 3. Not copied: a line of one step across starts with what was on the stack; `$12` leaves its buffers' numbers behind, to be freed again; a fill from past the right edge, or in the stripes a bad mode leaves for a colour (it would never end); and a window come back to displays the screen that was displayed, not the one drawn on. The colours a television makes of a 256 wide screen are #36. |
 | 35 | Speech/Sound Cartridge under NitrOS-9 | What `SSPak` does with each character, when a write returns, what else it answers, and how much text the cartridge holds | **Settled (2026-12-22, host, from the source and the cartridge's firmware)** | From `nitros9` `level1/coco1/modules/sspak.asm` and `ssp.asm`, `level1/modules/scf.asm` and `ioman.asm`. Bit 7 is cleared; a control character is sent as a space, and a carriage return as itself; a space with 200 characters or more sent is a carriage return. The write returns when the cartridge stops speaking. SInit and STerm write 1 then 0 to `$FF7D`. Read is `E$BMode`, GetStat and SetStat `E$UnkSvc`. The descriptor's mode is `$52` (SHARE, PWRIT, WRITE), and IOMan refuses an open outside it with `E$BMode`. How much text the firmware holds, 254 characters, and that it wedges on the next, are from running it (the owner's dump) on `pico-coco3`'s model, not from a real cartridge. |
 | 36 | Artifact colours | What colours black and white pixels on a VDG screen make, and which pixel has which | **Settled (2026-12-22, host; against XRoar's renderer)** | XRoar 1.13's `vo_render.c`: its 2-bit table for *simple*, and its 5-bit one, XRoar's default, for *full*, with the phases its inputs KBRW (*blue*) and KRBW (*red*). `test_artifact_oracle` links that renderer and compares 16,000 lines drawn from random bytes, half of them with random palettes, in both modes, sets of colours and phases: every pixel is the same. Its colours are XRoar's, not measured on a real CoCo 3; nor is it known which phase a CoCo 3 starts in, so the setting's names say only which pair is blue. |
+| 37 | DriveWire's `tcp` commands on `/N` | What a program writes to a network channel, what comes back, and what ends it | **Partly settled (2026-12-22, from the source; nothing executed)** | From `nitros9` `lib/net.as`, `level1/cmds/telnet.as` and `inetd.as`, and `DriveWire/DriveWireServer` `DWAPITCP.java`, `DWVPortHandler.java` and `DWDefs.java`. A program opens `/N`, turns off echo and auto line feed, and writes the command ended by `$0D`. The answer is a line, `OK <text>` or `FAIL <nnn> <text>`, and `net.as` returns `nnn` as the error: 10 syntax, 120 network, 121 I/O, 122 unknown host, 123 no such connection. A listening channel gets `<n> <local port> <host>` and `$0D` for each caller, and `inetd` opens another `/N` to `tcp join <n>`, or `tcp kill <n>`s it. **Open:** what a program sees when the other end closes (`telnet` leaves on `S$HUP`), what the server's `telnet`, `protect` and `banner` options send, and whether the 3.3.0 binaries, older than this source, do the same |
+| 38 | The radio beside everything else | SRAM, Core 1 stack, join time, and its effect on the LCD, `/sd` and audio, at 150 and 300 MHz | **Open** | Settled by M11's first step on the PicoCalc |
