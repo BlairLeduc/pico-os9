@@ -96,10 +96,13 @@ static const struct {
     { "scinf40", NULL },    { "scinf80", NULL },    { "scinf5", NULL },
     { "scinf6", NULL },     { "scinf7", NULL },     { "scinf8", NULL },
     { "scinf-split", NULL }, { "tpoke40", NULL },   { "tpoke80", NULL },
+    { "vtext", NULL },      { "vctrl", NULL },      { "vcursor", NULL },
+    { "vescape", NULL },    { "vcase", NULL },      { "vcase-caps", NULL },
+    { "vstat", NULL },
 };
 
 enum { OP_WRITE = 1, OP_GETSTT = 2, OP_MOUSE = 3, OP_DUMP = 4, OP_OPEN = 5, OP_CLOSE = 6,
-       OP_USE = 7, OP_SETSTT = 9, OP_FILL = 10, OP_INFO = 11, OP_POKE = 12 };
+       OP_USE = 7, OP_SETSTT = 9, OP_FILL = 10, OP_INFO = 11, OP_POKE = 12, OP_VDG = 13 };
 
 #define SCREEN_MAX (160u * 200u)
 
@@ -295,6 +298,7 @@ static int replay(const char *name, bool say) {
     os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
     lock_check_start(&wm);
     memset(&proc, 0, sizeof(proc));
+    for (unsigned d = 0; d < OS9_DAT_SLOTS; d++) os9_vm_unmap_slot(&proc.vm, d);
     /* Opened and closed as the recorder's startup does: an open window holds one
      * of CoWin's window tables, which overlays take too. */
     os9_win_on_open(os9_win_get(&wm, 7u));
@@ -343,11 +347,13 @@ static int replay(const char *name, bool say) {
             proc.vm.cpu.x = (uint16_t)be16(&pl[1]);
             proc.vm.cpu.y = (uint16_t)be16(&pl[3]);
             err = os9_win_getstt(w, &proc, pl[0]);
-            /* D is an answer only from SS.FBRgs, and A from SS.Joy; from the rest it is
+            /* D is an answer only from SS.FBRgs, and A from SS.Joy and, on a VDG screen,
+             * SS.Cursr (vcase has the characters it gives); from the rest it is
              * the path's number and the code. */
             unsigned wd = be16(&rec[i]), wx = be16(&rec[i + 2u]), wy = be16(&rec[i + 4u]);
             unsigned d  = (unsigned)(proc.vm.cpu.a << 8) | proc.vm.cpu.b;
             if (pl[0] == OS9_SS_JOY) d = (d & 0xFF00u) | (wd & 0x00FFu);
+            else if (pl[0] == OS9_SS_CURSR && w->is_vdg) d = (d & 0xFF00u) | (wd & 0x00FFu);
             else if (pl[0] != OS9_SS_FBRGS) d = wd;
             if (err == OS9_E_OK && (d != wd || proc.vm.cpu.x != wx || proc.vm.cpu.y != wy)) {
                 bad++;
@@ -437,9 +443,46 @@ static int replay(const char *name, bool say) {
             }
             break;
         }
-        case OP_OPEN:
-            os9_win_on_open(os9_win_get(&wm, (uint8_t)(1u + pl[0])));
+        case OP_VDG: { /* SS.AlfaS: A, the cursor's offset, and what it maps */
+            stats++;
+            proc.vm.cpu.a = 0xEEu;
+            err = os9_win_getstt(w, &proc, OS9_SS_ALFAS);
+            unsigned wa = rec[i], wc = be16(&rec[i + 1u]);
+            i += 3u;
+            if (want_err != OS9_E_OK) break;
+            size_t packed = be16(&rec[i]);
+            if (unpack(&rec[i + 2u], packed, want, SCREEN_MAX) != OS9_VDG_BYTES) {
+                fprintf(stderr, "%s: a bad VDG screen\n", path);
+                return -1;
+            }
+            i += 2u + packed;
+            if (err != OS9_E_OK) break;
+            uint16_t at = proc.vm.cpu.x;
+            for (uint16_t b = 0; b < OS9_VDG_BYTES; b++) {
+                (void)os9_vm_read8(&proc.vm, (uint16_t)(at + b), &got[b]);
+            }
+            size_t first = 0u;
+            while (first < OS9_VDG_BYTES && got[first] == want[first]) first++;
+            if (first < OS9_VDG_BYTES || proc.vm.cpu.a != wa ||
+                (uint16_t)(proc.vm.cpu.y - at) != wc) {
+                bad++;
+                if (say) {
+                    fprintf(stderr, "  %s: after write %u, A=%u and the cursor at %u, NitrOS-9 "
+                            "A=%u at %u; screen the same up to %zu\n", name, writes,
+                            proc.vm.cpu.a, (unsigned)(uint16_t)(proc.vm.cpu.y - at), wa, wc, first);
+                }
+            }
             break;
+        }
+        case OP_OPEN: {
+            /* /w6 and /w5 are VDG screens, as the recorder's xmode made them. Which
+             * device it is does not show, so they take their slot's window here. */
+            os9_win_t *o = os9_win_get(&wm, (uint8_t)(1u + pl[0]));
+            if (n >= 4u && pl[3] == '6') o->scf.default_opts[OS9_SCF_PAR] = 1u;
+            if (n >= 4u && pl[3] == '5') o->scf.default_opts[OS9_SCF_PAR] = 0u;
+            os9_win_on_open(o);
+            break;
+        }
         case OP_CLOSE:
             os9_win_on_close(os9_win_get(&wm, (uint8_t)(1u + pl[0])));
             break;

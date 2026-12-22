@@ -448,6 +448,8 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     CHECK(os9_rbf_mount(vol, &io->rbf_cache, 0u, 0u, &bdev) == OS9_E_OK, "mount /h0");
     os9_io_register_rbf(io, "h0", vol, true);
 
+    CHECK(os9_io_install_dev_descriptors(io, k), "the descriptors, for xmode");
+
     int shell_mod = OS9_MOD_INVALID;
     CHECK(os9_io_load_module_file(io, k, "/h0/cmds/shell", &shell_mod) == OS9_E_OK,
           "load /h0/cmds/shell");
@@ -499,6 +501,22 @@ static int test_nitros9_multiwindow(const char *disk_name, os9_vm_cpu_mode_t cpu
     CHECK(!wm->wins[6].defined && wm->wins[6].open_refs == 0u, "/w6 is left behind");
     CHECK(wm->active_win == 0u && wm->wins[0].defined, "/term is not displayed (%u)",
           wm->active_win);
+
+    /* Its shell on a VDG screen, by xmode; and a window again, by xmode. */
+    feed_cmd(io, k, &wm->wins[0].scf, "xmode /w6 par=1 pag=10\rshell i=/w6&\r");
+    pump_until_idle(k, io, &wm->wins[6].scf, 6000u);
+    feed_cmd(io, k, &wm->wins[6].scf, "echo on the vdg\r");
+    CHECK(wm->wins[6].is_vdg, "xmode /w6 par=1 did not make it a VDG screen");
+    bool echoed = false;
+    for (unsigned r = 0; wm->wins[6].is_vdg && r < OS9_VDG_ROWS; r++) {
+        echoed |= memcmp(wm->wins[6].vdg.scr + r * OS9_VDG_COLS,
+                         "\x0f\x0e\x60\x14\x08\x05\x60\x16\x04\x07\x60", 11u) == 0;
+    }
+    CHECK(echoed, "nothing from echo on the VDG screen");
+    feed_cmd(io, k, &wm->wins[6].scf, "ex\r");
+    CHECK(!wm->wins[6].is_vdg && !wm->wins[6].defined, "the VDG screen is left behind");
+    feed_cmd(io, k, &wm->wins[0].scf, "xmode /w6 par=80 pag=18\recho back >/w6\r");
+    CHECK(!wm->wins[6].is_vdg, "xmode /w6 par=80 did not make it a window");
 
     /* 3. Execute REAL NitrOS-9 `wcreate` binary from /term to create:
      *    - /w1 as CoCo 3 STy 8 (320x192 16-color)
@@ -2544,6 +2562,187 @@ static int test_text_memory(void) {
     return 0;
 }
 
+/* CoVDG's screen in a window's place. What each code does is test_gfx_oracle's; here,
+ * which device has one, what of the memory is whose, and the picture. */
+static void vdg_picture(os9_win_mgr_t *wm, unsigned x, unsigned y, unsigned n, char *out) {
+    uint16_t line[OS9_PANEL_W];
+    os9_win_render_panel_scanline(wm, NULL, (uint16_t)y, line);
+    for (unsigned i = 0; i < n; i++) {
+        uint16_t c = line[x + i];
+        out[i] = c == os9_coco3_to_rgb565(0x12u) ? '.' : c == 0u ? '#' : '?';
+    }
+    out[n] = '\0';
+}
+
+static int test_vdg(void) {
+    static uint8_t       ram[64u * OS9_BLOCK_SIZE];
+    static os9_kernel_t  k;
+    static os9_win_mgr_t wm;
+    static os9_proc_t    p;
+    bool is_text, full, st;
+    uint8_t v8 = 0u;
+    char pic[OS9_PANEL_W + 1u];
+
+    os9_kernel_init(&k, ram, 64u, OS9_VM_CPU_6309_NAT);
+    os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
+    lock_check_start(&wm);
+    for (unsigned d = 0; d < OS9_DAT_SLOTS; d++) os9_vm_unmap_slot(&p.vm, d);
+    const uint16_t free0 = k.mem.free_blocks;
+    os9_win_t *t = os9_win_get(&wm, 0u), *w = os9_win_get(&wm, 6u);
+
+    /* The descriptor decides, when the device is first used, and only then. */
+    os9_win_on_open(w);
+    CHECK(!w->is_vdg, "a window by default");
+    w->scf.default_opts[OS9_SCF_PAR] = 1u;
+    os9_win_on_open(w);
+    win_send(w, (const uint8_t *)"a", 1u);
+    CHECK(!w->is_vdg && w->defined, "changed under an open window");
+    os9_win_on_close(w);
+    os9_win_on_close(w);
+    t->scf.default_opts[OS9_SCF_PAR] = 1u;
+    os9_win_on_open(t);
+    CHECK(!t->is_vdg && t->defined, "/term is a window");
+    os9_win_on_close(t);
+    os9_win_on_attach(w); /* iniz */
+    CHECK(w->is_vdg && w->defined && k.mem.free_blocks == free0 - 1u, "no VDG screen");
+    CHECK(w->scf.default_opts[OS9_SCF_PAG] == 16u, "a page is %u lines",
+          w->scf.default_opts[OS9_SCF_PAG]);
+    os9_win_on_open(w);
+    CHECK(k.mem.free_blocks == free0 - 1u, "and another");
+
+    /* /w is a window, on whatever device it finds. */
+    for (unsigned i = 1; i < OS9_MAX_WINDOWS; i++) {
+        os9_win_get(&wm, (uint8_t)i)->scf.default_opts[OS9_SCF_PAR] = 1u;
+    }
+    os9_win_t *dyn = os9_win_get(&wm, os9_win_alloc_dynamic(&wm));
+    CHECK(dyn->win_id == 1u, "/w is /w%u", dyn->win_id);
+    os9_win_on_open(dyn);
+    CHECK(!dyn->is_vdg, "/w is a VDG screen");
+    os9_win_on_close(dyn);
+    os9_win_on_open(dyn);
+    CHECK(dyn->is_vdg, "but /w1 is one after it");
+    os9_win_on_close(dyn);
+
+    /* F3 comes to it. Its characters, black on green in a black border. */
+    CHECK(os9_win_cycle(&wm) == 6u, "F3 goes to /w%u", wm.active_win);
+    win_send(w, (const uint8_t *)"\x05\x20Ti!\x80\x86\xff\x0d\x0aT", 11u);
+    w->vdg.scr[3] = 0x14u; /* t */
+    vdg_picture(&wm, 30u, 64u + 1u, 12u, pic);
+    CHECK(strcmp(pic, "#########...") == 0, "the top of the T is '%s'", pic);
+    vdg_picture(&wm, 0u, 64u, OS9_PANEL_W, pic);
+    CHECK(strspn(pic, "#") == 32u && strcmp(pic + 288u, "################################") == 0,
+          "the border is not 32 wide each side");
+    vdg_picture(&wm, 0u, 63u, OS9_PANEL_W, pic);
+    CHECK(strspn(pic, "#") == OS9_PANEL_W, "nor 64 high");
+    vdg_picture(&wm, 0u, 64u + 191u, OS9_PANEL_W, pic);
+    CHECK(pic[40] == '.', "the last line is not there");
+    vdg_picture(&wm, 0u, 64u + 192u, OS9_PANEL_W, pic);
+    CHECK(strspn(pic, "#") == OS9_PANEL_W, "nor the border below it");
+
+    /* Blocks: $86 has the top right and bottom left ones, in colour 0 on black. */
+    uint16_t line[OS9_PANEL_W];
+    w->vdg.scr[4] = 0x86u;
+    w->vdg.scr[5] = 0xB9u; /* top left and bottom right, in colour 3 */
+    const uint16_t green = os9_coco3_to_rgb565(0x12u), red = os9_coco3_to_rgb565(0x24u);
+    os9_win_render_panel_scanline(&wm, NULL, 64u + 5u, line);
+    CHECK(line[67] == 0u && line[68] == green && line[72] == red && line[76] == 0u, "a block's top");
+    os9_win_render_panel_scanline(&wm, NULL, 64u + 6u, line);
+    CHECK(line[67] == green && line[68] == 0u && line[72] == 0u && line[76] == red, "and its bottom");
+
+    /* Inverse, and lower case, which without bit 0 of the option is inverse too. */
+    w->vdg.scr[0] = 0x20u; /* inverse space */
+    w->vdg.scr[1] = 0x01u; /* a, or inverse A */
+    vdg_picture(&wm, 32u, 64u, 16u, pic);
+    CHECK(strcmp(pic, "########........") == 0, "an inverse space and an a are '%s'", pic);
+    w->vdg.lower = false;
+    vdg_picture(&wm, 32u, 64u, 16u, pic);
+    CHECK(strcmp(pic, "################") == 0, "an inverse A's top is '%s'", pic);
+    w->vdg.lower = true;
+
+    /* Its colours are its own palette, and a change of one shows. */
+    win_send(w, (const uint8_t *)"\x1b\x31\x0d\x24", 4u);
+    os9_win_render_panel_scanline(&wm, NULL, 64u + 100u, line);
+    CHECK(line[100] == red, "palette 13 is not the page");
+    win_send(w, (const uint8_t *)"\x1b\x30", 2u);
+    os9_win_render_panel_scanline(&wm, NULL, 64u + 100u, line);
+    CHECK(line[100] == green, "the default palette");
+
+    /* What changed is drawn, whoever changed it. */
+    (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 0u && !is_text, "nothing did");
+    win_send(w, (const uint8_t *)"\x02\x20\x23x", 4u);
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) == 1u << ((64u + 36u) >> 4),
+          "row 3 is not drawn");
+    p.held_slots = 0u;
+    CHECK(os9_win_getstt(w, &p, OS9_SS_ALFAS) == OS9_E_OK, "SS.AlfaS");
+    const uint16_t at = p.vm.cpu.x;
+    CHECK(os9_vm_read8(&p.vm, (uint16_t)(at + 96u), &v8) && v8 == 0x18u, "x is $%02X", v8);
+    CHECK(os9_vm_write8(&p.vm, (uint16_t)(at + 5u * 32u), 0x41u), "write to it");
+    CHECK(os9_win_consume_dirty(&wm, &is_text, &full, &st) ==
+          ((1u << ((64u + 60u) >> 4)) | (1u << ((64u + 71u) >> 4))), "a program's write is not drawn");
+    CHECK(os9_win_getstt(w, &p, OS9_SS_ALFAS) == OS9_E_OK && p.vm.cpu.x == at, "mapped again");
+    CHECK(k.mem.refcnt[w->vdg_blk] == 2u, "held %u times", k.mem.refcnt[w->vdg_blk] - 1u);
+
+    /* A window cannot be put on it. */
+    os9_win_t *o = os9_win_get(&wm, 2u);
+    o->scf.default_opts[OS9_SCF_PAR] = OS9_PAR_WINDOW;
+    os9_win_on_open(o);
+    CHECK(send_err(o, (const uint8_t *)"\x1b\x20\xff\x22\x00\x05\x05\x00\x01", 9u) == OS9_E_IWDEF,
+          "a window on a VDG screen");
+    os9_win_on_close(o);
+
+    /* It has none of CoWin's window tables: /term's overlays have all but one of them. */
+    unsigned nest = 0u;
+    while (nest < 40u && send_err(t, (const uint8_t *)"\x1b\x22\x01\x00\x00\x02\x02\x00\x01", 9u) ==
+                         OS9_E_OK) nest++;
+    CHECK(nest == OS9_WIN_TABLES - 1u, "%u overlays beside a VDG screen", nest);
+    for (; nest > 0u; nest--) win_send(t, (const uint8_t *)"\x1b\x23", 2u);
+
+    /* The mouse is where it is, on the CoCo's 640 by 192, in no window's own pixels. */
+    os9_win_mouse_move(&wm, (int16_t)(500 - wm.mouse.x), (int16_t)(150 - wm.mouse.y));
+    p.vm.cpu.x = (uint16_t)(at + 0x400u);
+    CHECK(os9_win_getstt(w, &p, OS9_SS_MOUSE) == OS9_E_OK, "SS.Mouse");
+    const uint8_t *pkt = os9_mem_ptr(&k.mem, w->vdg_blk) + 0x400u;
+    CHECK(pkt[22] == 0u && memcmp(pkt + 24, pkt + 28, 4u) == 0 &&
+          pkt[24] * 256u + pkt[25] == 500u && pkt[27] == 150u, "the mouse is at %u, %u",
+          pkt[28] * 256u + pkt[29], pkt[31]);
+
+    /* A screen of a program's own goes over it, and $0E is back to it. */
+    p.pid = 3u;
+    p.vm.cpu.x = 1u;
+    CHECK(os9_win_setstt(w, &p, OS9_SS_ASCRN, &k) == OS9_E_OK && p.vm.cpu.y == 1u, "SS.AScrn");
+    CHECK(os9_win_setstt(w, &p, OS9_SS_DSCRN, &k) == OS9_E_OK && w->ascrn_active == 1u, "SS.DScrn");
+    win_send(w, (const uint8_t *)"\x0e", 1u);
+    CHECK(w->ascrn_active == 0u, "$0E does not show the text");
+    p.vm.cpu.y = 1u;
+    CHECK(os9_win_setstt(w, &p, OS9_SS_FSCRN, &k) == OS9_E_OK, "SS.FScrn");
+
+    /* It goes with its last user, but not from a program that has it mapped. */
+    const uint16_t blk = w->vdg_blk;
+    os9_win_on_close(w);
+    CHECK(w->is_vdg, "it is attached");
+    os9_win_on_detach(w);
+    CHECK(!w->is_vdg && !w->defined && wm.active_win == 0u, "it is left behind");
+    CHECK(k.mem.refcnt[blk] == 1u && k.mem.free_blocks == free0 - 1u, "taken from a program");
+    os9_mem_release(&k.mem, blk);
+
+    /* With no memory, an error, and a screen once there is some. */
+    static uint16_t took[65]; /* and the one that says there are no more */
+    unsigned n = 0u;
+    while ((took[n] = os9_mem_alloc(&k.mem, OS9_BLK_RAM_IN_USE, false)) != OS9_DAT_FREE) n++;
+    os9_win_on_open(w);
+    CHECK(os9_win_put_byte(w, NULL, 'a') == OS9_E_NORAM &&
+          os9_win_getstt(w, &p, OS9_SS_SCSIZ) == OS9_E_NORAM, "made of nothing");
+    os9_win_on_close(w);
+    CHECK(!w->is_vdg, "what was never made is left behind");
+    os9_win_on_open(w);
+    os9_mem_release(&k.mem, took[0]);
+    CHECK(os9_win_put_byte(w, NULL, 'a') == OS9_E_OK && w->vdg.scr[0] == 0x01u, "not made later");
+    os9_win_on_close(w);
+    CHECK(lock_check_end() == 0u, "the lock");
+    return 0;
+}
+
 int main(void) {
     if (test_keyboard_mouse() != 0) return 1;
     if (test_pointer() != 0) return 1;
@@ -2561,6 +2760,7 @@ int main(void) {
     if (test_two_cores() != 0) return 1;
     if (test_unused_windows() != 0) return 1;
     if (test_text_memory() != 0) return 1;
+    if (test_vdg() != 0) return 1;
 
     int rc6809 = test_nitros9_multiwindow("nos96809l2v030300coco3_40d_1.dsk",
                                           OS9_VM_CPU_6809);
