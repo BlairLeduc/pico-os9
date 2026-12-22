@@ -15,6 +15,7 @@
 
 #include "config.h"
 #include "os9_joy.h"
+#include "os9_vdg_gfx.h"
 #include "os9_vm.h"
 
 #define OS9_INI_KBD_UNSET  0xFFu   /* leave keyboard backlight untouched */
@@ -34,6 +35,8 @@ typedef struct {
     uint8_t            console_sty;       /* OS9_STY_PC_40/53/64/80X32       */
     bool               status_bar;        /* default true                    */
     bool               subpixel;          /* view: default true, by sub-pixel */
+    os9_artifacts_t    artifacts;         /* a VDG screen's: default simple  */
+    os9_artifact_phase_t artifact_phase;  /* default blue                    */
     os9_joy_mode_t     joystick;          /* the keyboard joystick: default off */
     os9_ramdisk_mode_t ramdisk_mode;      /* default OS9_RAMDISK_PRESERVE    */
     char               ramdisk_path[OS9_INI_PATH_MAX];

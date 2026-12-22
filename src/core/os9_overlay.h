@@ -3,7 +3,7 @@
  * Pure C11, zero Pico SDK headers, zero malloc/free (AGENTS.md).
  * Renders a centered modal menu on top of the active 320x320 RGB565 panel
  * scanlines for live /d0../d3 disk mount/swap, VM speed, status bar, view,
- * LCD/keyboard backlight, and clean soft reboot.
+ * artifact colours, joystick, LCD/keyboard backlight, and clean soft reboot.
  */
 #ifndef PICO_OS9_OVERLAY_H
 #define PICO_OS9_OVERLAY_H
@@ -13,12 +13,13 @@
 
 #include "config.h"
 #include "os9_keymap.h"
+#include "os9_vdg_gfx.h"
 
 #define OS9_OVERLAY_MAX_DRIVES 4u  /* /d0 .. /d3 */
 #define OS9_OVERLAY_MAX_IMGS   16u
 #define OS9_OVERLAY_PATH_MAX   96u
 #define OS9_OVERLAY_COLS       42u
-#define OS9_OVERLAY_ROWS       18u
+#define OS9_OVERLAY_ROWS       20u
 
 typedef enum {
     OS9_OV_VIEW_MAIN   = 0,
@@ -55,6 +56,9 @@ typedef struct {
     /* How a 640-wide screen is shown: by sub-pixel (true), or averaged. */
     bool (*on_get_view)(void *ctx);
     void (*on_set_view)(void *ctx, bool subpixel);
+    /* A VDG graphics screen's artifact colours. */
+    void (*on_get_artifacts)(void *ctx, os9_artifacts_t *how, os9_artifact_phase_t *phase);
+    void (*on_set_artifacts)(void *ctx, os9_artifacts_t how, os9_artifact_phase_t phase);
     uint32_t (*on_get_speed_khz)(void *ctx);
     void (*on_set_speed_khz)(void *ctx, uint32_t khz);
     bool (*on_save_ini)(void *ctx);
@@ -74,6 +78,8 @@ typedef struct {
     uint8_t              kbd_bkl;     /* 0..240                              */
     os9_joy_mode_t       joystick;    /* the keyboard joystick               */
     bool                 subpixel;    /* the view: by sub-pixel, or averaged */
+    os9_artifacts_t      artifacts;   /* a VDG graphics screen's             */
+    os9_artifact_phase_t artifact_phase;
     uint32_t             speed_khz;   /* 0=Max, 3580, 1790 (CoCo 3), 895     */
 
     char                 imgs[OS9_OVERLAY_MAX_IMGS][OS9_OVERLAY_PATH_MAX];

@@ -119,15 +119,26 @@ Its one condition applies to source, and `ffconf.h` carries the notice for
 that reason. Binary redistribution has no condition in this version of the
 licence; the notice is reproduced here anyway.
 
-## XRoar, the CPU oracles' reference
+## The artifact colours — XRoar
+
+The tables `k_art2` and `k_art5` in `src/core/os9_vdg_gfx.c` (`docs/design.md` §6.1) are the
+colours of XRoar's 2-bit and 5-bit cross-colour tables in `src/vo_render.c`, written as
+RGB565; `k_art5` was copied from pico-coco. Only the colours were taken; the code that uses
+them is this project's, held to XRoar's renderer by `test_artifact_oracle`. XRoar is Ciaran
+Anscomb's, under the GPL-3.0-or-later, as this project is.
+
+## XRoar, the oracles' reference
 
 Not in the tree, and in no image. `tools/fetch-xroar.sh` clones it at the
 pinned release (1.13) into the gitignored `reference/`. CMake compiles its
 `src/mc6809/mc6809.c`, `src/mc6809/hd6309.c` and `portalib/delegate.c` from
 that checkout into `test_mc6809_oracle` and `test_hd6309_oracle` alone,
 through `test/host/xroar_cpu.c`, pico-coco3's driver. The cycle counts in
-`src/core/mc6809.c` were checked against it. XRoar is Ciaran Anscomb's,
-under the GPL-3.0-or-later.
+`src/core/mc6809.c` were checked against it. Its renderer, `src/vo_render.c` with
+`ntsc.c`, `filter.c`, `colourspace.c`, `messenger.c`, `ui.c`, `vdg_palette.c` and portalib's
+`delegate.c`, `xmalloc.c`, `intfuncs.c` and `slist.c`, is compiled the same way into
+`test_artifact_oracle` alone, through `test/host/xroar_render.c`, pico-coco's driver.
+XRoar is Ciaran Anscomb's, under the GPL-3.0-or-later.
 
 ## The Speech/Sound Cartridge
 

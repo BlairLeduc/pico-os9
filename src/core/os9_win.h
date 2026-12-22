@@ -278,6 +278,9 @@ typedef struct os9_win_mgr {
     volatile bool       status_dirty;    /* status bar 10px band needs redraw   */
 
     volatile bool       subpixel;        /* lines 640 wide by the panel's stripes */
+    os9_artifacts_t      artifacts;      /* a VDG graphics screen's (design.md §6.1) */
+    os9_artifact_phase_t artifact_phase; /* as it was asked for                 */
+    bool                artifact_red;    /* and as it is, random or not         */
     uint8_t             wide[OS9_WIDE_W]; /* one, kept off Core 1's small stack  */
     bool                blink_off;       /* blinking text is in its hidden half */
 
@@ -366,6 +369,11 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled);
  * stripes, or two pixels averaged. 80-column text is in the 8x10 font, made bold, by
  * stripes and the 4x10 one otherwise. */
 void os9_win_set_subpixel(os9_win_mgr_t *mgr, bool enabled);
+
+/* The artifact colours of a VDG graphics screen. A change to the random phase takes `coin`
+ * for it, and it stays so until the phase is changed again. */
+void os9_win_set_artifacts(os9_win_mgr_t *mgr, os9_artifacts_t how, os9_artifact_phase_t phase,
+                           bool coin);
 
 /* Allocate the first unused window 1..7 for dynamic `/w` open.
  * Returns win_id (1..7) or 0 on exhaustion. */

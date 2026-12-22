@@ -167,3 +167,29 @@ foreach(cpu mc6809 hd6309)
     add_test(NAME test_${cpu}_oracle COMMAND test_${cpu}_oracle)
     set_tests_properties(test_${cpu}_oracle PROPERTIES SKIP_RETURN_CODE 77 LABELS oracle)
 endforeach()
+
+# The artifact colours (design.md §8 #36) against XRoar's composite renderers, the same way:
+# pico-coco's xroar_render.c drives them.
+if (EXISTS ${PICO_OS9_XROAR_DIR}/src/vo_render.c)
+    set(xr ${PICO_OS9_XROAR_DIR})
+    add_library(xroar_render STATIC
+        ${xr}/src/vo_render.c ${xr}/src/ntsc.c ${xr}/src/filter.c ${xr}/src/colourspace.c
+        ${xr}/src/messenger.c ${xr}/src/ui.c ${xr}/src/vdg_palette.c
+        ${xr}/portalib/delegate.c ${xr}/portalib/xmalloc.c ${xr}/portalib/intfuncs.c
+        ${xr}/portalib/slist.c xroar_render.c)
+    target_include_directories(xroar_render PRIVATE
+        ${xr} ${xr}/src ${xr}/portalib ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(xroar_render PROPERTIES C_EXTENSIONS ON)
+    target_compile_options(xroar_render PRIVATE -fno-sanitize=undefined)
+
+    add_executable(test_artifact_oracle test_artifact_oracle.c)
+    target_link_libraries(test_artifact_oracle PRIVATE pico_os9_core xroar_render m)
+    target_compile_options(test_artifact_oracle PRIVATE ${PICO_OS9_WARNINGS})
+else()
+    add_executable(test_artifact_oracle test_skip.c)
+    target_compile_definitions(test_artifact_oracle PRIVATE
+        SKIP_REASON="no XRoar checkout: run tools/fetch-xroar.sh")
+endif()
+target_include_directories(test_artifact_oracle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME test_artifact_oracle COMMAND test_artifact_oracle)
+set_tests_properties(test_artifact_oracle PROPERTIES SKIP_RETURN_CODE 77 LABELS oracle)

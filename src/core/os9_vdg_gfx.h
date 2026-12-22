@@ -35,6 +35,27 @@ typedef struct {
     bool           css;         /* the other set of colours                */
 } os9_vdgfx_view_t;
 
+/* The colours an NTSC television makes of black and white pixels, as pico-coco has them:
+ * none, a pair of pixels at a time, or each pixel by the two either side of it. */
+typedef enum {
+    OS9_ARTIFACTS_OFF,
+    OS9_ARTIFACTS_SIMPLE,
+    OS9_ARTIFACTS_FULL,
+    OS9_ARTIFACTS_COUNT
+} os9_artifacts_t;
+
+/* Which colour a black pixel and then a white one make: the other way round is the other. */
+typedef enum {
+    OS9_PHASE_BLUE,
+    OS9_PHASE_RED,
+    OS9_PHASE_RANDOM,           /* one of the two, chosen at boot */
+    OS9_PHASE_COUNT
+} os9_artifact_phase_t;
+
+/* As os9.ini has them. */
+const char *os9_artifacts_key(os9_artifacts_t how);
+const char *os9_artifact_phase_key(os9_artifact_phase_t phase);
+
 /* $0F's two parameters: E$BMode, with the colour changed, for a mode there is none of. */
 uint8_t os9_vdgfx_mode(os9_vdgfx_t *g, uint8_t mode, uint8_t colour);
 os9_vdgfx_view_t os9_vdgfx_view(const os9_vdgfx_t *g);
@@ -52,5 +73,9 @@ uint8_t os9_vdgfx_at_cursor(const os9_vdgfx_t *g);
 void     os9_vdgfx_line(const os9_vdgfx_view_t *v, uint16_t line, const uint16_t pal[16],
                         uint16_t out[OS9_VDGFX_W]);
 uint16_t os9_vdgfx_border(const os9_vdgfx_view_t *v, const uint16_t pal[16]);
+
+/* The artifact colours of a line already drawn, with `edge` the border's colour. Only what
+ * is drawn in black ($0000) or white ($FFFF) has any. */
+void os9_vdgfx_artifacts(os9_artifacts_t how, bool red, uint16_t edge, uint16_t px[OS9_VDGFX_W]);
 
 #endif /* PICO_OS9_VDG_GFX_H */

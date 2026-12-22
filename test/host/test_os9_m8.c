@@ -776,6 +776,18 @@ static void ov_m_set_joy(void *ctx, os9_joy_mode_t j) { (void)ctx; ov_m_joy = j;
 static bool ov_m_sub = true;
 static bool ov_m_get_view(void *ctx) { (void)ctx; return ov_m_sub; }
 static void ov_m_set_view(void *ctx, bool sub) { (void)ctx; ov_m_sub = sub; }
+static os9_artifacts_t      ov_m_art   = OS9_ARTIFACTS_SIMPLE;
+static os9_artifact_phase_t ov_m_phase = OS9_PHASE_RED;
+static void ov_m_get_art(void *ctx, os9_artifacts_t *how, os9_artifact_phase_t *phase) {
+    (void)ctx;
+    *how   = ov_m_art;
+    *phase = ov_m_phase;
+}
+static void ov_m_set_art(void *ctx, os9_artifacts_t how, os9_artifact_phase_t phase) {
+    (void)ctx;
+    ov_m_art   = how;
+    ov_m_phase = phase;
+}
 
 static int test_overlay_menu(void) {
     ov_mock_t m;
@@ -800,6 +812,8 @@ static int test_overlay_menu(void) {
         .on_set_joy       = ov_m_set_joy,
         .on_get_view      = ov_m_get_view,
         .on_set_view      = ov_m_set_view,
+        .on_get_artifacts = ov_m_get_art,
+        .on_set_artifacts = ov_m_set_art,
     };
 
     os9_overlay_t ov;
@@ -865,10 +879,28 @@ static int test_overlay_menu(void) {
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER));
     M8_CHECK(ov_m_sub);
 
-    /* Down -> Joystick (item 7), as it was when the menu opened. Right goes to the
+    /* Down -> Artifacts (item 7) and Phase (item 8), each round its three either way. */
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN));
+    M8_CHECK(ov.sel == 7u && memcmp(ov.snap_chars[9], "> Artifacts : Simple ", 21u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
+    M8_CHECK(ov_m_art == OS9_ARTIFACTS_FULL && memcmp(ov.snap_chars[9], "> Artifacts : Full ", 19u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
+    M8_CHECK(ov_m_art == OS9_ARTIFACTS_OFF && memcmp(ov.snap_chars[9], "> Artifacts : Off ", 18u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_LEFT));
+    M8_CHECK(ov_m_art == OS9_ARTIFACTS_FULL && ov_m_phase == OS9_PHASE_RED);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN));
+    M8_CHECK(ov.sel == 8u && memcmp(ov.snap_chars[10], "> Phase     : Red ", 18u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
+    M8_CHECK(ov_m_phase == OS9_PHASE_RANDOM && memcmp(ov.snap_chars[10], "> Phase     : Random ", 21u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER));
+    M8_CHECK(ov_m_phase == OS9_PHASE_BLUE && memcmp(ov.snap_chars[10], "> Phase     : Blue ", 19u) == 0);
+    M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_LEFT));
+    M8_CHECK(ov_m_phase == OS9_PHASE_RANDOM && ov_m_art == OS9_ARTIFACTS_FULL);
+
+    /* Down -> Joystick (item 9), as it was when the menu opened. Right goes to the
      * right port's analog stick, and on round to the left's; Left comes back. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN));
-    M8_CHECK(ov.sel == 7u && memcmp(ov.snap_chars[9], "> Joystick  : R Digital ", 24u) == 0);
+    M8_CHECK(ov.sel == 9u && memcmp(ov.snap_chars[11], "> Joystick  : R Digital ", 24u) == 0);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
     M8_CHECK(ov_m_joy == OS9_JOY_R_ANALOG);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
@@ -876,23 +908,23 @@ static int test_overlay_menu(void) {
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
     M8_CHECK(ov_m_joy == OS9_JOY_L_DIGITAL);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
-    M8_CHECK(ov_m_joy == OS9_JOY_OFF && memcmp(ov.snap_chars[9], "> Joystick  : Off ", 18u) == 0);
+    M8_CHECK(ov_m_joy == OS9_JOY_OFF && memcmp(ov.snap_chars[11], "> Joystick  : Off ", 18u) == 0);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_LEFT));
     M8_CHECK(ov_m_joy == OS9_JOY_L_DIGITAL);
 
-    /* Down -> LCD Bright (item 8), Right -> 144 */
+    /* Down -> LCD Bright (item 10), Right -> 144 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
     M8_CHECK(m.lcd_bkl == 144u);
 
-    /* Down -> Key Bright (item 9), Right -> 48 */
+    /* Down -> Key Bright (item 11), Right -> 48 */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN));
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_RIGHT));
     M8_CHECK(m.kbd_bkl == 48u);
 
-    /* Down -> Save /os9/os9.ini (item 10): NULL callback -> failed message. */
+    /* Down -> Save /os9/os9.ini (item 12): NULL callback -> failed message. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN));
-    M8_CHECK(ov.sel == 10u);
+    M8_CHECK(ov.sel == 12u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER));
     M8_CHECK(strstr(ov.msg, "failed") != NULL);
 
@@ -906,18 +938,18 @@ static int test_overlay_menu(void) {
     M8_CHECK(m.saves == 2 && strstr(ov.msg, "failed") != NULL);
 
     /* Verify scanline compositing draws cyan border (0x07FF) inside modal box.
-     * Box height = 18*10 + 16 = 196 px -> OV_BOX_Y = (320 - 196) / 2 = 62. */
+     * Box height = 20*10 + 16 = 216 px -> OV_BOX_Y = (320 - 216) / 2 = 52. */
     uint16_t row[OS9_PANEL_W];
     memset(row, 0, sizeof(row));
-    os9_overlay_composite_scanline(&ov, 61u, row);
+    os9_overlay_composite_scanline(&ov, 51u, row);
     M8_CHECK(row[26] == 0x0000u);
-    os9_overlay_composite_scanline(&ov, 62u, row);
+    os9_overlay_composite_scanline(&ov, 52u, row);
     M8_CHECK(row[26] == 0x07FFu);
     M8_CHECK(row[0] == 0x0000u);
 
-    /* Down -> Soft Reboot (item 11): closes overlay and invokes on_reboot. */
+    /* Down -> Soft Reboot (item 13): closes overlay and invokes on_reboot. */
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_DOWN));
-    M8_CHECK(ov.sel == 11u);
+    M8_CHECK(ov.sel == 13u);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER));
     M8_CHECK(!ov.open && m.reboots == 1);
 
@@ -931,12 +963,12 @@ static int test_overlay_menu(void) {
     M8_CHECK(ov.open);
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_F5));
     M8_CHECK(!ov.open);
-    /* The last row, Close Menu (item 12), is above the rule, and Enter closes. */
+    /* The last row, Close Menu (item 14), is above the rule, and Enter closes. */
     os9_overlay_open(&ov);
     ov.sel = 0u;
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_UP));
-    M8_CHECK(ov.sel == 12u && memcmp(ov.snap_chars[14], "> Close Menu ", 13u) == 0);
-    M8_CHECK(ov.snap_chars[15][0] == '-' && ov.snap_chars[15][OS9_OVERLAY_COLS - 1u] == '-');
+    M8_CHECK(ov.sel == 14u && memcmp(ov.snap_chars[16], "> Close Menu ", 13u) == 0);
+    M8_CHECK(ov.snap_chars[17][0] == '-' && ov.snap_chars[17][OS9_OVERLAY_COLS - 1u] == '-');
     M8_CHECK(os9_overlay_handle_key(&ov, OS9_KBD_PRESS, OS9_PCKEY_ENTER));
     M8_CHECK(!ov.open);
     os9_overlay_open(&ov);

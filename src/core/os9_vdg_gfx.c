@@ -319,3 +319,97 @@ void os9_vdgfx_line(const os9_vdgfx_view_t *v, uint16_t line, const uint16_t pal
 uint16_t os9_vdgfx_border(const os9_vdgfx_view_t *v, const uint16_t pal[16]) {
     return pal[v->css ? 11u : 9u];
 }
+
+/* ---- Artifact colours (design.md §6.1, §8 #36) -------------------------- */
+
+#define RGB565(r, g, b) \
+    ((uint16_t)((((r) & 0xF8u) << 8) | (((g) & 0xFCu) << 3) | ((b) >> 3)))
+
+const char *os9_artifacts_key(os9_artifacts_t how) {
+    static const char *const k[] = { "off", "simple", "full" };
+    return k[how < OS9_ARTIFACTS_COUNT ? how : OS9_ARTIFACTS_OFF];
+}
+
+const char *os9_artifact_phase_key(os9_artifact_phase_t phase) {
+    static const char *const k[] = { "blue", "red", "random" };
+    return k[phase < OS9_PHASE_COUNT ? phase : OS9_PHASE_BLUE];
+}
+
+/* XRoar 1.13's 2-bit table (vo_render.c), by phase and by a pair of pixels, left then right. */
+static const uint16_t k_art2[2][4] = {
+    { 0x0000u, RGB565(0x00, 0x80, 0xFF), RGB565(0xFF, 0x80, 0x00), 0xFFFFu },
+    { 0x0000u, RGB565(0xFF, 0x80, 0x00), RGB565(0x00, 0x80, 0xFF), 0xFFFFu },
+};
+
+/* And its 5-bit one, by phase and by the five pixels centred on one, the leftmost in bit 4,
+ * a bit set where the pixel is white. The first is the blue phase's on even pixels. */
+static const uint16_t k_art5[2][32] = {
+    {
+        RGB565(0x00, 0x00, 0x00), RGB565(0x00, 0x00, 0x00),
+        RGB565(0x00, 0x32, 0x78), RGB565(0x00, 0x28, 0x00),
+        RGB565(0xFF, 0x8C, 0x64), RGB565(0xFF, 0x8C, 0x64),
+        RGB565(0xFF, 0xD2, 0xFF), RGB565(0xFF, 0xF0, 0xC8),
+        RGB565(0x00, 0x32, 0x78), RGB565(0x00, 0x00, 0x3C),
+        RGB565(0x00, 0x80, 0xFF), RGB565(0x00, 0x80, 0xFF),
+        RGB565(0xD2, 0xFF, 0xD2), RGB565(0xFF, 0xFF, 0xFF),
+        RGB565(0x64, 0xF0, 0xFF), RGB565(0xFF, 0xFF, 0xFF),
+        RGB565(0x3C, 0x00, 0x00), RGB565(0x3C, 0x00, 0x00),
+        RGB565(0x00, 0x00, 0x00), RGB565(0x00, 0x28, 0x00),
+        RGB565(0xFF, 0x80, 0x00), RGB565(0xFF, 0x80, 0x00),
+        RGB565(0xFF, 0xFF, 0xFF), RGB565(0xFF, 0xF0, 0xC8),
+        RGB565(0x28, 0x00, 0x28), RGB565(0x28, 0x00, 0x28),
+        RGB565(0x00, 0x80, 0xFF), RGB565(0x00, 0x80, 0xFF),
+        RGB565(0xFF, 0xF0, 0xC8), RGB565(0xFF, 0xF0, 0xC8),
+        RGB565(0xFF, 0xFF, 0xFF), RGB565(0xFF, 0xFF, 0xFF),
+    },
+    {
+        RGB565(0x00, 0x00, 0x00), RGB565(0x00, 0x00, 0x00),
+        RGB565(0xB4, 0x3C, 0x1E), RGB565(0x28, 0x00, 0x28),
+        RGB565(0x46, 0xC8, 0xFF), RGB565(0x46, 0xC8, 0xFF),
+        RGB565(0xD2, 0xFF, 0xD2), RGB565(0x64, 0xF0, 0xFF),
+        RGB565(0xB4, 0x3C, 0x1E), RGB565(0x3C, 0x00, 0x00),
+        RGB565(0xFF, 0x80, 0x00), RGB565(0xFF, 0x80, 0x00),
+        RGB565(0xFF, 0xD2, 0xFF), RGB565(0xFF, 0xFF, 0xFF),
+        RGB565(0xFF, 0xF0, 0xC8), RGB565(0xFF, 0xFF, 0xFF),
+        RGB565(0x00, 0x00, 0x3C), RGB565(0x00, 0x00, 0x3C),
+        RGB565(0x00, 0x00, 0x00), RGB565(0x28, 0x00, 0x28),
+        RGB565(0x00, 0x80, 0xFF), RGB565(0x00, 0x80, 0xFF),
+        RGB565(0xFF, 0xFF, 0xFF), RGB565(0x64, 0xF0, 0xFF),
+        RGB565(0x00, 0x28, 0x00), RGB565(0x00, 0x28, 0x00),
+        RGB565(0xFF, 0x80, 0x00), RGB565(0xFF, 0x80, 0x00),
+        RGB565(0x64, 0xF0, 0xFF), RGB565(0x64, 0xF0, 0xFF),
+        RGB565(0xFF, 0xFF, 0xFF), RGB565(0xFF, 0xFF, 0xFF),
+    },
+};
+
+/* Bit 1: black or white, and so in it at all. Bit 0: white. */
+static unsigned black_white(uint16_t c) {
+    return c == 0xFFFFu ? 3u : c == 0u ? 2u : 0u;
+}
+
+static void art_simple(bool red, uint16_t px[OS9_VDGFX_W]) {
+    for (unsigned x = 0; x < OS9_VDGFX_W; x += 2u) {
+        const unsigned a = black_white(px[x]), b = black_white(px[x + 1u]);
+        if ((a & b & 2u) != 0u) px[x] = px[x + 1u] = k_art2[red][(a & 1u) << 1 | (b & 1u)];
+    }
+}
+
+/* What is ahead is read before it is drawn over, so there is no copy of the line: Core 1's
+ * stack is small. */
+static void art_full(bool red, uint16_t edge, uint16_t px[OS9_VDGFX_W]) {
+    const unsigned beside = black_white(edge);
+    unsigned       bw = 0u, white = 0u;             /* a bit to each pixel, the last in bit 0 */
+    for (unsigned x = 0; x < OS9_VDGFX_W + 4u; x++) { /* from two before the line to two past */
+        const unsigned k = (x < 2u || x >= OS9_VDGFX_W + 2u) ? beside : black_white(px[x - 2u]);
+        bw    = bw << 1 | k >> 1;
+        white = white << 1 | (k & 1u);
+        if (x < 4u) continue;
+        const unsigned at = x - 4u;                 /* the middle of the last five */
+        if ((bw & 0x0Eu) == 0x0Eu) px[at] = k_art5[(at & 1u) ^ (red ? 1u : 0u)][white & 31u];
+    }
+}
+
+void os9_vdgfx_artifacts(os9_artifacts_t how, bool red, uint16_t edge, uint16_t px[OS9_VDGFX_W]) {
+    if (how == OS9_ARTIFACTS_SIMPLE) art_simple(red, px);
+    if (how == OS9_ARTIFACTS_FULL) art_full(red, edge, px);
+}
