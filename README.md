@@ -60,6 +60,7 @@ Copy your disk images onto the microSD card:
   d2.dsk          # optional /d2 (or d2.vhd)
   d3.dsk          # optional /d3 (or d3.vhd)
   os9.ini         # optional configuration (see os9.ini.example)
+  wifi.ini        # optional, Plus 2 W: the network to join (see wifi.ini.example)
   pic-7040-510.bin # optional, for /ssp: the Speech/Sound Cartridge's firmware
   sp0256-al2.bin  # optional, for /ssp: its speech chip's ROM
 ```
@@ -68,6 +69,7 @@ Copy your disk images onto the microSD card:
 - **`/h0`:** Uses `boot_disk` from `/os9/os9.ini` if set; otherwise checks `/os9/boot.vhd`, `/os9/boot.dsk`, `/os9/dd.vhd`, `/os9/dd.dsk`, `/os9/h0.vhd`, `/os9/h0.dsk`, then the first `.vhd`/`.dsk` in `/os9/`, then `/`.
 - **`/d0`–`/d3`:** Uses `d0`–`d3` from `/os9/os9.ini` if explicitly set (`none` leaves a slot empty); otherwise auto-mounts `/os9/dN.vhd` or `/os9/dN.dsk` if present.
 - **`/ssp`:** Speaks what is written to it, a line at a time, when both of the cartridge's ROMs are there and are the dumps in [roms/README.md](roms/README.md). They are not distributed here. The cartridge's sound and music are not supported, only its speech.
+- **Wi-Fi (Plus 2 W, in development):** With `/os9/wifi.ini` ([wifi.ini.example](wifi.ini.example)) the PicoCalc joins that network as it boots, which takes about 0.7 s longer, and `pcalc` shows its address a few seconds later. Nothing in OS-9 can use the network yet. Programs cannot see the file through `/sd`. The release builds leave Wi-Fi out, for the licence of the radio's driver ([THIRD-PARTY.md](THIRD-PARTY.md)).
 - **`/dd` (default boot drive):** Defaults to `/h0` (configurable via `dd = h0|d0..d3|r0|sd` in `/os9/os9.ini`). Just like OS-9 `SysGo`, `pico-os9` loads `/dd/cmds/shell`, executes `/dd/startup` if present (disable with `startup = off`), and starts the interactive `Shell+` with `pwd` = `/dd` and `pxd` = `/dd/cmds`.
 
 ### 3. Boot

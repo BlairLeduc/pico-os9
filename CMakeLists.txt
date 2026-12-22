@@ -19,6 +19,7 @@ set(PICO_OS9_CORE_SOURCES
     src/core/os9_overlay.c
     src/core/os9_pcalc.c
     src/core/os9_ini.c
+    src/core/os9_wifi.c
     src/core/os9_bench.c
     src/core/os9_audio.c
     src/core/os9_ssp.c
@@ -181,6 +182,7 @@ else()
         src/port/audio.c
         src/port/serial_t1.c
         src/port/program_info.c
+        src/port/net.c
     )
 
     pico_generate_pio_header(pico-os9 ${CMAKE_CURRENT_SOURCE_DIR}/src/port/carrier_psram.pio)
@@ -224,6 +226,24 @@ else()
         hardware_watchdog
         hardware_xip_cache
     )
+
+    # Wi-Fi (design.md §7 M11), on a board with the radio. The radio's driver may be used
+    # only with Raspberry Pi's chips, which the GPL does not allow for, so tools/build.sh
+    # leaves it out of the release-* builds (THIRD-PARTY.md).
+    option(PICO_OS9_WIFI "Wi-Fi, on a board with a radio" ON)
+    option(PICO_OS9_NET_TEST "Serve TCP ports 9 and 19, to load the radio" OFF)
+    if (PICO_OS9_WIFI AND PICO_CYW43_SUPPORTED)
+        target_compile_definitions(pico-os9 PRIVATE
+            PICO_OS9_WIFI=1
+            PICO_OS9_NET_TEST=$<BOOL:${PICO_OS9_NET_TEST}>
+            CYW43_PIO_CLOCK_DIV_DYNAMIC=1
+            CYW43_HOST_NAME="picocalc"
+            PICO_CYW43_LOGGING_ENABLED=0        # it would print over the log ring
+        )
+        target_link_libraries(pico-os9 pico_cyw43_arch_lwip_poll)
+    else()
+        target_compile_definitions(pico-os9 PRIVATE PICO_OS9_WIFI=0)
+    endif()
 
     pico_enable_stdio_uart(pico-os9 ${PICO_OS9_UART_ON})
     pico_enable_stdio_usb(pico-os9 0)

@@ -4,6 +4,33 @@ What each milestone verified, on which board, on what date, and what was
 not checked, newest first. `design.md` §7 holds the order of work; this
 file keeps the record (`EL §14.3`).
 
+## M11, step 1: the radio alone
+
+2026-12-22, on the PicoCalc (Plus 2 W) and the host.
+
+The PicoCalc joins the network in `/os9/wifi.ini`, holds an address, and answers a ping
+(`design.md` §7 M11, §8 #38). No OS-9 program can use the network yet.
+
+`pcalc bench` beside TCP traffic with a Mac on the same network (`uart1-w`,
+`PICO_OS9_NET_TEST`, read through the Debug Probe), at -65 dBm:
+
+| | 300 MHz: none | in | out | both | 150 MHz: none | in | out | both |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Traffic during the bench, KB/s | 0 | 377 | 371 | 348 + 54 | 0 | 362 | 192 | 342 + 86 |
+| LCD, frames/s | 34.6 | 31.9 | 31.9 | 30.2 | 34.2 | 31.9 | 31.9 | 31.1 |
+| 6309 sweep in PSRAM, MHz | 9.15 | 8.76 | 8.76 | 8.78 | 4.60 | 4.49 | 4.49 | 4.45 |
+| Late audio refills | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- **Disk:** a sector took 693 us at 300 MHz with no traffic and 905 us with some, and at 150 MHz
+  702 and at most 1,154 us; the worst stayed near 5 ms.
+- **Joining** took 14 s until lwIP's search for another with the same address was turned
+  off, and 3 s since. Made to leave the network, it was back in about 8 s.
+- **A wrong `ssid`** in the first `wifi.ini` was reported as "network not found".
+- **Tests:** `test_os9_wifi` has the file's rules, and that no program can list, open, make or
+  delete it. All 11 planted bugs fail.
+- **Not checked:** a wrong password, WPA3, an open network, a long soak, and the battery. The
+  bench stops OS-9's programs while it runs, and none was running beside the traffic.
+
 ## Artifact colours, on a VDG graphics screen
 
 2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).

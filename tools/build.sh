@@ -31,19 +31,20 @@ usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; }
 
 # Sets vdir and vdefs.
 variant() {
-    local board=pimoroni_pico_plus2_rp2350 uart=ON uart1=OFF
+    local board=pimoroni_pico_plus2_rp2350 uart=ON uart1=OFF wifi=ON
     case "$1" in
         dev)            vdir=build/pico ;;
         dev-w)          vdir=build/pico-w ;;
         uart1)          vdir=build/pico-uart1; uart1=ON ;;
         uart1-w)        vdir=build/pico-w-uart1; uart1=ON ;;
         release-plus2)  vdir=build/release-plus2; uart=OFF ;;
-        release-plus2w) vdir=build/release-plus2w; uart=OFF ;;
+        release-plus2w) vdir=build/release-plus2w; uart=OFF; wifi=OFF ;;
         *) return 1 ;;
     esac
     case "$1" in *-w|*plus2w) board=pimoroni_pico_plus2_w_rp2350 ;; esac
     vdir="$root/$vdir"
-    vdefs=("-DPICO_BOARD=$board" "-DPICO_OS9_UART=$uart" "-DPICO_OS9_DEBUG_UART1=$uart1")
+    vdefs=("-DPICO_BOARD=$board" "-DPICO_OS9_UART=$uart" "-DPICO_OS9_DEBUG_UART1=$uart1"
+           "-DPICO_OS9_WIFI=$wifi")
 }
 
 names=()

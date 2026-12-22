@@ -1,0 +1,19 @@
+# pico-os9 Wi-Fi, for a PicoCalc with a Pico Plus 2 W: copy to /os9/wifi.ini on the
+# microSD card with a computer. Programs on the PicoCalc cannot see the file, but anyone
+# who has the card can read it. Without it the radio is never powered.
+#
+# A comment is a whole line: a password may have # or ; in it. Quotes round a value come
+# off, for a name or password that begins or ends with a space.
+
+# The network's name: 2.4 GHz, up to 32 characters, in its own capitals.
+ssid = your network
+
+# 8 to 63 characters. Leave it out for a network that has none.
+password = your password
+
+# wpa2 (default), or wpa3 for a network that is WPA3, or both.
+# security = wpa2
+
+# The two letters of your country, for the channels it allows (default: those allowed
+# everywhere).
+# country = CA

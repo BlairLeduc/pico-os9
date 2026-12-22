@@ -51,6 +51,10 @@ void sd_blk_core1_init(const os9_ini_t *cfg, sd_blk_boot_t *out);
 /* Core 1, before Core 0 runs: read a file of exactly `len` bytes. */
 bool sd_blk_core1_read_file(const char *path, void *buf, uint32_t len);
 
+/* Core 1: a file of up to `cap` bytes into `buf`. 1, or 0 if it is not there, or -1 if it is
+ * longer or will not read. */
+int sd_blk_core1_read_text(const char *path, void *buf, uint32_t cap, uint32_t *len);
+
 /* Core 1: service one pending block RPC from Core 0 if present.
  * Returns true if an RPC was handled. */
 bool sd_blk_core1_poll(void);
