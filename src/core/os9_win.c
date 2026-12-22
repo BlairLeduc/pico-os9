@@ -401,9 +401,38 @@ static void apply_default_palette(os9_win_t *w, bool is_native) {
     }
 }
 
+static os9_win_overlay_t *ov_at(const os9_win_t *w, unsigned depth) {
+    return &w->mgr->ov_pool[w->ov_stack[depth]];
+}
+
+const os9_win_overlay_t *os9_win_overlay(const os9_win_t *w, unsigned depth) {
+    return (depth < w->overlay_depth) ? ov_at(w, depth) : NULL;
+}
+
+/* A window table for an overlay, or NULL with none left. Each window in use has
+ * one of CoWin's 32 from when it is opened until it goes, and each overlay one
+ * more, from any window (cowin.asm L07B0). */
+static os9_win_overlay_t *ov_alloc(os9_win_t *w) {
+    os9_win_mgr_t *mgr  = w->mgr;
+    unsigned       used = 0u;
+    for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
+        const os9_win_t *o = &mgr->wins[i];
+        if (o->defined || o->open_refs != 0u || o->attach_refs != 0u) used++;
+        used += o->overlay_depth;
+    }
+    if (used >= OS9_WIN_TABLES) return NULL;
+    for (unsigned i = 0; i < OS9_MAX_OVERLAYS; i++) {
+        if (!mgr->ov_pool[i].active) {
+            w->ov_stack[w->overlay_depth] = (uint8_t)i;
+            return &mgr->ov_pool[i];
+        }
+    }
+    return NULL;
+}
+
 /* The device window itself, under any overlays (Wt.DfCPX, Wt.DfSZX). */
 static void root_rect(const os9_win_t *w, uint8_t *x, uint8_t *y, uint8_t *ww, uint8_t *hh) {
-    const os9_win_overlay_t *root = (w->overlay_depth > 0u) ? &w->overlays[0] : NULL;
+    const os9_win_overlay_t *root = os9_win_overlay(w, 0u);
     *x  = (root != NULL) ? root->win_x : w->win_x;
     *y  = (root != NULL) ? root->win_y : w->win_y;
     *ww = (root != NULL) ? root->win_w : w->win_w;
@@ -495,8 +524,9 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
 
     /* Release any previous screen & overlays. */
     while (w->overlay_depth > 0u) {
-        const os9_win_overlay_t *ov = &w->overlays[--w->overlay_depth];
-        os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
+        os9_win_overlay_t *ov = ov_at(w, --w->overlay_depth);
+        if (ov->saved) os9_gp_kill(&w->mgr->gp, w->mgr->mem, ov->save_grp, ov->save_buf);
+        ov->active = false;
     }
 
     if (on != NULL) {
@@ -968,9 +998,9 @@ static uint8_t exec_dwset(os9_win_t *w, const os9_proc_t *proc, uint8_t sty,
 
 static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
     auto_define_if_needed(w);
-    if (w->overlay_depth >= OS9_MAX_OVERLAYS) {
-        return OS9_E_TBLFUL;
-    }
+    /* CoWin takes a window table before GrfDrv looks at the rest (OWSet). */
+    os9_win_overlay_t *ov = ov_alloc(w);
+    if (ov == NULL) return OS9_E_TBLFUL;
     uint8_t save_sw = a[0];
     uint8_t cpx     = a[1];
     uint8_t cpy     = a[2];
@@ -981,7 +1011,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
 
     /* Size is checked against the root device window (grfdrv.asm L049D), but
      * the origin is the root's current working area (L04CC uses Wt.LStrt). */
-    const os9_win_overlay_t *root = (w->overlay_depth > 0u) ? &w->overlays[0] : NULL;
+    const os9_win_overlay_t *root = os9_win_overlay(w, 0u);
     uint8_t root_w = (root != NULL) ? root->win_w : w->win_w;
     uint8_t root_h = (root != NULL) ? root->win_h : w->win_h;
     if (szx == 0u || szy == 0u ||
@@ -998,9 +1028,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
         if ((unsigned)cpy + szy > w->full_rows) szy = (uint8_t)(w->full_rows - cpy);
     }
 
-    os9_win_overlay_t *ov = &w->overlays[w->overlay_depth];
     memset(ov, 0, sizeof(*ov));
-    ov->active       = true;
     ov->saved        = (save_sw != 0u);
     ov->ov_x         = cpx;
     ov->ov_y         = cpy;
@@ -1049,7 +1077,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
         /* Without room for what is underneath there is no overlay (L046A). */
         uint8_t err;
         ov->save_grp = GRP_OWN;
-        ov->save_buf = (uint8_t)(w->win_id * OS9_MAX_OVERLAYS + w->overlay_depth + 1u);
+        ov->save_buf = (uint8_t)(ov - w->mgr->ov_pool + 1);
         if (w->is_gfx) {
             const os9_sty_info_t *info = os9_sty_lookup(w->sty);
             uint8_t cw = info ? info->cell_w : 8u;
@@ -1102,6 +1130,7 @@ static uint8_t exec_owset(os9_win_t *w, const uint8_t *a) {
 
     uint8_t err = apply_cwarea(w, cpx, cpy, szx, szy);
     if (err != OS9_E_OK) w->overlay_depth--;
+    else                 ov->active = true;
     w->arg_x = a[1];
     w->arg_y = a[2];
     mgr_unlock(w->mgr);
@@ -1122,7 +1151,7 @@ static uint8_t exec_owend(os9_win_t *w) {
     if (w->overlay_depth == 0u) return OS9_E_IWDEF;
 
     w->overlay_depth--;
-    os9_win_overlay_t *ov = &w->overlays[w->overlay_depth];
+    os9_win_overlay_t *ov = ov_at(w, w->overlay_depth);
 
     if (ov->saved && w->is_gfx && w->gfx.allocated && ov->save_grp != 0u) {
         const os9_sty_info_t *info = os9_sty_lookup(w->sty);
@@ -3478,7 +3507,7 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
             /* One on the last row goes up one, not under the bar. */
             fit_rows(&w->win_y, &w->win_h, w->full_rows, new_rows);
             for (unsigned o = 0; o < w->overlay_depth; o++) {
-                os9_win_overlay_t *ov = &w->overlays[o];
+                os9_win_overlay_t *ov = ov_at(w, o);
                 fit_rows(&ov->win_y, &ov->win_h, w->full_rows, new_rows);
                 fit_rows(&ov->cw_y, &ov->cw_h, w->full_rows, new_rows);
             }
@@ -3488,8 +3517,8 @@ void os9_win_set_status_bar(os9_win_mgr_t *mgr, bool enabled) {
              * of an overlay open on it. */
             const uint8_t fg = w->text.fg, bg = w->text.bg;
             if (w->overlay_depth > 0u) {
-                w->text.fg = (uint8_t)(w->overlays[0].fg & 0x0Fu);
-                w->text.bg = (uint8_t)(w->overlays[0].bg & 0x0Fu);
+                w->text.fg = (uint8_t)(os9_win_overlay(w, 0u)->fg & 0x0Fu);
+                w->text.bg = (uint8_t)(os9_win_overlay(w, 0u)->bg & 0x0Fu);
             }
             os9_cfb_set_geometry(&w->text, w->text.font, w->full_cols, new_rows);
             w->text.fg = fg;

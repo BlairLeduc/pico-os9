@@ -32,6 +32,7 @@ static const struct {
     { "circles-cw", NULL }, { "arcs", NULL },       { "arcs-raw", NULL },
     { "logic", NULL },      { "ffill", NULL },      { "getput", NULL },
     { "goverlay", NULL },   { "toverlay40", NULL }, { "toverlay80", NULL },
+    { "ovnest", NULL },     { "govnest", NULL },    { "ovfull", NULL },
     { "ttext40", NULL },    { "tinsdel40", NULL },  { "tctrl40", NULL },
     { "ttext80", NULL },    { "tinsdel80", NULL },  { "tctrl80", NULL },
     { "lines", NULL },
@@ -294,9 +295,14 @@ static int replay(const char *name, bool say) {
     os9_win_mgr_init(&wm, &k.mem, &k, OS9_STY_PC_53X32);
     lock_check_start(&wm);
     memset(&proc, 0, sizeof(proc));
+    /* Opened and closed as the recorder's startup does: an open window holds one
+     * of CoWin's window tables, which overlays take too. */
+    os9_win_on_open(os9_win_get(&wm, 7u));
     if (load_buffers(os9_win_get(&wm, 7u)) != 0) return -1;
+    os9_win_on_close(os9_win_get(&wm, 7u));
 
     os9_win_t *w     = os9_win_get(&wm, 1u);
+    os9_win_on_open(w);
     selected         = w;
     wm.selected_win  = selected_win;
     wm.selected_ctx  = &selected;
@@ -431,7 +437,13 @@ static int replay(const char *name, bool say) {
             }
             break;
         }
-        default: /* open, close: the window is the manager's */
+        case OP_OPEN:
+            os9_win_on_open(os9_win_get(&wm, (uint8_t)(1u + pl[0])));
+            break;
+        case OP_CLOSE:
+            os9_win_on_close(os9_win_get(&wm, (uint8_t)(1u + pl[0])));
+            break;
+        default:
             break;
         }
         if (err != want_err) {

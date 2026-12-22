@@ -150,8 +150,8 @@ typedef struct {
     os9_console_fb_t    text;
     os9_gfx_surface_t   gfx;
 
-    /* Overlay stack. */
-    os9_win_overlay_t   overlays[OS9_MAX_OVERLAYS];
+    /* Overlay stack: places in the manager's ov_pool, the first the lowest. */
+    uint8_t             ov_stack[OS9_MAX_OVERLAYS];
     uint8_t             overlay_depth;
 
     /* Direct-mapped CoCo 3 application screens (co3hires.asm, handles 1..3). */
@@ -289,6 +289,7 @@ typedef struct os9_win_mgr {
 
     os9_win_t           wins[OS9_MAX_WINDOWS];
     os9_win_screen_t    screens[OS9_MAX_WINDOWS];
+    os9_win_overlay_t   ov_pool[OS9_MAX_OVERLAYS]; /* every window's overlays */
     os9_gp_mgr_t        gp;
 
     /* The window a process has selected (P$SelP), for DWSet's screen type 0.
@@ -329,6 +330,9 @@ void os9_win_mgr_set_tone(os9_win_mgr_t *mgr,
 
 /* Access window by ID (0=/term, 1..7=/w1../w7). */
 os9_win_t *os9_win_get(os9_win_mgr_t *mgr, uint8_t win_id);
+
+/* A window's overlay, 0 the lowest, or NULL past its top. */
+const os9_win_overlay_t *os9_win_overlay(const os9_win_t *w, unsigned depth);
 os9_win_t *os9_win_active(os9_win_mgr_t *mgr);
 
 /* Switch foreground window (returns true if changed). */
