@@ -369,7 +369,7 @@ def cases():
     c.shut(1)
 
     # Lower case, and what SS.Cursr reads back: on /w6, and on /w5, whose descriptor
-    # says capitals only (PD.PAR bit 0 clear). They are the same.
+    # says lower case is inverse capitals (PD.PAR bit 0 clear).
     for name, path in (('vcase', b'/w6'), ('vcase-caps', b'/w5')):
         c = vdg(name, path)
         chars = bytes(range(0x20, 0x90))

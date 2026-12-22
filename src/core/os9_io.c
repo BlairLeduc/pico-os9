@@ -1375,7 +1375,10 @@ static void io_attach(os9_io_t *io, os9_proc_t *p) {
     p->vm.cpu.x = next_x;
     p->vm.cpu.u = (uint16_t)(0xE000u + (uint16_t)dev_idx);
     os9_win_t *w = named_win(io, dev_idx);
-    if (w != NULL) os9_win_on_attach(w);
+    if (w != NULL) {
+        sync_scf_from_desc(&io->devs[dev_idx]);
+        os9_win_on_attach(w);
+    }
     os9_sys_ok(p);
 }
 

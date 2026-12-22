@@ -445,6 +445,8 @@
 #define OS9_SCF_BSE       18u
 #define OS9_SCF_OVF       19u
 #define OS9_SCF_PAR       20u
+#define OS9_PAR_WINDOW    0x80u /* in it: a CoWin window, not a VDG screen (IT.PAR)  */
+#define OS9_PAR_LOWER     0x01u /* a VDG screen has lower case, not inverse capitals  */
 #define OS9_SCF_BAU       21u
 #define OS9_SCF_D2P       22u   /* 2 B BE */
 #define OS9_SCF_XON       24u

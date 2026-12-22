@@ -20,7 +20,8 @@ typedef struct {
     uint8_t      active_win, joy_mode;
     uint16_t     gc_x, gc_y;
     struct {
-        bool              defined, is_gfx;
+        bool              defined, is_gfx, is_vdg;
+        const uint8_t    *vdg_scr;
         os9_win_screen_t *scr;
         os9_gfx_surface_t gfx;
         os9_ascrn_t       ascrns[OS9_MAX_ASCRNS];
@@ -50,6 +51,8 @@ static void lock_check_look(lock_seen_t *s) {
         const os9_win_t *w = &m->wins[i];
         s->win[i].defined = w->defined;
         s->win[i].is_gfx  = w->is_gfx;
+        s->win[i].is_vdg  = w->is_vdg;
+        s->win[i].vdg_scr = w->vdg.scr;
         s->win[i].scr     = w->scr;
         memcpy(&s->win[i].gfx, &w->gfx, sizeof(w->gfx));
         s->win[i].gfx.dirty_bands = 0u;

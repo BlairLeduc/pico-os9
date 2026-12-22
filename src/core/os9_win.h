@@ -19,6 +19,7 @@
 #include "os9_kernel.h"
 #include "os9_keymap.h"
 #include "os9_mem.h"
+#include "os9_vdg.h"
 
 struct os9_win_mgr;
 
@@ -157,6 +158,13 @@ typedef struct {
     uint8_t             ov_stack[OS9_MAX_OVERLAYS];
     uint8_t             overlay_depth;
 
+    /* CoVDG's text screen in place of a window: what the device is when it is first
+     * opened, if its descriptor has bit 7 of PD.PAR clear (`xmode /w6 par=1`). */
+    bool                is_vdg;
+    bool                by_w;         /* found for /w, which only opens windows */
+    os9_vdg_t           vdg;
+    uint16_t            vdg_blk;      /* the block vdg.scr starts            */
+
     /* Direct-mapped CoCo 3 application screens (co3hires.asm, handles 1..3). */
     os9_ascrn_t         ascrns[OS9_MAX_ASCRNS];
     uint8_t             ascrn_active; /* 0 = normal window, 1..3 = displayed */
@@ -282,6 +290,8 @@ typedef struct os9_win_mgr {
     os9_gfx_cursor_t    cursor_shown;    /* the text cursor as last displayed   */
     uint32_t            vid_epoch_seen;  /* mem->vid_epoch as last drawn (Core 1) */
 
+    uint8_t             vdg_shown[OS9_VDG_BYTES]; /* a VDG screen as last drawn (Core 1) */
+
     /* A text window as it was when its redraw began (os9_win_freeze). */
     bool                frozen;
     uint8_t             frozen_win;
@@ -359,7 +369,8 @@ uint8_t os9_win_alloc_dynamic(os9_win_mgr_t *mgr);
 
 /* Track path open/close refcounts on a window. When neither a path nor an I$Attach
  * is left the window goes, as CoWin's Term does a DWEnd, and if it was displayed
- * the next window is. /term stays. */
+ * the next window is. /term stays.
+ * The first of them makes it a window or a VDG screen, by its descriptor. */
 void os9_win_on_open(os9_win_t *w);
 void os9_win_on_close(os9_win_t *w);
 void os9_win_on_attach(os9_win_t *w);

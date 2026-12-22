@@ -401,6 +401,11 @@ static void apply_default_palette(os9_win_t *w, bool is_native) {
     }
 }
 
+static void vdg_default_palette(os9_win_t *w) {
+    memcpy(w->scr->coco_pal, os9_vdg_pal, 16u);
+    sync_win_ascrn_pal(w);
+}
+
 static os9_win_overlay_t *ov_at(const os9_win_t *w, unsigned depth) {
     return &w->mgr->ov_pool[w->ov_stack[depth]];
 }
@@ -417,6 +422,7 @@ static os9_win_overlay_t *ov_alloc(os9_win_t *w) {
     unsigned       used = 0u;
     for (unsigned i = 0; i < OS9_MAX_WINDOWS; i++) {
         const os9_win_t *o = &mgr->wins[i];
+        if (o->is_vdg) continue; /* CoVDG's, which has no table */
         if (o->defined || o->open_refs != 0u || o->attach_refs != 0u) used++;
         used += o->overlay_depth;
     }
@@ -635,8 +641,28 @@ static uint8_t define_window_locked(os9_win_t *w, uint8_t sty, os9_win_screen_t 
     return OS9_E_OK;
 }
 
+/* A VDG screen, in a block of its own that SS.AlfaS can map. To the rest of the manager
+ * it is a text window of 32x16; with no memory it stays undefined, and is tried again. */
+static void define_vdg(os9_win_t *w) {
+    os9_mem_t *mem = w->mgr->mem;
+    uint16_t   blk = (mem != NULL) ? os9_mem_alloc(mem, OS9_BLK_VID_RAM, true) : OS9_DAT_FREE;
+    if (blk == OS9_DAT_FREE) return;
+    mgr_lock(w->mgr);
+    w->vdg_blk = blk;
+    os9_vdg_init(&w->vdg, os9_mem_ptr(mem, blk),
+                 (w->scf.default_opts[OS9_SCF_PAR] & OS9_PAR_LOWER) != 0u);
+    (void)define_window_locked(w, OS9_STY_TXT_40, NULL, 0u, 0u, OS9_VDG_COLS, OS9_VDG_ROWS,
+                               0u, 0u, 0u, false);
+    vdg_default_palette(w);
+    mgr_unlock(w->mgr);
+}
+
 static void auto_define_if_needed(os9_win_t *w) {
     if (w->defined) return;
+    if (w->is_vdg) {
+        define_vdg(w);
+        return;
+    }
     const os9_sty_info_t *info = os9_sty_lookup(w->mgr->default_sty);
     if (info == NULL) {
         info = os9_sty_lookup(OS9_STY_PC_64X32);
@@ -985,6 +1011,7 @@ static uint8_t exec_dwset(os9_win_t *w, const os9_proc_t *proc, uint8_t sty,
         if (ref == NULL || !ref->defined) {
             return (sty == OS9_STY_CUR_PROC) ? OS9_E_IWDEF : OS9_E_WUNDEF;
         }
+        if (ref->is_vdg) return OS9_E_IWDEF; /* no screen of CoWin's */
         /* A window that has not had its own DWSet may have it on its own screen. */
         if (ref != w) on = ref->scr;
         sty = ref->sty;
@@ -1290,6 +1317,9 @@ static uint8_t exec_dwend(os9_win_t *w) {
         else           os9_cfb_clear(&w->text);
     }
     leave_screen(w);
+    const uint16_t vdg_blk = w->is_vdg ? w->vdg_blk : OS9_DAT_FREE;
+    w->is_vdg      = false;
+    w->vdg.scr     = NULL;
     w->defined     = false;
     w->explicit_dw = false;
     w->is_gfx      = false;
@@ -1310,6 +1340,7 @@ static uint8_t exec_dwend(os9_win_t *w) {
     w->mgr->panel_dirty  = true;
     w->mgr->status_dirty = true;
     mgr_unlock(w->mgr);
+    if (vdg_blk != OS9_DAT_FREE) os9_mem_release(w->mgr->mem, vdg_blk);
     /* The screen goes on being displayed while there are windows on it. */
     for (uint8_t i = 0u; i < OS9_MAX_WINDOWS && !w->defined; i++) {
         if (w->win_id == w->mgr->active_win && w->mgr->wins[i].defined &&
@@ -1672,6 +1703,48 @@ static int esc_1b_arg_count(uint8_t cmd) {
     }
 }
 
+static uint8_t vdg_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
+    auto_define_if_needed(w);
+    if (!w->defined) return OS9_E_NORAM;
+    switch (os9_vdg_put(&w->vdg, ch)) {
+    case OS9_VDG_DONE:
+        return OS9_E_OK;
+    case OS9_VDG_BELL:
+        if (w->mgr->on_bell != NULL) w->mgr->on_bell(w->mgr->bell_ctx);
+        return OS9_E_OK;
+    case OS9_VDG_ALPHA:
+        mgr_lock(w->mgr);
+        w->ascrn_active = 0u;
+        if (on_show(w)) {
+            w->mgr->panel_dirty  = true;
+            w->mgr->status_dirty = true;
+        }
+        mgr_unlock(w->mgr);
+        return OS9_E_OK;
+    case OS9_VDG_SELECT:
+        w->esc_cmd = 0x21u;
+        return exec_1b_complete(w, proc);
+    case OS9_VDG_DEF_PALETTE:
+        mgr_lock(w->mgr);
+        vdg_default_palette(w);
+        if (on_show(w)) w->mgr->panel_dirty = true;
+        mgr_unlock(w->mgr);
+        return OS9_E_OK;
+    case OS9_VDG_PALETTE:
+        if (w->vdg.arg[0] > 16u || w->vdg.arg[1] > 63u) return OS9_E_ILLARG;
+        if (w->vdg.arg[0] == 16u) return OS9_E_OK; /* past the table, in CoVDG too */
+        w->esc_cmd     = 0x31u;
+        w->esc_args[0] = w->vdg.arg[0];
+        w->esc_args[1] = w->vdg.arg[1];
+        return exec_1b_complete(w, proc);
+    case OS9_VDG_NO_GRAPHICS:
+        return OS9_E_NOTRDY;
+    case OS9_VDG_GRAPHICS: /* the CoCo 2's graphics screens are not here yet */
+    default:
+        return OS9_E_UNKSVC;
+    }
+}
+
 uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
     if (w == NULL || w->mgr == NULL) return OS9_E_BPNUM;
 
@@ -1685,6 +1758,8 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
             w->mgr->status_dirty = true;
         }
     }
+
+    if (w->is_vdg) return vdg_put_byte(w, proc, ch);
 
     /* Multi-byte streaming states. */
     switch (w->esc_state) {
@@ -1816,6 +1891,9 @@ uint8_t os9_win_put_byte(os9_win_t *w, os9_proc_t *proc, uint8_t ch) {
 /* ---- Windowing GetStat / SetStat (cowin.asm, covdg.asm, defs/os9.d) --- */
 
 static uint8_t handle_mv_mnsel(os9_win_t *w, os9_proc_t *proc);
+static uint8_t ascrn_map_blocks(os9_win_mgr_t *mgr, os9_proc_t *proc,
+                                uint16_t first_blk, uint8_t num_blks,
+                                uint16_t *out_addr);
 
 /* SS.ScInf (cowin.asm SS.SInf): the screen's blocks, for F$MapBlk, and where in
  * them the working area is (X); its start in Y and U is as the program gave it, from
@@ -1876,8 +1954,57 @@ static void take_mapped_text(os9_win_mgr_t *mgr) {
     }
 }
 
+/* Map a VDG screen in, held as F$MapBlk holds a block: a program may close the path and
+ * go on using it. */
+static uint8_t vdg_alfas(os9_win_t *w, os9_proc_t *proc) {
+    uint16_t at  = 0u;
+    uint8_t  err = ascrn_map_blocks(w->mgr, proc, w->vdg_blk, 1u, &at);
+    if (err != OS9_E_OK) return err;
+    const uint8_t bit = (uint8_t)(1u << (at / OS9_BLOCK_SIZE));
+    if ((proc->held_slots & bit) == 0u) {
+        (void)os9_mem_hold(w->mgr->mem, w->vdg_blk);
+        proc->held_slots |= bit;
+    }
+    proc->vm.cpu.a = 0u; /* the shift lock's state */
+    proc->vm.cpu.x = at;
+    proc->vm.cpu.y = (uint16_t)(at + w->vdg.cur);
+    return OS9_E_OK;
+}
+
+/* CoVDG's GetStat, and VTIO's before it, which are any window's. */
+static uint8_t vdg_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code, bool *as_window) {
+    auto_define_if_needed(w);
+    if (!w->defined) return OS9_E_NORAM;
+    switch (code) {
+    case OS9_SS_SCSIZ:
+    case OS9_SS_PALET:
+    case OS9_SS_MONTR:
+    case OS9_SS_JOY:
+    case OS9_SS_MOUSE:
+        *as_window = true;
+        return OS9_E_OK;
+    case OS9_SS_CURSR:
+        proc->vm.cpu.a = os9_vdg_under(&w->vdg);
+        proc->vm.cpu.x = (uint16_t)(w->vdg.cur % OS9_VDG_COLS + 0x20u);
+        proc->vm.cpu.y = (uint16_t)(w->vdg.cur / OS9_VDG_COLS + 0x20u);
+        return OS9_E_OK;
+    case OS9_SS_ALFAS:
+        return vdg_alfas(w, proc);
+    case OS9_SS_DSTAT:
+        return OS9_E_NOTRDY;
+    default:
+        return OS9_E_UNKSVC;
+    }
+}
+
 uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
     if (w == NULL || w->mgr == NULL) return OS9_E_BPNUM;
+
+    if (w->is_vdg) {
+        bool    as_window = false;
+        uint8_t err       = vdg_getstt(w, proc, code, &as_window);
+        if (!as_window) return err;
+    }
 
     switch (code) {
     case OS9_SS_SCSIZ:
@@ -2042,6 +2169,12 @@ uint8_t os9_win_getstt(os9_win_t *w, os9_proc_t *proc, uint8_t code) {
                 if (sx >= ox0 && sx < ox1 && acy >= oy0 && acy < oy1) {
                     stat = 1u; /* WR.Cntrl */
                 }
+            }
+
+            if (w->is_vdg) { /* where the mouse is, as it is (covdg.asm L003B) */
+                wrx  = acx;
+                wry  = acy;
+                stat = 0u;
             }
 
             pkt[0]  = 1u;                              /* Pt.Valid */
@@ -3150,6 +3283,27 @@ uint8_t os9_win_setstt(os9_win_t *w, os9_proc_t *proc, uint8_t code,
     (void)k;
     if (w == NULL || w->mgr == NULL) return OS9_E_BPNUM;
 
+    if (w->is_vdg) {
+        auto_define_if_needed(w);
+        if (!w->defined) return OS9_E_NORAM;
+        switch (code) {
+        case OS9_SS_AAGBF:
+        case OS9_SS_SLGBF:
+            return OS9_E_NOTRDY; /* no graphics screen to add to */
+        case OS9_SS_MPGPB:
+        case OS9_SS_DFPAL:
+        case OS9_SS_WNSET:
+        case OS9_SS_SBAR:
+        case OS9_SS_UMBAR:
+            return OS9_E_UNKSVC;
+        case OS9_SS_PSCRN: /* screen 0 is this one, whatever the type (L061B) */
+            if (proc->vm.cpu.y == 0u && proc->vm.cpu.x <= 4u) code = OS9_SS_DSCRN;
+            break;
+        default:
+            break;
+        }
+    }
+
     switch (code) {
     case OS9_SS_DFPAL: {
         uint16_t src = proc->vm.cpu.x;
@@ -3367,6 +3521,7 @@ void os9_win_mgr_init(os9_win_mgr_t *mgr, os9_mem_t *mem, os9_kernel_t *k,
         w->scf.on_getstt  = win_scf_getstt;
         w->scf.on_setstt  = win_scf_setstt;
         w->scf.drv_ctx    = w;
+        w->scf.default_opts[OS9_SCF_PAR] = OS9_PAR_WINDOW;
     }
 
     /* Pre-define Window 0 (/term) so console output works immediately at boot. */
@@ -3588,21 +3743,45 @@ uint8_t os9_win_alloc_dynamic(os9_win_mgr_t *mgr) {
     if (mgr == NULL) return 0u;
     for (uint8_t i = 1u; i < OS9_MAX_WINDOWS; i++) {
         if (!mgr->wins[i].defined && mgr->wins[i].open_refs == 0u) {
+            mgr->wins[i].by_w = true;
             return i;
         }
     }
     return 0u;
 }
 
+/* The first use of a device makes it what its descriptor says (VTIO's Init, by IT.PAR).
+ * /term, which is always there, is a window. */
+static void first_use(os9_win_t *w) {
+    const bool by_w = w->by_w;
+    w->by_w         = false;
+    if (w->open_refs != 0u || w->attach_refs != 0u || w->win_id == 0u || by_w ||
+        (w->scf.default_opts[OS9_SCF_PAR] & OS9_PAR_WINDOW) != 0u) {
+        return;
+    }
+    if (w->defined) (void)exec_dwend(w); /* no one's: F3 may have made it */
+    mgr_lock(w->mgr);
+    w->is_vdg = true;
+    mgr_unlock(w->mgr);
+    auto_define_if_needed(w);
+}
+
 void os9_win_on_open(os9_win_t *w) {
     if (w != NULL) {
+        first_use(w);
         w->open_refs++;
     }
 }
 
 /* Nothing uses the window any more (cowin.asm Term). */
 static void win_unused(os9_win_t *w) {
-    if (w->open_refs != 0u || w->attach_refs != 0u || w->win_id == 0u || !w->defined) return;
+    if (w->open_refs != 0u || w->attach_refs != 0u || w->win_id == 0u) return;
+    if (!w->defined) { /* there was no memory for it, or it was never written to */
+        mgr_lock(w->mgr);
+        w->is_vdg = false;
+        mgr_unlock(w->mgr);
+        return;
+    }
     os9_win_mgr_t *mgr = w->mgr;
     (void)exec_dwend(w);
     if (!mgr->wins[mgr->active_win % OS9_MAX_WINDOWS].defined) {
@@ -3624,7 +3803,9 @@ void os9_win_on_close(os9_win_t *w) {
 }
 
 void os9_win_on_attach(os9_win_t *w) {
-    if (w != NULL && w->attach_refs < 0xFFFFu) w->attach_refs++;
+    if (w == NULL) return;
+    first_use(w);
+    if (w->attach_refs < 0xFFFFu) w->attach_refs++;
 }
 
 void os9_win_on_detach(os9_win_t *w) {
@@ -4073,6 +4254,12 @@ void os9_win_render_panel_scanline(os9_win_mgr_t *mgr,
         }
     } else if (!w->defined) {
         for (unsigned x = 0; x < OS9_PANEL_W; x++) out[x] = bdr;
+    } else if (w->is_vdg) {
+        const uint16_t y0 = ascrn_y_offset(mgr), x0 = (OS9_PANEL_W - OS9_VDG_W) / 2u;
+        memset(out, 0, OS9_PANEL_W * sizeof(uint16_t)); /* a black border */
+        if (panel_y >= y0 && panel_y < y0 + OS9_VDG_H) {
+            os9_vdg_line(&w->vdg, (uint16_t)(panel_y - y0), w->scr->ascrn_pal, out + x0);
+        }
     } else if (w->is_gfx) {
         os9_gfx_pointer_t ptr;
         os9_gfx_cursor_t  cur;
@@ -4194,6 +4381,19 @@ uint32_t os9_win_consume_dirty(os9_win_mgr_t *mgr, bool *out_is_text,
             mask |= (1u << b);
         }
         is_text = false;
+    } else if (w->is_vdg && w->defined) {
+        /* The driver marks nothing: a program may write here too, so what is there is
+         * held against what was drawn. */
+        const uint16_t y0 = ascrn_y_offset(mgr);
+        for (unsigned r = 0; r < OS9_VDG_ROWS; r++) {
+            const uint8_t *now = w->vdg.scr + r * OS9_VDG_COLS;
+            uint8_t       *was = mgr->vdg_shown + r * OS9_VDG_COLS;
+            if (memcmp(now, was, OS9_VDG_COLS) == 0) continue;
+            memcpy(was, now, OS9_VDG_COLS);
+            const unsigned y = y0 + r * OS9_VDG_ROW_H;
+            mask |= 1u << (y >> 4);
+            mask |= 1u << ((y + OS9_VDG_ROW_H - 1u) >> 4);
+        }
     } else if (!w->is_gfx) {
         is_text = true;
         mask = __atomic_exchange_n(&w->scr->text.dirty_rows, 0u, __ATOMIC_ACQUIRE);
