@@ -168,7 +168,7 @@ foreach(cpu mc6809 hd6309)
     set_tests_properties(test_${cpu}_oracle PROPERTIES SKIP_RETURN_CODE 77 LABELS oracle)
 endforeach()
 
-# The artifact colours (design.md §8 #35) against XRoar's composite renderers, the same way:
+# The artifact colours (design.md §8 #36) against XRoar's composite renderers, the same way:
 # pico-coco's xroar_render.c drives them.
 if (EXISTS ${PICO_OS9_XROAR_DIR}/src/vo_render.c)
     set(xr ${PICO_OS9_XROAR_DIR})

@@ -1,5 +1,5 @@
 /* xroar_render.h — XRoar's composite renderers, a line at a time, for the
- * artifact oracle (test_artifact_oracle.c, design.md §6.1, §8 #35).
+ * artifact oracle (test_artifact_oracle.c, design.md §6.1, §8 #36).
  *
  * Copied from pico-coco. The oracle sees only this header, and xroar_render.c
  * is compiled with XRoar's include paths and linked with its

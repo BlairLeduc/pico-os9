@@ -320,7 +320,7 @@ uint16_t os9_vdgfx_border(const os9_vdgfx_view_t *v, const uint16_t pal[16]) {
     return pal[v->css ? 11u : 9u];
 }
 
-/* ---- Artifact colours (design.md §6.1, §8 #35) -------------------------- */
+/* ---- Artifact colours (design.md §6.1, §8 #36) -------------------------- */
 
 #define RGB565(r, g, b) \
     ((uint16_t)((((r) & 0xF8u) << 8) | (((g) & 0xFCu) << 3) | ((b) >> 3)))

@@ -1,5 +1,5 @@
 /* test_artifact_oracle.c — the artifact colours of a VDG graphics screen (design.md §6.1,
- * §8 #35) against XRoar's own composite renderers, its 2-bit and its 5-bit, linked into this
+ * §8 #36) against XRoar's own composite renderers, its 2-bit and its 5-bit, linked into this
  * test alone (xroar_render.c). Every line is drawn by os9_vdgfx_line() from bytes and palette
  * slots at random, and every pixel of it must be what XRoar makes of the same line.
  */
