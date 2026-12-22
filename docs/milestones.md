@@ -6,7 +6,7 @@ file keeps the record (`EL §14.3`).
 
 ## Artifact colours, on a VDG graphics screen
 
-2026-12-22, on the host. **Not yet checked on the PicoCalc.**
+2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 A VDG graphics screen 256 wide in white on black has the colours an NTSC television makes of
 it, as in pico-coco: `artifacts = off | simple | full` and `artifact_phase = blue | red |
@@ -19,6 +19,11 @@ and blue are the defaults, so such a screen is in colour unless they are turned 
 - **Tests.** `test_os9_win` has the picture in each way and phase, the 128 wide screen shown
   as 256, none in monochrome or on green, and what is redrawn; `test_os9_ini` the keys, and
   `test_os9_m8` the menu, which is two rows taller. All 20 planted bugs fail.
+- **On the PicoCalc.** The owner drew two lines and a circle with `display` on `/w6` in white
+  on black, and all was as expected: one line orange and the other blue in *simple* and
+  *blue*, swapped by *red* in the `F5` menu, softer edges in *full*, and plain white on black
+  when off. The boot log was not captured, and the settings in `os9.ini` and `random` were
+  not tried there.
 - **Not measured:** what *full* costs Core 1, which goes over each line again.
 
 ## `/ssp`, the Speech/Sound Cartridge
