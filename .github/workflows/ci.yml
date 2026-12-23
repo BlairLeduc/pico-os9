@@ -97,5 +97,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: pico-os9-uf2
-          path: build/*/pico-os9.uf2
+          path: |
+            build/*/pico-os9.uf2
+            LICENSE
+            WIFI-EXCEPTION.md
+            THIRD-PARTY.md
           if-no-files-found: error

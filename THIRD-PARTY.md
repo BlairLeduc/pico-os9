@@ -1,13 +1,17 @@
 # Third-party material
 
 Everything in this repository is this project's own work under the GPL-3.0 in
-[`LICENSE`](LICENSE), with the exceptions below. Much of it is copied from
+[`LICENSE`](LICENSE), with the additional permission in
+[`WIFI-EXCEPTION.md`](WIFI-EXCEPTION.md), except for what is listed below. Much of it is copied from
 pico-coco3 and, through it, pico-coco, pico-atom and pico-oric, by the same
 author under the same licence; a copied file that carries third-party
 material brings its entry here with it. The fonts in `src/core/font_*.c` are
 from or drawn after the same author's picocalc-text-starter, and
 `src/port/picocalc_shell.h` is the same author's, offered under the MIT
 licence as well.
+
+Some of these licences ask for their notices to go with a binary: pass on this file,
+`LICENSE` and `WIFI-EXCEPTION.md` with a `.uf2`.
 
 ## NitrOS-9
 
@@ -121,23 +125,58 @@ licence; the notice is reproduced here anyway.
 
 ## The radio's driver and lwIP
 
-In the `dev-w` and `uart1-w` firmware, from the Pico SDK's submodules, and not in the tree:
+In the Plus 2 W firmware (`dev-w`, `uart1-w`, `release-plus2w`), from the Pico SDK's
+submodules, and not in the tree.
 
-- **lwIP**, Copyright (c) 2001-2004 Swedish Institute of Computer Science and others, under
-  a BSD-3-Clause licence.
-- **cyw43-driver**, Copyright (C) 2019-2022 George Robotics Pty Ltd, with the radio's
-  firmware. Its `LICENSE.RP` allows its use and redistribution "solely with" Raspberry
-  Pi's chips, a restriction the GPL does not allow for, so whether a binary with both may
-  be distributed is not settled. Until it is, `tools/build.sh` builds the `release-*`
-  variants with `PICO_OS9_WIFI=OFF`, and neither is in them.
+**lwIP**, under the BSD-3-Clause licence below. The files in the firmware are:
 
-## The artifact colours — XRoar
+- Copyright (c) 2001-2004 Swedish Institute of Computer Science
+- Copyright (c) 2001-2004 Leon Woestenberg
+- Copyright (c) 2001-2004 Axon Digital Design B.V., The Netherlands
+- uIP version Copyright (c) 2002-2003, Adam Dunkels (`dns.c`)
 
-The tables `k_art2` and `k_art5` in `src/core/os9_vdg_gfx.c` (`docs/design.md` §6.1) are the
-colours of XRoar's 2-bit and 5-bit cross-colour tables in `src/vo_render.c`, written as
-RGB565; `k_art5` was copied from pico-coco. Only the colours were taken; the code that uses
-them is this project's, held to XRoar's renderer by `test_artifact_oracle`. XRoar is Ciaran
-Anscomb's, under the GPL-3.0-or-later, as this project is.
+**The Pico SDK's glue** between the two, Copyright (c) 2020-2022 Raspberry Pi (Trading)
+Ltd., under the same licence.
+
+**cyw43-driver**, with the radio chip's firmware. Its `LICENSE.RP`, below, allows it only
+with Raspberry Pi's chips. The PicoCalc's RP2350B is one, but the GPL lets nobody add such
+a limit to what they pass on, so [`WIFI-EXCEPTION.md`](WIFI-EXCEPTION.md) gives permission
+to pass on pico-os9 combined with it. That covers this project's own work, and
+nothing else in the firmware is under the GPL.
+
+```
+Copyright (C) 2019-2022 George Robotics Pty Ltd
+
+Raspberry Pi Ltd (Licensor) hereby grants to you a non-exclusive license to
+use this software solely with the Licensor's microcontroller chip (RP2040) or
+any other semiconductor device produced by the Licensor. No other use is
+permitted under the terms of this licence.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. The software can only be used and redistributed in conjunction with RP2040
+   or any other semiconductor device produced by the Licensor.
+2. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+3. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE LICENSOR AND COPYRIGHT OWNER "AS IS" AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE LICENSOR OR COPYRIGHT OWNER BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+This software is also available from the copyright owner under different
+terms (see ./LICENSE)
+```
 
 ## XRoar, the oracles' reference
 
@@ -149,7 +188,8 @@ through `test/host/xroar_cpu.c`, pico-coco3's driver. The cycle counts in
 `src/core/mc6809.c` were checked against it. Its renderer, `src/vo_render.c` with
 `ntsc.c`, `filter.c`, `colourspace.c`, `messenger.c`, `ui.c`, `vdg_palette.c` and portalib's
 `delegate.c`, `xmalloc.c`, `intfuncs.c` and `slist.c`, is compiled the same way into
-`test_artifact_oracle` alone, through `test/host/xroar_render.c`, pico-coco's driver.
+`test_artifact_oracle` alone, through `test/host/xroar_render.c`, pico-coco's driver: it
+says which pixels have a colour, and the colours are this project's own.
 XRoar is Ciaran Anscomb's, under the GPL-3.0-or-later.
 
 ## The Speech/Sound Cartridge

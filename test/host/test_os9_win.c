@@ -2886,7 +2886,7 @@ static int test_vdg_graphics(void) {
 
     /* A television's colours: the 128 across, shown as 256, is 4 colours in white on black.
      * From the left it has 01, 10, 11 and 00. */
-    const uint16_t sky = OS9_RGB565(0x00, 0x80, 0xFF), orange = OS9_RGB565(0xFF, 0x80, 0x00);
+    const uint16_t sky = OS9_RGB565(0x00, 0x9F, 0xFF), orange = OS9_RGB565(0xFF, 0x60, 0x00);
     VG("\x11\x0e");
     (void)os9_win_consume_dirty(&wm, &is_text, &full, &st);
     CHECK(panel_px(&wm, 32u, 255u) == 0u && panel_px(&wm, 33u, 255u) == white, "no artifacts yet");
@@ -2913,11 +2913,12 @@ static int test_vdg_graphics(void) {
     CHECK(wm.artifact_red, "red by chance");
     os9_win_set_artifacts(&wm, OS9_ARTIFACTS_FULL, OS9_PHASE_BLUE, false);
     /* In full a pixel has its own colour, by the two either side of it, and the border counts:
-     * 011011 beside white is blue, white, white, orange, white and a pale pink. */
+     * 011011 beside white is light blue, a bluish grey and a pinkish one; the sums are by hand,
+     * 2 eighths of orange and 8 of blue for the first. */
     os9_win_render_panel_scanline(&wm, NULL, 255u, line);
-    CHECK(line[32] == sky && line[33] == white && line[34] == white && line[35] == orange &&
-          line[36] == white && line[37] == OS9_RGB565(0xFF, 0xD2, 0xFF) && line[31] == white,
-          "full: %04X %04X %04X %04X", line[32], line[33], line[35], line[37]);
+    CHECK(line[32] == OS9_RGB565(0x40, 0xB7, 0xFF) && line[33] == OS9_RGB565(0x80, 0xBB, 0xDF) &&
+          line[34] == OS9_RGB565(0xDF, 0xA4, 0x80) && line[31] == white,
+          "full: %04X %04X %04X %04X", line[31], line[32], line[33], line[34]);
     CHECK(panel_px(&wm, 100u, 255u) == 0u, "black is black");
     /* None on a monochrome monitor, nor in a colour, nor on the text. */
     wm.monitor_type = 2u;
