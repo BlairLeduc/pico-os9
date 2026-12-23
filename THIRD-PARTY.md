@@ -141,8 +141,8 @@ Ltd., under the same licence.
 **cyw43-driver**, with the radio chip's firmware. Its `LICENSE.RP`, below, allows it only
 with Raspberry Pi's chips. The PicoCalc's RP2350B is one, but the GPL lets nobody add such
 a limit to what they pass on, so [`WIFI-EXCEPTION.md`](WIFI-EXCEPTION.md) gives permission
-to pass on pico-os9 combined with it. That covers this project's own work; the one part of
-the firmware that is under someone else's GPL is the artifact colours, next.
+to pass on pico-os9 combined with it. That covers this project's own work, and
+nothing else in the firmware is under the GPL.
 
 ```
 Copyright (C) 2019-2022 George Robotics Pty Ltd
@@ -178,18 +178,6 @@ This software is also available from the copyright owner under different
 terms (see ./LICENSE)
 ```
 
-## The artifact colours — XRoar
-
-The tables `k_art2` and `k_art5` in `src/core/os9_vdg_gfx.c` (`docs/design.md` §6.1) are the
-colours of XRoar's 2-bit and 5-bit cross-colour tables in `src/vo_render.c`, written as
-RGB565; `k_art5` was copied from pico-coco. Only the colours were taken; the code that uses
-them is this project's, held to XRoar's renderer by `test_artifact_oracle`. XRoar is Ciaran
-Anscomb's, under the GPL-3.0-or-later, as this project is.
-
-`WIFI-EXCEPTION.md` cannot speak for XRoar. If these 72 colours are a part of it that
-copyright covers, passing on a Plus 2 W firmware with both them and the radio's driver
-needs Ciaran Anscomb's permission too. **Not settled:** nobody has asked.
-
 ## XRoar, the oracles' reference
 
 Not in the tree, and in no image. `tools/fetch-xroar.sh` clones it at the
@@ -200,7 +188,8 @@ through `test/host/xroar_cpu.c`, pico-coco3's driver. The cycle counts in
 `src/core/mc6809.c` were checked against it. Its renderer, `src/vo_render.c` with
 `ntsc.c`, `filter.c`, `colourspace.c`, `messenger.c`, `ui.c`, `vdg_palette.c` and portalib's
 `delegate.c`, `xmalloc.c`, `intfuncs.c` and `slist.c`, is compiled the same way into
-`test_artifact_oracle` alone, through `test/host/xroar_render.c`, pico-coco's driver.
+`test_artifact_oracle` alone, through `test/host/xroar_render.c`, pico-coco's driver: it
+says which pixels have a colour, and the colours are this project's own.
 XRoar is Ciaran Anscomb's, under the GPL-3.0-or-later.
 
 ## The Speech/Sound Cartridge

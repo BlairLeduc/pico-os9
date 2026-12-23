@@ -92,6 +92,18 @@ The PicoCalc joins the network in `/os9/wifi.ini`, holds an address, and answers
 - **Not checked:** a wrong password, WPA3, an open network, a long soak, and the battery. The
   bench stops OS-9's programs while it runs, and none was running beside the traffic.
 
+## Artifact colours of our own
+
+2026-12-22, on the host. **Not yet seen on the PicoCalc.**
+
+The colours were XRoar's, whose GPL `WIFI-EXCEPTION.md` cannot speak for. Now they are
+made from the owner's orange (`design.md` §6.1), and nothing of XRoar's is in the firmware.
+Thin lines in *full* are dimmer than before, and its pink, green and purple edges are gone.
+
+- **`test_artifact_oracle`** still has XRoar say which pixels are coloured, and which are its
+  plain blue or orange; the colours are held to the same rule worked out another way.
+  All 7 planted bugs fail.
+
 ## Artifact colours, on a VDG graphics screen
 
 2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
