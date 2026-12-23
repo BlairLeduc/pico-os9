@@ -163,6 +163,24 @@ static int test_os9_cr_line_endings(void) {
     return 0;
 }
 
+static int test_net_listen(void) {
+    /* Off unless it is asked for, by a word that means it. */
+    os9_ini_t a, b;
+    char      buf[OS9_INI_MAX_BYTES];
+    os9_ini_defaults(&a);
+    CHECK(!a.net_listen, "on by default");
+    CHECK(os9_ini_parse(&a, "net_listen = maybe\n", 19u) == 0u && !a.net_listen, "maybe is on");
+    size_t len = os9_ini_format(&a, buf, sizeof(buf));
+    CHECK(strstr(buf, "net_listen") == NULL, "written though off");
+    CHECK(os9_ini_parse(&a, "net_listen = on\n", 16u) == 1u && a.net_listen, "on is off");
+    len = os9_ini_format(&a, buf, sizeof(buf));
+    os9_ini_defaults(&b);
+    (void)os9_ini_parse(&b, buf, len);
+    CHECK(b.net_listen, "lost when the file is saved");
+    CHECK(os9_ini_parse(&b, "net_listen = off\n", 17u) == 1u && !b.net_listen, "off is on");
+    return 0;
+}
+
 static int test_small_buffer_truncation(void) {
     os9_ini_t cfg;
     os9_ini_defaults(&cfg);
@@ -474,6 +492,7 @@ int main(void) {
     if (test_aliases_and_roundtrip()) return 1;
     if (test_os9_cr_line_endings()) return 1;
     if (test_small_buffer_truncation()) return 1;
+    if (test_net_listen()) return 1;
     if (test_edge_cases_and_quoting()) return 1;
     if (test_dd_and_startup_keys()) return 1;
     if (test_bench_determinism()) return 1;

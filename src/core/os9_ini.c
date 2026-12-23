@@ -340,6 +340,7 @@ static bool apply_kv(os9_ini_t *cfg, const char *key, const char *val) {
         }
         return false;
     }
+    if (streq_ci(key, "net_listen")) return parse_bool(val, &cfg->net_listen);
     if (streq_ci(key, "t1_shell") || streq_ci(key, "serial_shell")) {
         bool b = false;
         if (parse_bool(val, &b)) {
@@ -556,6 +557,9 @@ size_t os9_ini_format(const os9_ini_t *cfg, char *out, size_t cap) {
     }
     if (cfg->t1_shell) {
         fmt_append(out, cap, &pos, "t1_shell = on\n");
+    }
+    if (cfg->net_listen) {
+        fmt_append(out, cap, &pos, "net_listen = on\n");
     }
     if (!cfg->startup) {
         fmt_append(out, cap, &pos, "startup = off\n");

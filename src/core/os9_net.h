@@ -2,8 +2,11 @@
  *
  * To a program these are DriveWire's: it opens /N, writes `tcp connect <host> <port>`
  * and a carriage return, and reads a line, `OK ...` or `FAIL <nnn> ...`. After an OK the
- * channel carries the connection. The commands and answers are here, and the network is
- * behind a table of functions: lwIP's on the board (src/port/net.c), a fake's in the tests.
+ * channel carries the connection. `tcp listen <port> [telnet]` has a line,
+ * `<n> <port> <address>`, put on its channel for each caller, for a `tcp join <n>` on
+ * another channel or a `tcp kill <n>`: `inetd` works so. The commands and answers are
+ * here, and the network is behind a table of functions: lwIP's on the board
+ * (src/port/net.c), a fake's in the tests.
  */
 #ifndef PICO_OS9_NET_CORE_H
 #define PICO_OS9_NET_CORE_H
@@ -32,7 +35,14 @@ typedef enum {
     OS9_NET_NO_HOST,
     OS9_NET_REFUSED,
     OS9_NET_TIMEOUT,
+    OS9_NET_NO_CALLER, /* a join() came too late */
 } os9_net_status_t;
+
+typedef struct {
+    uint16_t number;  /* 1 to 65534, for join() and kill(); a new caller's is new */
+    uint16_t port;    /* the one called */
+    char     from[16];
+} os9_net_caller_t;
 
 /* None of these waits. */
 typedef struct {
@@ -42,7 +52,15 @@ typedef struct {
     size_t           (*room)(void *ctx, unsigned ch);
     void             (*send)(void *ctx, unsigned ch, uint8_t b); /* only where there is room */
     size_t           (*recv)(void *ctx, unsigned ch, uint8_t *buf, size_t cap);
-    void             (*close)(void *ctx, unsigned ch); /* what was sent still goes; then IDLE */
+    void             (*close)(void *ctx, unsigned ch); /* what was sent still goes; then IDLE.
+                                       * Its listens end, and their callers with them */
+
+    /* Asked again while BUSY; then OPEN, REFUSED if the port cannot be had, or NO_NET. */
+    os9_net_status_t (*listen)(void *ctx, unsigned ch, uint16_t port);
+    /* The caller waiting in `slot`, below OS9_NET_CALLERS, for a listen of `ch`. */
+    bool             (*caller)(void *ctx, unsigned ch, unsigned slot, os9_net_caller_t *out);
+    void             (*join)(void *ctx, unsigned ch, uint16_t number); /* as connect() */
+    bool             (*kill)(void *ctx, uint16_t number); /* false: no such caller */
 } os9_net_ops_t;
 
 typedef struct os9_net os9_net_t;
@@ -57,6 +75,15 @@ typedef struct {
     uint8_t       cmd_len;
     bool          cmd_long;   /* the command does not fit */
     bool          ok_unread;  /* the program has yet to read its OK */
+    bool          telnet;     /* a caller's, who speaks telnet and whose bytes are keys */
+    uint8_t       iac;        /* where in one of telnet's commands */
+    uint8_t       iac_cmd;
+    uint8_t       last;       /* the last byte from the caller */
+    uint8_t       listens;    /* its `tcp listen`s */
+    uint8_t       told_len;   /* the last caller's line, while it is unread */
+    uint8_t       told_slot;
+    uint16_t      number;     /* to join */
+    uint32_t      cmd_ms;     /* its last command */
     bool          quiet;      /* the other end closed and all is read, since quiet_ms */
     uint32_t      quiet_ms;
     uint16_t      port;
@@ -67,6 +94,15 @@ typedef struct {
 struct os9_net {
     os9_net_ops_t  ops;
     os9_net_chan_t chan[OS9_NET_CHANS];
+    bool           may_listen; /* `net_listen` in os9.ini */
+    uint32_t       now_ms;
+    struct {
+        uint16_t port;  /* 0: none */
+        uint8_t  ch;
+        bool     telnet;
+    } listens[OS9_NET_LISTENS];
+    bool           telnet_caller[OS9_NET_CALLERS];
+    uint16_t       told[OS9_NET_CALLERS];     /* the caller last announced, plus 1 */
 };
 
 /* Registers /N1../N4 and /N with `io`; false if it has no room for them. */

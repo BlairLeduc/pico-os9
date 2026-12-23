@@ -1523,6 +1523,7 @@ int main(void) {
     if (g_net.state != NET_OFF) {
         os9_net_ops_t ops = net_ops();
         s_net_ok = os9_net_init(&s_net, &ops, &s_io);
+        s_net.may_listen = g_ini.net_listen;
     }
 #endif
 
@@ -1913,9 +1914,10 @@ int main(void) {
             if (g_net.state != NET_OFF) {
                 char net[64];
                 net_describe(net, sizeof(net));
-                log_printf("hb: net %s joins=%lu poll=%luus ctl=%luus open=%lu rx=%lu tx=%lu test_rx=%lu test_tx=%lu\n", net,
+                log_printf("hb: net %s joins=%lu poll=%luus ctl=%luus open=%lu calls=%lu rx=%lu tx=%lu test_rx=%lu test_tx=%lu\n", net,
                            (unsigned long)g_net.joins, (unsigned long)g_net.poll_us,
                            (unsigned long)g_net.ctl_us, (unsigned long)g_net.open,
+                           (unsigned long)g_net.calls,
                            (unsigned long)g_net.tcp_rx, (unsigned long)g_net.tcp_tx,
                            (unsigned long)g_net.test_rx,
                            (unsigned long)g_net.test_tx);

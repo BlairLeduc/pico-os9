@@ -13,8 +13,8 @@ kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
 **MC6809 or HD6309 NitrOS-9 Level 2 binaries** inside a lightweight
 per-process VM whose `SWI2` system calls trap directly into ARM.
 
-**Status: M0–M10 complete (M10 2026-12-17)** (`docs/design.md` §7,
-`docs/milestones.md`; rows 1–36 of `docs/design.md` §8 settled; M11, Wi-Fi, is begun: the radio, and `/N` for `telnet`). Host CTest
+**Status: M0–M11 complete (M11 2026-12-22)** (`docs/design.md` §7,
+`docs/milestones.md`; rows 1–37 of `docs/design.md` §8 settled; M11 is Wi-Fi: `/N` for `telnet` and `inetd`, not in the `release-*` builds). Host CTest
 (32/32, including the CPU, window-driver and artifact-colour oracles against XRoar, real NitrOS-9 3.3.0
 6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
 `display`, `setime`, `date`, concurrent multi-window + `/t1` shells,

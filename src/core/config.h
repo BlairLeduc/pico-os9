@@ -24,6 +24,8 @@
 #define OS9_PIPE_BUF_SIZE     1024u   /* bytes per pipe ring buffer           */
 #define OS9_RBF_CACHE_SECTORS 64u     /* 16 KB SRAM sector cache              */
 #define OS9_NET_CHANS         4u      /* /N1../N4                             */
+#define OS9_NET_LISTENS       4u      /* `tcp listen`s at once                */
+#define OS9_NET_CALLERS       4u      /* callers waiting for a `tcp join`     */
 #define OS9_NET_HOST_MAX      63u     /* `tcp connect`'s host name            */
 #define OS9_NET_CMD_MAX       127u    /* a command to /N                      */
 #define OS9_WIFI_SSID_MAX     32u     /* 802.11's                             */

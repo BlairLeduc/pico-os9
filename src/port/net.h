@@ -36,6 +36,7 @@ typedef struct {
     volatile uint32_t poll_us;  /* longest net_core1_poll in this heartbeat */
     volatile uint32_t ctl_us;   /* longest that asked the radio to join, or how strong */
     volatile uint32_t open;     /* /N channels in use */
+    volatile uint32_t calls;    /* callers taken, in all */
     volatile uint32_t tcp_rx;   /* their bytes */
     volatile uint32_t tcp_tx;
     volatile uint32_t test_rx;  /* PICO_OS9_NET_TEST's bytes */
