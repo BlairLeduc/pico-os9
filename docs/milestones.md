@@ -94,7 +94,7 @@ The PicoCalc joins the network in `/os9/wifi.ini`, holds an address, and answers
 
 ## Artifact colours of our own
 
-2026-12-22, on the host. **Not yet seen on the PicoCalc.**
+2026-12-22, on the host and on the PicoCalc (Plus 2 W, `dev-w`).
 
 The colours were XRoar's, whose GPL `WIFI-EXCEPTION.md` cannot speak for. Now they are
 made from the owner's orange (`design.md` §6.1), and nothing of XRoar's is in the firmware.
@@ -103,6 +103,8 @@ Thin lines in *full* are dimmer than before, and its pink, green and purple edge
 - **`test_artifact_oracle`** still has XRoar say which pixels are coloured, and which are its
   plain blue or orange; the colours are held to the same rule worked out another way.
   All 7 planted bugs fail.
+- **On the PicoCalc** the owner looked at the colours and found them good.
+- **Not checked:** `release-plus2w` on the board; `dev-w` is the same code with a boot log.
 
 ## Artifact colours, on a VDG graphics screen
 

@@ -336,8 +336,7 @@ const char *os9_artifact_phase_key(os9_artifact_phase_t phase) {
 }
 
 /* The two colours are this project's own: the owner's orange, from pico-coco, and what makes
- * white with it. ART_MIX is so many eighths of each,
- * up to 8. */
+ * white with it. ART_MIX is so many eighths of each, up to 8. */
 #define ART_CH(o, b, oc)  (((o) * (oc) + (b) * (0xFF - (oc)) + 4) / 8)
 #define ART_MIX(o, b)     RGB565(ART_CH(o, b, 0xFF), ART_CH(o, b, 0x60), ART_CH(o, b, 0x00))
 
