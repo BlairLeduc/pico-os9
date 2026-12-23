@@ -950,8 +950,9 @@ verification on the PicoCalc (`EL §14.3`).
   and `httpd` serves absolute paths: `GET //sd/os9/os9.ini` would hand the password
   to anyone on the network. `/sd` neither lists nor opens `wifi.ini`, by any name FatFs
   takes for it (`os9_wifi_is_secret`, `test_os9_wifi`).
-- **Not in the `release-*` builds:** the radio's driver may be used only with Raspberry Pi's
-  chips, which the GPL does not allow for (`THIRD-PARTY.md`).
+- **In `release-plus2w` too:** the radio's driver may be used only with Raspberry Pi's chips,
+  a limit the GPL does not allow for, so `WIFI-EXCEPTION.md` permits the combination. XRoar's
+  artifact colours are outside that permission, and not settled (`THIRD-PARTY.md`).
 - **Listening is off by default** (`net_listen = off` in `os9.ini`): `telnet` and `httpd` are
   unencrypted, and `httpd` serves every file the system can read. NitrOS-9's own
   `SYS/password` has a first line with no name and no password, for user 0, so it lets

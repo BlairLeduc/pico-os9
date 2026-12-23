@@ -14,7 +14,7 @@ kernel, scheduler, memory manager, file managers (`RBF`, `PCF`, `SCF`,
 per-process VM whose `SWI2` system calls trap directly into ARM.
 
 **Status: M0–M11 complete (M11 2026-12-22)** (`docs/design.md` §7,
-`docs/milestones.md`; rows 1–37 of `docs/design.md` §8 settled; M11 is Wi-Fi: `/N` for `telnet` and `inetd`, not in the `release-*` builds). Host CTest
+`docs/milestones.md`; rows 1–37 of `docs/design.md` §8 settled; M11 is Wi-Fi: `/N` for `telnet` and `inetd`, in every Plus 2 W build). Host CTest
 (32/32, including the CPU, window-driver and artifact-colour oracles against XRoar, real NitrOS-9 3.3.0
 6809 & 6309 `Shell+ v2.2a`, `BASIC09` + `GFX2` + `RunB`, `asm`, `rename`, `edit`, `disasm`, `/r0`, `/sd`, `wcreate`,
 `display`, `setime`, `date`, concurrent multi-window + `/t1` shells,

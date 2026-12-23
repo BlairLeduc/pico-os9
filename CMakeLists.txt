@@ -229,8 +229,7 @@ else()
     )
 
     # Wi-Fi (design.md §7 M11), on a board with the radio. The radio's driver may be used
-    # only with Raspberry Pi's chips, which the GPL does not allow for, so tools/build.sh
-    # leaves it out of the release-* builds (THIRD-PARTY.md).
+    # only with Raspberry Pi's chips; WIFI-EXCEPTION.md permits combining it with the GPL.
     option(PICO_OS9_WIFI "Wi-Fi, on a board with a radio" ON)
     option(PICO_OS9_NET_TEST "Serve TCP ports 9 and 19, to load the radio" OFF)
     if (PICO_OS9_WIFI AND PICO_CYW43_SUPPORTED)
